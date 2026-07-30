@@ -168,6 +168,7 @@ impl Registry for FileRegistry {
             repo_url: meta.manifest.package.repository.url.clone(),
             version_scheme: meta.manifest.package.version_scheme,
             latest: None,
+            tags: meta.manifest.package.keywords.clone(),
             versions: Vec::new(),
         });
         if !pkg.versions.contains(version) {
@@ -177,6 +178,9 @@ impl Registry for FileRegistry {
         pkg.version_scheme = meta.manifest.package.version_scheme;
         pkg.latest = pkg.versions.first().cloned();
         pkg.description = meta.manifest.package.description.clone();
+        // Keywords are refreshed from the newest publish, the same way the
+        // description is, so discovery reflects the current manifest.
+        pkg.tags = meta.manifest.package.keywords.clone();
         fs::write(
             self.package_json(org, name),
             serde_json::to_string_pretty(&pkg)?,
@@ -267,6 +271,7 @@ impl Registry for FileRegistry {
                             name: meta.name,
                             description: meta.description,
                             latest: meta.latest,
+                            tags: meta.tags,
                         });
                     }
                 }

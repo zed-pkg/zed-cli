@@ -29,6 +29,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             adapter,
             allow_build,
             target,
+            allow_ecosystem_mismatch,
         } => ops::install(
             &cwd,
             &cfg,
@@ -37,6 +38,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             adapter,
             allow_build,
             target.as_deref(),
+            allow_ecosystem_mismatch,
         )
         .map(|_| ()),
         Cmd::Build { force } => ops::build_cmd(&cwd, &cfg, force),
