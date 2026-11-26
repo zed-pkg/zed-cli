@@ -656,8 +656,14 @@ mod tests {
         let sha = digest(&archive);
         let store = Store::new(&temp.path().join("home"));
         assert!(add_native_artifact(&store, &archive, &sha).is_err());
-        assert!(!store.has(&sha), "rejected symlink must not enter the store");
-        assert!(!store.entry_dir(&sha).exists(), "rejected symlink must not publish a cache entry");
+        assert!(
+            !store.has(&sha),
+            "rejected symlink must not enter the store"
+        );
+        assert!(
+            !store.entry_dir(&sha).exists(),
+            "rejected symlink must not publish a cache entry"
+        );
     }
 
     #[test]
