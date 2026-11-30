@@ -23,8 +23,12 @@ concurrency:
 
 jobs:
   focused-guest-path-projection:
-    name: Exact-head CLI path admission (no compiler)
-    runs-on: ubuntu-24.04
+    name: Exact-head CLI path admission (${{ matrix.os }}, no compiler)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - name: Check out exact candidate
@@ -48,6 +52,8 @@ jobs:
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
       - name: Format check
         run: cargo fmt --all -- --check
+      - name: Run AttoLang portable path unit tests
+        run: cargo test --locked --lib attolang::tests:: -- --nocapture
       - name: Run AttoLang read-only path and negative admission tests
         run: cargo test --locked --test attolang_paths_cli -- --nocapture
       - name: State evidence boundary
