@@ -2329,6 +2329,8 @@ mod tests {
         );
     }
 
+    // This fixture uses Unix symlinks and a Unix /host source path.
+    #[cfg(unix)]
     #[test]
     fn path_map_rules_canonicalize_the_side_that_exists_here() {
         let temp = tempfile::tempdir().unwrap();
