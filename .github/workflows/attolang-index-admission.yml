@@ -53,7 +53,8 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Run AttoLang portable path unit tests
-        run: cargo test --locked --lib attolang::tests:: -- --nocapture
+        run: |
+          cargo test --locked --lib attolang::tests:: -- --nocapture
       - name: Run AttoLang read-only path and negative admission tests
         run: cargo test --locked --test attolang_paths_cli -- --nocapture
       - name: State evidence boundary
