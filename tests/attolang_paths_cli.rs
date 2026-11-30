@@ -280,6 +280,8 @@ fn index_modules_directory_rejects_portability_and_terminal_poisoning() {
 
     for modules in [
         "zed\\modules",
+        "zed:modules",
+        "zed;modules",
         "zed_modules\t",
         "zed_modules\u{001b}[31m",
         "zed_modules\u{007f}",
@@ -323,6 +325,8 @@ fn indexed_package_path_rejects_terminal_and_host_separator_poisoning() {
 
     for path in [
         "zed_modules\\acme\\math",
+        "zed_modules/acme/math:extra",
+        "zed_modules/acme/math;extra",
         "zed_modules/acme/math\t",
         "zed_modules/acme/math\u{001b}[2J",
         "zed_modules/acme/math\u{007f}",

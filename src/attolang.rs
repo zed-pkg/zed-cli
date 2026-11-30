@@ -199,7 +199,9 @@ fn valid_segment(value: &str) -> bool {
 /// these are lexical paths inside the project's installed module slots.
 fn checked_relative(raw: &str) -> Result<PathBuf> {
     // A Zed index is a portable wire format, not a host-specific PathBuf.
-    // Backslashes change meaning between Unix and Windows. C0/C1 controls,
+    // Reject both host path-list delimiters so the same index is admitted
+    // consistently on POSIX and Windows. Backslashes change meaning across
+    // hosts. C0/C1 controls,
     // Unicode separators, and bidirectional formatting marks can forge
     // terminal output or hide the actual compiler import root.
     if raw.is_empty()
@@ -207,7 +209,7 @@ fn checked_relative(raw: &str) -> Result<PathBuf> {
             c.is_control()
                 || matches!(
                     c,
-                    ':' | '\\'
+                    ':' | ';' | '\\'
                         | '\u{061c}'
                         | '\u{200e}'
                         | '\u{200f}'
@@ -242,6 +244,7 @@ mod tests {
             "/tmp/rogue",
             "zed_modules/../rogue",
             "a:b",
+            "a;b",
             "a\nb",
             ".",
             "x\0y",
