@@ -51,4 +51,5 @@ jobs:
       - name: Run AttoLang read-only path and negative admission tests
         run: cargo test --locked --test attolang_paths_cli -- --nocapture
       - name: State evidence boundary
-        run: echo 'CLI_PATH_ADMISSION_ONLY: no registry publish or compiler-backed guest execution'
+        run: |
+          echo 'CLI_PATH_ADMISSION_ONLY: no registry publish or compiler-backed guest execution'
