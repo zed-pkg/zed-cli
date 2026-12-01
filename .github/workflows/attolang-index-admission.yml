@@ -58,7 +58,12 @@ jobs:
         run: |
           cargo test --locked --lib attolang::tests:: -- --nocapture
       - name: Run AttoLang read-only path and negative admission tests
+        id: cli_integration
         run: cargo test --locked --test attolang_paths_cli -- --nocapture
+      - name: Diagnose Windows integration failure with serial execution
+        if: ${{ failure() && runner.os == 'Windows' && steps.cli_integration.outcome == 'failure' }}
+        timeout-minutes: 4
+        run: cargo test --locked --test attolang_paths_cli -- --nocapture --test-threads=1
       - name: State evidence boundary
         run: |
           echo 'CLI_PATH_ADMISSION_ONLY: no registry publish or compiler-backed guest execution'
