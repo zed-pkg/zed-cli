@@ -240,6 +240,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
     }
 
+    run_configured(cli, cwd)
+}
+
+// Keep the larger command-dispatch frame out of read-only invocations,
+// including debug builds on hosts with small main-thread stacks.
+#[inline(never)]
+fn run_configured(cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
     let cfg = Config::from_globals(&cli.globals)?;
     let git_submodules = cli.globals.git_submodules;
     if cwd.join(zed_cli::transaction::STAGING_DIR).is_dir() {
