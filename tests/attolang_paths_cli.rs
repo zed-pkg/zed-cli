@@ -139,7 +139,10 @@ fn missing_or_poisoned_install_index_fails_closed() {
     add_project(root);
     let missing = invoke(root, &["attolang", "paths"]);
     assert!(!missing.status.success());
-    assert!(missing.stdout.is_empty(), "missing index must not emit paths");
+    assert!(
+        missing.stdout.is_empty(),
+        "missing index must not emit paths"
+    );
     assert!(
         String::from_utf8_lossy(&missing.stderr).contains("run zed install --frozen"),
         "missing-index diagnostic: {:?}",
