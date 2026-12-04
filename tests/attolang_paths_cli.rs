@@ -581,3 +581,69 @@ fn symlinked_or_directory_native_markers_cannot_authorize_imports() {
     assert!(symlink.stdout.is_empty());
     assert!(String::from_utf8_lossy(&symlink.stderr).contains("must be a regular file"));
 }
+
+// Compare the library on real filesystem fixtures with the actual CLI process.
+// On Windows, repeat both startup-only and path-admission invocations because
+// previous debug-executable stack overflows changed cases between reruns.
+#[test]
+fn library_and_cli_path_admission_agree_across_startup_phases() {
+    let valid = tempfile::tempdir().unwrap();
+    let root = valid.path();
+    add_project(root);
+    package(root, "acme", "math", true);
+    index(
+        root,
+        serde_json::json!([
+            {"package":"acme/math","version":"1.0.0","path":"zed_modules/acme/math"}
+        ]),
+    );
+    let invalid = tempfile::tempdir().unwrap();
+    add_project(invalid.path());
+    fs::write(invalid.path().join(".atto.pkg.toml"), "").unwrap();
+
+    let expected = vec!["zed_modules/acme/math".to_owned()];
+    assert_eq!(zed_cli::attolang::installed_paths(root).unwrap(), expected);
+    let error = zed_cli::attolang::installed_paths(invalid.path()).unwrap_err();
+    assert!(error.to_string().contains("ambiguous AttoLang package root"));
+    eprintln!("direct library: valid and ambiguous marker fixtures passed");
+
+    let attempts = if cfg!(windows) { 8 } else { 1 };
+    let failures: Vec<_> = (0..attempts)
+        .flat_map(|attempt| {
+            [
+                ("root help", root, vec!["--help"]),
+                ("subcommand help", root, vec!["attolang", "paths", "--help"]),
+                ("valid paths", root, vec!["attolang", "paths"]),
+                (
+                    "ambiguous paths",
+                    invalid.path(),
+                    vec!["attolang", "paths"],
+                ),
+            ]
+            .into_iter()
+            .filter_map(move |(phase, cwd, args)| {
+                let output = invoke(cwd, &args);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let accepted = match phase {
+                    "valid paths" => {
+                        output.status.success()
+                            && output.stdout == b"zed_modules/acme/math\n"
+                    }
+                    "ambiguous paths" => {
+                        !output.status.success()
+                            && output.stdout.is_empty()
+                            && stderr.contains("ambiguous AttoLang package root")
+                    }
+                    _ => output.status.success() && !output.stdout.is_empty(),
+                };
+                let overflow = stderr.contains("overflowed its stack");
+                eprintln!(
+                    "attempt {attempt}: {phase}: accepted={accepted}, status={}, stack_overflow={overflow}",
+                    output.status
+                );
+                (!accepted).then(|| (attempt, phase, output.status, overflow))
+            })
+        })
+        .collect();
+    assert!(failures.is_empty(), "CLI phase failures: {failures:?}");
+}
