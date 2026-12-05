@@ -604,7 +604,11 @@ fn library_and_cli_path_admission_agree_across_startup_phases() {
     let expected = vec!["zed_modules/acme/math".to_owned()];
     assert_eq!(zed_cli::attolang::installed_paths(root).unwrap(), expected);
     let error = zed_cli::attolang::installed_paths(invalid.path()).unwrap_err();
-    assert!(error.to_string().contains("ambiguous AttoLang package root"));
+    assert!(
+        error
+            .to_string()
+            .contains("ambiguous AttoLang package root")
+    );
     eprintln!("direct library: valid and ambiguous marker fixtures passed");
 
     let attempts = if cfg!(windows) { 8 } else { 1 };
