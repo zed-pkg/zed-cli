@@ -256,3 +256,6 @@ fn independent_contract_rejects_forged_edges() {
         }
     ));
 }
+
+#[cfg(test)]
+mod reservation_lifetime_model;
