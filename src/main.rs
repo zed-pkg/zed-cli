@@ -49,6 +49,13 @@ fn main() {
         }
         return;
     }
+    dispatch_remaining(args);
+}
+
+// Keep the entry frame independent of all later dispatch and typed parser
+// temporaries. Windows debug processes can have small main-thread stacks.
+#[inline(never)]
+fn dispatch_remaining(args: Vec<OsString>) {
     if let Some(result) = oci_command::dispatch(args.clone()) {
         match result {
             Ok(0) => return,
@@ -144,6 +151,12 @@ fn main() {
         }
     }
 
+    dispatch_typed();
+}
+
+// Keep the typed CLI value and parser's stack frame out of early dispatch.
+#[inline(never)]
+fn dispatch_typed() {
     if let Err(error) = zed_cli::flags::apply_cli_flags() {
         eprintln!("error: {error:#}");
         std::process::exit(2);
@@ -240,6 +253,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
     }
 
+    run_configured(cli, cwd)
+}
+
+// Keep the larger command-dispatch frame out of read-only invocations,
+// including debug builds on hosts with small main-thread stacks.
+#[inline(never)]
+fn run_configured(cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
     let cfg = Config::from_globals(&cli.globals)?;
     let git_submodules = cli.globals.git_submodules;
     if cwd.join(zed_cli::transaction::STAGING_DIR).is_dir() {
