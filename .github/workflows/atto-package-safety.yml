@@ -57,5 +57,9 @@ jobs:
           components: rustfmt
       - name: Check format of refinement test
         run: rustfmt --edition 2024 --check tests/atto_store_refinement.rs
+      - name: Check format of store implementation
+        run: rustfmt --edition 2024 --check src/store.rs
       - name: Execute production store witnesses with locked dependencies
         run: cargo test --locked --test atto_store_refinement -- --nocapture
+      - name: Verify snapshot identity across caller path mutation
+        run: cargo test --locked --lib store::tests::verified_snapshot_survives_source_replacement_and_in_place_writes -- --nocapture

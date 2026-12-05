@@ -23,3 +23,9 @@ Run `rustc --edition=2021 --test -D warnings formal/atto-package/two_writer_mode
 ## Concrete store witnesses
 
 `tests/atto_store_refinement.rs` calls the real `Store::add_artifact` on temporary gzip/tar files with computed SHA-256 identities. It checks tampered-before-valid, valid-before-tampered, simultaneous valid/tampered, and simultaneous valid/valid writers, including exact published payload bytes and rejection without a committed slot. The concurrent tests sample actual thread schedules; they do not exhaust the filesystem interleavings or prove crash durability. The separate CI job must execute `cargo test --locked --test atto_store_refinement`; a dependency-admission or build failure is not a witness pass. No lockfile, production algorithm, or release gate is changed.
+
+## Archive identity and locked-build recovery
+
+The store now copies input bytes into an anonymous temporary file while computing SHA-256. It rejects a mismatched digest before publication and passes the same verified file handle to the format detector and extractor. Deterministic unit coverage replaces or overwrites the original archive after snapshot verification, for both gzip/tar and ZIP. The original compressed file is no longer reopened for store extraction; temporary disk usage is proportional to the input archive. This does not establish power-loss durability or security against a process with arbitrary access to the running process's memory/handles.
+
+The previous locked witness run failed before compilation because main had a stale Cargo.lock. This draft includes the identical lock blob from existing stacked PR #554 (`b61ded66574245826377e38ae56d157b38f0acc8`); all Cargo.toml, .cargo/config.toml and rust-toolchain.toml blobs matched on both heads. No dependency manifest or pin has been changed here. Reconcile with #554 when integrating; it is a shared dependency repair, not independent approval of #554. All witness commands retain `--locked`.
