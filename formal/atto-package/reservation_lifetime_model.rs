@@ -12,7 +12,7 @@ const fn idle(gen: u8) -> Slot {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct State { slots: [Slot; 2], used: u8 }
 const INITIAL: State = State { slots: [idle(0); 2], used: 0 };
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Action { Reserve(u8), Copy, Cancel, Finish, Cleaned(u8), Release(u8) }
 
 fn valid(s: State) -> bool {
@@ -95,6 +95,52 @@ fn contract(s: State, i: usize, a: Action, t: State) -> bool {
         Action::Cleaned(_) | Action::Release(_) => s == t,
     }
 }
+// Enumerate the full bounded action alphabet, including invalid reservations.
+// Unlike edges(), this does not condition on the source state's phase or charge.
+fn action_domain() -> Vec<Action> {
+    (0..=CAP + 1).map(Action::Reserve)
+        .chain([Action::Copy, Action::Cancel, Action::Finish])
+        .chain((0..=MAX_GEN).flat_map(|g| [Action::Cleaned(g), Action::Release(g)]))
+        .collect()
+}
+
+// Independently enumerate every possible acting slot in the bounded domain.
+// The other slot is fixed by the frame condition, and conservation uniquely
+// determines used, so no legal target can be omitted by this enumeration.
+fn target_domain(s: State, i: usize) -> Vec<State> {
+    let phases = [Phase::Idle, Phase::Copying, Phase::Pending, Phase::Cleaned];
+    (0..=MAX_GEN).flat_map(|gen| {
+        phases.into_iter().flat_map(move |phase| {
+            (0..=CAP).flat_map(move |charge| {
+                (0..=CAP).map(move |written| Slot { gen, phase, charge, written })
+            })
+        })
+    }).map(|slot| {
+        let slots = if i == 0 { [slot, s.slots[1]] } else { [s.slots[0], slot] };
+        State { slots, used: slots[0].charge + slots[1].charge }
+    }).filter(|&t| valid(t)).collect()
+}
+
+fn relation_edges(s: State) -> HashSet<(usize, Action, State)> {
+    (0..2).flat_map(|i| {
+        target_domain(s, i).into_iter().flat_map(move |t| {
+            action_domain().into_iter().filter(move |&a| contract(s, i, a, t))
+                .map(move |a| (i, a, t))
+        })
+    }).collect()
+}
+
+fn relation_complete(s: State, generated: &[(usize, Action, State)]) -> bool {
+    let actual: HashSet<_> = generated.iter().copied().collect();
+    actual.len() == generated.len() && actual == relation_edges(s)
+}
+
+fn checked_edges(s: State) -> Vec<(usize, Action, State)> {
+    let generated = edges(s);
+    assert!(relation_complete(s, &generated), "incomplete or duplicated transition relation for {s:?}");
+    generated
+}
+
 fn witness_mask(s: State, i: usize, a: Action, t: State) -> u8 {
     let x = s.slots[i];
     let lifecycle = match a {
@@ -122,7 +168,7 @@ fn explore(
 ) -> (usize, usize, usize, u8) {
     assert!(frontier.iter().copied().all(valid));
     let transitions: Vec<_> = frontier.iter().copied().flat_map(|s| {
-        edges(s).into_iter().map(move |(i, a, t)| (s, i, a, t))
+        checked_edges(s).into_iter().map(move |(i, a, t)| (s, i, a, t))
     }).collect();
     assert!(transitions.iter().all(|&(s, i, a, t)| contract(s, i, a, t)));
     let next: HashSet<_> = transitions.iter().map(|&(_, _, _, t)| t)
@@ -166,4 +212,35 @@ fn rejects_forged_lifetime_edges() {
     for (s, a, t) in invalid {
         assert!(!contract(s, 0, a, t), "accepted forged {s:?} {a:?} {t:?}");
     }
+}
+
+#[test]
+fn relation_checker_rejects_omissions_duplicates_and_extra_edges() {
+    let generated = edges(INITIAL);
+    assert!(relation_complete(INITIAL, &generated));
+    // Omit an enabled reservation, not merely an already rejected transition.
+    let omitted: Vec<_> = generated.iter().copied()
+        .filter(|(i, a, _)| !(*i == 0 && *a == Action::Reserve(1))).collect();
+    assert_eq!(omitted.len() + 1, generated.len());
+    assert!(!relation_complete(INITIAL, &omitted));
+    let duplicated: Vec<_> = generated.iter().copied()
+        .chain(generated.iter().take(1).copied()).collect();
+    assert!(!relation_complete(INITIAL, &duplicated));
+    let extra: Vec<_> = generated.iter().copied()
+        .chain([(0, Action::Reserve(0), INITIAL)]).collect();
+    assert!(!relation_complete(INITIAL, &extra));
+}
+
+#[test]
+fn exhausted_generation_cannot_wrap_or_reserve_again() {
+    let exhausted = State { slots: [idle(MAX_GEN), idle(0)], used: 0 };
+    let generated = checked_edges(exhausted);
+    assert!(!generated.iter().any(|(i, a, _)| *i == 0 && matches!(a, Action::Reserve(_))));
+    assert!(generated.iter().any(|(i, a, _)| *i == 1 && *a == Action::Reserve(CAP)));
+    let wrapped = State {
+        slots: [Slot { gen: 1, phase: Phase::Copying, charge: 1, written: 0 }, idle(0)],
+        used: 1,
+    };
+    assert!(valid(wrapped));
+    assert!(!contract(exhausted, 0, Action::Reserve(1), wrapped));
 }
