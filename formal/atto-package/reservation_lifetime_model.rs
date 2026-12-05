@@ -1,5 +1,5 @@
 //! Bounded reference model: atomic actions, two clients, two generations, capacity three.
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 const CAP: u8 = 3;
 const MAX_GEN: u8 = 2;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -28,39 +28,50 @@ fn valid(s: State) -> bool {
         })
 }
 fn change(s: State, i: usize, slot: Slot, used: u8) -> State {
-    let mut slots = s.slots;
-    slots[i] = slot;
-    State { slots, used }
+    State {
+        slots: std::array::from_fn(|j| if j == i { slot } else { s.slots[j] }),
+        used,
+    }
 }
 fn edges(s: State) -> Vec<(usize, Action, State)> {
-    let mut out = Vec::new();
-    for (i, x) in s.slots.into_iter().enumerate() {
-        let mut add = |a, slot, used| out.push((i, a, change(s, i, slot, used)));
-        if x.phase == Phase::Idle && x.gen < MAX_GEN {
-            for n in 1..=CAP - s.used {
-                add(Action::Reserve(n), Slot { gen: x.gen + 1, phase: Phase::Copying, charge: n, written: 0 }, s.used + n);
-            }
-        }
-        if x.phase == Phase::Copying {
-            if x.written < x.charge {
-                add(Action::Copy, Slot { written: x.written + 1, ..x }, s.used);
-            }
-            let pending = Slot { phase: Phase::Pending, ..x };
-            add(Action::Cancel, pending, s.used);
-            if x.written == x.charge { add(Action::Finish, pending, s.used); }
-        }
-        for g in 0..=MAX_GEN {
+    s.slots.into_iter().enumerate().flat_map(move |(i, x)| {
+        let reserve_limit = if x.phase == Phase::Idle && x.gen < MAX_GEN {
+            CAP - s.used
+        } else {
+            0
+        };
+        let reserve = (1..=reserve_limit).map(move |n| {
+            (Action::Reserve(n), Slot {
+                gen: x.gen + 1, phase: Phase::Copying, charge: n, written: 0,
+            }, s.used + n)
+        });
+        let copying = x.phase == Phase::Copying;
+        let copy = (copying && x.written < x.charge).then(|| {
+            (Action::Copy, Slot { written: x.written + 1, ..x }, s.used)
+        });
+        let pending = Slot { phase: Phase::Pending, ..x };
+        let cancel = copying.then_some((Action::Cancel, pending, s.used));
+        let finish = (copying && x.written == x.charge)
+            .then_some((Action::Finish, pending, s.used));
+        let callbacks = (0..=MAX_GEN).flat_map(move |g| {
             let cleaned = if x.phase == Phase::Pending && g == x.gen {
                 Slot { phase: Phase::Cleaned, written: 0, ..x }
-            } else { x };
-            add(Action::Cleaned(g), cleaned, s.used);
+            } else {
+                x
+            };
             let (released, used) = if x.phase == Phase::Cleaned && g == x.gen {
                 (idle(x.gen), s.used - x.charge)
-            } else { (x, s.used) };
-            add(Action::Release(g), released, used);
-        }
-    }
-    out
+            } else {
+                (x, s.used)
+            };
+            [
+                (Action::Cleaned(g), cleaned, s.used),
+                (Action::Release(g), released, used),
+            ]
+        });
+        reserve.chain(copy).chain(cancel).chain(finish).chain(callbacks)
+            .map(move |(a, slot, used)| (i, a, change(s, i, slot, used)))
+    }).collect()
 }
 // Independent edge relation: do not call the generator or update helper.
 fn contract(s: State, i: usize, a: Action, t: State) -> bool {
@@ -84,36 +95,55 @@ fn contract(s: State, i: usize, a: Action, t: State) -> bool {
         Action::Cleaned(_) | Action::Release(_) => s == t,
     }
 }
+fn witness_mask(s: State, i: usize, a: Action, t: State) -> u8 {
+    let x = s.slots[i];
+    let lifecycle = match a {
+        Action::Release(g) => {
+            u8::from(x.phase == Phase::Cleaned && g == x.gen)
+                | (u8::from(x.phase == Phase::Pending && g == x.gen) << 1)
+                | (u8::from(x.phase == Phase::Cleaned && g > 0 && g < x.gen) << 2)
+                | (u8::from(x.phase == Phase::Idle && x.gen > 0 && g == x.gen) << 3)
+        }
+        Action::Reserve(_) => u8::from(x.gen > 0) << 4,
+        Action::Cancel => u8::from(x.written > 0 && x.written < x.charge) << 5,
+        Action::Copy | Action::Finish | Action::Cleaned(_) => 0,
+    };
+    lifecycle | (u8::from(t.used == CAP && t.slots.iter().all(|z| z.charge > 0)) << 6)
+}
+
+// Breadth-first layers preserve shortest-path depths. Each layer owns its
+// frontier and accumulated facts; recursion is bounded by this finite model.
+fn explore(
+    frontier: HashSet<State>,
+    seen: HashSet<State>,
+    count: usize,
+    depth: usize,
+    witnesses: u8,
+) -> (usize, usize, usize, u8) {
+    assert!(frontier.iter().copied().all(valid));
+    let transitions: Vec<_> = frontier.iter().copied().flat_map(|s| {
+        edges(s).into_iter().map(move |(i, a, t)| (s, i, a, t))
+    }).collect();
+    assert!(transitions.iter().all(|&(s, i, a, t)| contract(s, i, a, t)));
+    let next: HashSet<_> = transitions.iter().map(|&(_, _, _, t)| t)
+        .filter(|t| !seen.contains(t)).collect();
+    let count = count + transitions.len();
+    let witnesses = transitions.iter().fold(witnesses, |mask, &(s, i, a, t)| {
+        mask | witness_mask(s, i, a, t)
+    });
+    if next.is_empty() {
+        return (seen.len(), count, depth, witnesses);
+    }
+    let visited = seen.union(&next).copied().collect();
+    explore(next, visited, count, depth + 1, witnesses)
+}
+
 #[test]
 fn exhaustive_reservation_lifetime() {
-    let mut seen = HashSet::from([INITIAL]);
-    let mut queue = VecDeque::from([(INITIAL, 0usize)]);
-    let mut count = 0;
-    let mut depth = 0;
-    let mut witnesses = [false; 7];
-    while let Some((s, d)) = queue.pop_front() {
-        assert!(valid(s));
-        depth = depth.max(d);
-        for (i, a, t) in edges(s) {
-            assert!(contract(s, i, a, t), "{s:?} {i} {a:?} {t:?}");
-            count += 1;
-            let x = s.slots[i];
-            match a {
-                Action::Release(g) if x.phase == Phase::Cleaned && g == x.gen => witnesses[0] = true,
-                Action::Release(g) if x.phase == Phase::Pending && g == x.gen => witnesses[1] = true,
-                Action::Release(g) if x.phase == Phase::Cleaned && g > 0 && g < x.gen => witnesses[2] = true,
-                Action::Release(g) if x.phase == Phase::Idle && x.gen > 0 && g == x.gen => witnesses[3] = true,
-                Action::Reserve(_) if x.gen > 0 => witnesses[4] = true,
-                Action::Cancel if x.written > 0 && x.written < x.charge => witnesses[5] = true,
-                _ => {}
-            }
-            if t.used == CAP && t.slots.iter().all(|z| z.charge > 0) { witnesses[6] = true; }
-            if seen.insert(t) { queue.push_back((t, d + 1)); }
-        }
-    }
-    assert_eq!((seen.len(), count, depth), (641, 8704, 17));
-    assert_eq!(witnesses, [true; 7]);
-    println!("reservation lifetime: {} states, {count} transitions, depth {depth}; 7 witnesses", seen.len());
+    assert_eq!(
+        explore(HashSet::from([INITIAL]), HashSet::from([INITIAL]), 0, 0, 0),
+        (641, 8704, 17, 0b111_1111),
+    );
 }
 #[test]
 fn rejects_forged_lifetime_edges() {
@@ -136,5 +166,4 @@ fn rejects_forged_lifetime_edges() {
     for (s, a, t) in invalid {
         assert!(!contract(s, 0, a, t), "accepted forged {s:?} {a:?} {t:?}");
     }
-    println!("reservation lifetime: 7 forged transitions rejected");
 }
