@@ -853,6 +853,44 @@ help = "Roundtrip-test a package."
 aliases = ["update"]
 help = "Update the zed binary."
 
+# Keep updater flags scoped to self-update: a top-level option would
+# accidentally alter security-sensitive command parsing for other commands.
+[commands.self-update.flags.check]
+env = "ZED_PKG_UPDATE_CHECK"
+type = "bool"
+default = "false"
+help = "Check for an available update without installing."
+
+[commands.self-update.flags.skip_checksum]
+env = "ZED_PKG_UPDATE_SKIP_CHECKSUM"
+type = "bool"
+default = "false"
+help = "Skip the release checksum verification only where the updater explicitly permits it."
+
+[commands.self-update.flags.non_interactive]
+env = "ZED_PKG_UPDATE_NON_INTERACTIVE"
+type = "bool"
+default = "false"
+help = "Do not prompt for interactive input."
+
+[commands.self-update.flags.yes]
+env = "ZED_PKG_UPDATE_YES"
+type = "bool"
+default = "false"
+help = "Explicitly confirm the update operation."
+
+[commands.self-update.flags.verify]
+env = "ZED_PKG_UPDATE_VERIFY"
+type = "bool"
+default = "false"
+help = "Request signature and checksum verification."
+
+[commands.self-update.flags.no_verify]
+env = "ZED_PKG_UPDATE_NO_VERIFY"
+type = "bool"
+default = "false"
+help = "Legacy updater option; must remain gated by the hardened updater, not enabled by the flags contract."
+
 [commands.self-update.flags.force]
 env = "ZED_PKG_UPDATE_FORCE"
 aliases = ["force"]
