@@ -37,7 +37,7 @@ pub(super) fn satisfies(spec: &str, version: &str) -> Result<bool> {
     Ok(VersionReq::parse(spec)?.matches(&Version::parse(version)?))
 }
 
-fn lookup<'a>(
+pub(super) fn lookup<'a>(
     packages: &'a Map<String, Value>,
     mut parent: &str,
     name: &str,
