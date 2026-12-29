@@ -29,7 +29,7 @@ path = "src/bin/zed-git-install.rs"
 name = "zed-hex-pm"
 path = "src/bin/zed-hex.rs"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
 [lib]

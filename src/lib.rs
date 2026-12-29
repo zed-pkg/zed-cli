@@ -128,6 +128,7 @@ pub mod nix_bundle_write;
 pub mod nix_environment_export;
 pub mod nix_export_bundle;
 pub mod nix_export_plan;
+pub mod npm_ci;
 pub mod oci;
 pub mod oci_command;
 pub mod oci_layout;
