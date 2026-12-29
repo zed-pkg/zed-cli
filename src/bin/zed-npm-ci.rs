@@ -27,7 +27,7 @@ fn manifest(path: &Path) -> Result<Value> {
 fn component(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('.')
-        && s != "node_modules"
+        && !s.eq_ignore_ascii_case("node_modules")
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
@@ -110,7 +110,9 @@ fn main() -> Result<()> {
     ensure!(std::env::args_os().len() == 1, "usage: zed-npm-ci");
     let output = Path::new("node_modules");
     ensure!(
-        output.symlink_metadata().is_err(),
+        output
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
         "node_modules already exists"
     );
     let project = manifest(Path::new("package.json"))?;
@@ -152,6 +154,10 @@ fn main() -> Result<()> {
             .get(&format!("node_modules/{name}"))
             .context("missing locked package")?;
         check_shape(item, true)?;
+        ensure!(
+            item.get("name").is_none_or(|n| n == name.as_str()),
+            "lock identity mismatch"
+        );
         let version = expected.as_str().context("expected version")?;
         let parsed = semver::Version::parse(version)?;
         ensure!(
@@ -195,9 +201,20 @@ fn main() -> Result<()> {
         );
     }
     ensure!(
-        output.symlink_metadata().is_err(),
+        output
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
         "destination appeared during install"
     );
+    #[cfg(target_os = "linux")]
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        stage.path(),
+        rustix::fs::CWD,
+        output,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )?;
+    #[cfg(not(target_os = "linux"))]
     fs::rename(stage.path(), output)?;
     Ok(())
 }

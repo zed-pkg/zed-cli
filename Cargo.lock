@@ -2325,6 +2325,7 @@ dependencies = [
  "rand_core 0.6.4",
  "reqwest",
  "rpassword",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

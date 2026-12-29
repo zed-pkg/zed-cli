@@ -21,7 +21,7 @@ def check(case):
             packages[""]["dependencies"][name] = "1.0.0"
             bad = case if name == "@demo/b" else ""
             package = dict(name="wrong" if bad == "identity" else name,
-                           version="1.0.0", scripts={"postinstall": "touch BAD"})
+                           version="1.0.0", scripts={"postinstall": "/usr/bin/touch BAD"})
             if bad == "transitive":
                 package["dependencies"] = {"extra": "1.0.0"}
             buf = io.BytesIO()
@@ -32,7 +32,7 @@ def check(case):
                     entry.size = len(data)
                     tar.addfile(entry, io.BytesIO(data))
                 if bad in ("escape", "link", "duplicate"):
-                    entry = tarfile.TarInfo("package/../escape" if bad == "escape" else "package/index.js")
+                    entry = tarfile.TarInfo("package/../escape" if bad == "escape" else ("package/link" if bad == "link" else "package/index.js"))
                     if bad == "link":
                         entry.type = tarfile.SYMTYPE
                         entry.linkname = "/tmp"
@@ -49,6 +49,9 @@ def check(case):
         project = root / "package.json"
         lock = root / "package-lock.json"
         lock.write_text(json.dumps(dict(lockfileVersion=3, packages=packages)))
+        if case == "lock-name":
+            packages["node_modules/@demo/b"]["name"] = "other"
+            lock.write_text(json.dumps(dict(lockfileVersion=3, packages=packages)))
         if case == "drift":
             packages[""]["dependencies"]["a"] = "2.0.0"
         project.write_text(json.dumps(packages[""]))
@@ -66,10 +69,10 @@ def check(case):
                 raise RuntimeError("replaced existing installation")
         elif result.returncode != 1 or (root / "node_modules").exists():
             raise RuntimeError(case, result.stderr)
-        if snapshot != (project.read_bytes(), lock.read_bytes()) or list(root.glob(".zed-npm-*")) or (root/"BAD").exists():
+        if snapshot != (project.read_bytes(), lock.read_bytes()) or list(root.glob(".zed-npm-*")) or any(root.rglob("BAD")):
             raise RuntimeError("unexpected side effect")
         print("PASS", case)
 
 
-for scenario in ["valid", "drift", "identity", "escape", "link", "duplicate", "tamper", "missing", "transitive"]:
+for scenario in ["valid", "lock-name", "drift", "identity", "escape", "link", "duplicate", "tamper", "missing", "transitive"]:
     check(scenario)
