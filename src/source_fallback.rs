@@ -183,6 +183,7 @@ impl FallbackRegistry {
         }
         repack_tag_archive(
             raw.path(),
+            Some(identity),
             &version.org,
             &version.name,
             &version.version,
@@ -363,7 +364,7 @@ impl FallbackRegistry {
                 identity.web_url()
             )
         })?;
-        if !manifest_self_claims_github_identity(&manifest, org, name, &identity) {
+        if !indexed_claim(&manifest, org, name, &identity) {
             bail!(
                 "org package index names {}, whose committed {MANIFEST_FILE} does not self-claim package {org}/{name}",
                 identity.web_url()
@@ -994,14 +995,23 @@ const MAX_TAG_ARCHIVE_FILES: usize = 200_000;
 /// Packing is deterministic, so the digest names the tree rather than
 /// GitHub's compressor, and it equals the published digest for a tag packed
 /// by this packer — a pinned lockfile can be satisfied from github.com alone.
-fn repack_tag_archive(raw: &Path, org: &str, name: &str, version: &str, dest: &Path) -> Result<()> {
+fn repack_tag_archive(
+    raw: &Path,
+    identity: Option<&GithubIdentity>,
+    org: &str,
+    name: &str,
+    version: &str,
+    dest: &Path,
+) -> Result<()> {
     let staging = tempfile::tempdir().context("tag archive staging directory")?;
     let tree = staging.path().join("tree");
     extract_tag_archive(raw, &tree)?;
     let manifest = crate::config::read_manifest(&tree)
         .context("GitHub tag archive has no valid package manifest")?;
     let declared = &manifest.package;
-    if declared.org != org || declared.name != name || declared.version != version {
+    let claimed =
+        declared.name == name || identity.is_some_and(|id| indexed_claim(&manifest, org, name, id));
+    if declared.org != org || !claimed || declared.version != version {
         bail!(
             "GitHub tag archive declares {}/{}@{}, expected {org}/{name}@{version}",
             declared.org,
@@ -1333,6 +1343,29 @@ fn manifest_github_identity_for_package(
     parse_github_identity(&manifest.package.repository.url)
 }
 
+// Only an organization index may introduce a target alias. Repository
+// guesses and global search still require the canonical root package.
+fn indexed_claim(manifest: &Manifest, org: &str, name: &str, identity: &GithubIdentity) -> bool {
+    if manifest.package.name == name {
+        return manifest_self_claims_github_identity(manifest, org, name, identity);
+    }
+    if !manifest_self_claims_github_identity(manifest, org, &manifest.package.name, identity) {
+        return false;
+    }
+    let mut matches = manifest
+        .target_package_names()
+        .into_iter()
+        .filter(|(_, package)| package == name);
+    let Some((target, _)) = matches.next() else {
+        return false;
+    };
+    matches.next().is_none()
+        && manifest
+            .targets
+            .get(&target)
+            .is_some_and(|section| section.dir != "." && section.name.as_deref() == Some(name))
+}
+
 fn manifest_self_claims_github_identity(
     manifest: &Manifest,
     org: &str,
@@ -1456,6 +1489,44 @@ mod tests {
             github_api_tarball_url(&identity, "v1.2.0"),
             "https://api.github.com/repos/acme/http-kit/tarball/v1.2.0"
         );
+    }
+
+    #[test]
+    fn indexed_target_requires_exact_explicit_unique_claim() {
+        let mut manifest = Manifest::parse(
+            r#"
+[package]
+org = "acme"
+name = "sdk"
+version = "0.1.0"
+[package.repository]
+vcs = "git"
+url = "https://github.com/acme/sdk"
+[targets.rust]
+dir = "sdk/rust"
+name = "sdk-rust"
+adapter = "rust"
+"#,
+        )
+        .unwrap();
+        let id = GithubIdentity::guessed_from_package("acme", "sdk");
+        assert!(indexed_claim(&manifest, "acme", "sdk-rust", &id));
+        assert!(!manifest_self_claims_github_identity(
+            &manifest, "acme", "sdk-rust", &id
+        ));
+        assert!(!indexed_claim(&manifest, "other", "sdk-rust", &id));
+        assert!(!indexed_claim(
+            &manifest,
+            "acme",
+            "sdk-rust",
+            &GithubIdentity::guessed_from_package("acme", "other")
+        ));
+        let duplicate = manifest.targets["rust"].clone();
+        manifest.targets.insert("second".into(), duplicate);
+        assert!(!indexed_claim(&manifest, "acme", "sdk-rust", &id));
+        manifest.targets.remove("second");
+        manifest.targets.get_mut("rust").unwrap().name = None;
+        assert!(!indexed_claim(&manifest, "acme", "sdk-rust", &id));
     }
 
     #[test]
@@ -1657,7 +1728,7 @@ dir = "."
     }
 
     fn repack(fixture: &Path, name: &str, dest: &Path) -> Result<()> {
-        repack_tag_archive(fixture, "ores-wasm-loaders", name, "0.1.1", dest)
+        repack_tag_archive(fixture, None, "ores-wasm-loaders", name, "0.1.1", dest)
     }
 
     #[test]
