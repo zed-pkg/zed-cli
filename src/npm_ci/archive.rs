@@ -3,6 +3,17 @@ use anyhow::{Context, Result, ensure};
 use flate2::read::GzDecoder;
 use std::{fs, io::Cursor, path::Path};
 
+// Legacy npm releases include these root metadata files. Only permit
+// regular files at the exact root names, never hidden path components.
+fn allowed(relative: &str, regular: bool) -> bool {
+    relative.split('/').all(component)
+        || (regular
+            && matches!(
+                relative,
+                ".npmignore" | ".eslintrc" | ".coveralls.yml" | ".travis.yml"
+            ))
+}
+
 pub(super) fn extract(bytes: &[u8], root: &Path, remaining: u64) -> Result<u64> {
     fs::create_dir_all(root)?;
     let unpacked = bounded(GzDecoder::new(bytes), remaining.min(32 << 20))?;
@@ -28,7 +39,7 @@ pub(super) fn extract(bytes: &[u8], root: &Path, remaining: u64) -> Result<u64> 
             relative
         };
         ensure!(
-            relative.split('/').all(component),
+            allowed(relative, kind.is_file()),
             "unsupported archive path"
         );
         let dest = root.join(relative);
@@ -41,4 +52,24 @@ pub(super) fn extract(bytes: &[u8], root: &Path, remaining: u64) -> Result<u64> 
         std::io::copy(&mut entry, &mut fs::File::create_new(dest)?)?;
     }
     Ok(left)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_metadata_is_root_only() {
+        assert!(allowed(".npmignore", true));
+        assert!(!allowed(".npmignore", false));
+        for path in [
+            ".npmrc",
+            ".git/config",
+            "../.npmignore",
+            "src/.eslintrc",
+            ".travis.yml/x",
+        ] {
+            assert!(!allowed(path, true));
+        }
+    }
 }
