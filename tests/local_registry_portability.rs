@@ -362,6 +362,8 @@ fn a_host_shaped_index_resolves_through_a_bind_mount_path_map() {
     );
 }
 
+// The path map in this test uses Unix host paths.
+#[cfg(unix)]
 #[test]
 fn a_host_shaped_index_without_a_map_falls_back_instead_of_resolving_wrongly() {
     let fx = fixture();
@@ -449,6 +451,8 @@ fn an_index_shared_through_a_volume_is_read_from_that_volume() {
 // ---------------------------------------------------------------------------
 // doctor
 
+// The path map in this test uses Unix host paths.
+#[cfg(unix)]
 #[test]
 fn doctor_explains_this_machines_view() {
     let fx = fixture();
