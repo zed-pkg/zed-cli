@@ -423,6 +423,7 @@ fn normalize_boolean_environment() -> Result<()> {
         "ZED_PKG_TRUST_MIRROR_METADATA",
         "ZED_PKG_SOURCE_FALLBACK",
         "ZED_PKG_ALLOW_UNVERIFIED_GITHUB",
+        "ZED_PKG_ALLOW_PROJECT_CODE",
         "ZED_PKG_GRAPH_METADATA_JSON",
         "ZED_PKG_GRAPH_PRETTY",
         "ZED_PKG_GRAPH_RUNTIME_ONLY",

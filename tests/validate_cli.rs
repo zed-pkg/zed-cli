@@ -198,7 +198,12 @@ command = "printf 'post-pack\\n' >> lifecycle.log"
 
     let output = run(
         project.path(),
-        &["pack", "--out", output_dir.path().to_str().unwrap()],
+        &[
+            "--allow-project-code",
+            "pack",
+            "--out",
+            output_dir.path().to_str().unwrap(),
+        ],
     );
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(

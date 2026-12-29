@@ -169,6 +169,21 @@ pub struct Globals {
     )]
     pub allow_unverified_github: bool,
 
+    /// Run the project's own hooks and conformance checker without asking.
+    /// `--allow-project-code=false` never runs them. Without the flag, zed
+    /// asks once per project and again when that code changes; CI is allowed.
+    #[arg(
+        long,
+        global = true,
+        env = "ZED_PKG_ALLOW_PROJECT_CODE",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        value_parser = clap::builder::BoolishValueParser::new(),
+        action = clap::ArgAction::Set
+    )]
+    pub allow_project_code: Option<bool>,
+
     /// `host=container` path rewrites applied to local registry entries,
     /// separated by commas. With `-v /Users/me/codes:/work`, pass
     /// `--local-path-map /Users/me/codes=/work` so one shared index serves both
