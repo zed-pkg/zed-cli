@@ -42,9 +42,10 @@ impl std::error::Error for GitLockFinalizeError {}
 mod implementation;
 
 pub use implementation::{
-    InstallOutcome, InstallPermissions, WorkspaceInfo, build_cmd, build_publish_meta, cache_clean,
-    find, gc, login, org_audit, org_claim, run, split_key, store_prune, store_status, yank,
+    InstallOutcome, InstallPermissions, WorkspaceInfo, build_publish_meta, cache_clean, find, gc,
+    login, org_audit, org_claim, split_key, store_prune, store_status, yank,
 };
+pub(crate) use implementation::{build_cmd, run};
 
 pub(crate) use implementation::{
     detect_adapter, detect_native_manifest_target, detect_structure_target, detect_target,
