@@ -3417,8 +3417,7 @@ fn prepare_workspace_artifact(
 /// dependency graph. Build commands are explicitly requested by this command;
 /// install hooks and native host packages retain their own independent consent.
 #[allow(clippy::too_many_arguments)]
-#[allow(unreachable_pub)]
-pub fn build_cmd(
+pub(crate) fn build_cmd(
     project: &Path,
     cfg: &Config,
     force: bool,
@@ -3741,8 +3740,7 @@ fn command_for_hoisted_bin(path: &Path) -> Command {
 /// `<install.dir>/.bin`, default `zed_modules/.bin`) or any command, with that
 /// directory prepended to PATH — npx-style, without polluting the OS PATH
 /// (zed-docs issue #7). Returns the child's exit code.
-#[allow(unreachable_pub)]
-pub fn run(project: &Path, command: &str, args: &[String]) -> Result<i32> {
+pub(crate) fn run(project: &Path, command: &str, args: &[String]) -> Result<i32> {
     let modules_dir = project_modules_dir(project);
     let bin_dir = project.join(&modules_dir).join(BIN_DIR);
     let hoisted = hoisted_bin_candidate(&bin_dir, command);
