@@ -202,7 +202,7 @@ fn registry_status(error: &anyhow::Error) -> Option<Option<u16>> {
 /// The registry is down: no connection, or a gateway answered 502, 503 or 504.
 /// Only then may a backup source be used.
 pub fn is_outage(error: &anyhow::Error) -> bool {
-    matches!(registry_status(error), Some(None | Some(502 | 503 | 504)))
+    matches!(registry_status(error), Some(None | Some(502..=504)))
 }
 
 /// The registry answered and the answer was no: not found, blocked, not
