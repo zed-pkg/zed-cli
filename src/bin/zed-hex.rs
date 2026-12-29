@@ -348,22 +348,22 @@ fn get_bytes(client: &Client, url: &str, expected_size: u64) -> Result<Vec<u8>> 
         let body = String::from_utf8_lossy(&body);
         bail!("GET {url} returned {status}: {body}");
     }
-    if let Some(content_length) = response.content_length() {
-        if content_length != expected_size {
-            bail!(
-                "artifact Content-Length mismatch: registry declared {expected_size}, server sent {content_length}"
-            );
-        }
+    if let Some(content_length) = response.content_length()
+        && content_length != expected_size
+    {
+        bail!(
+            "artifact Content-Length mismatch: registry declared {expected_size}, server sent {content_length}"
+        );
     }
     read_response_limited(response, expected_size, "artifact")
         .with_context(|| format!("read artifact from {url}"))
 }
 
 fn read_response_limited(mut response: Response, limit: u64, label: &str) -> Result<Vec<u8>> {
-    if let Some(content_length) = response.content_length() {
-        if content_length > limit {
-            bail!("{label} exceeds safety limit of {limit} bytes");
-        }
+    if let Some(content_length) = response.content_length()
+        && content_length > limit
+    {
+        bail!("{label} exceeds safety limit of {limit} bytes");
     }
     let mut body = Vec::new();
     response
@@ -769,7 +769,7 @@ mod tests {
 
     #[test]
     fn declared_artifact_size_limit_rejects_before_download() {
-        assert!(MAX_ARTIFACT_BYTES < u64::MAX);
+        const { assert!(MAX_ARTIFACT_BYTES < u64::MAX) };
         let oversized = MAX_ARTIFACT_BYTES + 1;
         assert!(oversized > MAX_ARTIFACT_BYTES);
     }

@@ -285,7 +285,10 @@ fn normalize_boolean_environment() -> Result<()> {
         if raw != normalized {
             // SAFETY: modular dispatch runs once at process startup before
             // worker threads are created.
-            unsafe { env::set_var(key, normalized) };
+            #[allow(unsafe_code)]
+            unsafe {
+                env::set_var(key, normalized)
+            };
         }
     }
     Ok(())
@@ -482,10 +485,16 @@ mod tests {
     fn boolean_environment_is_normalized_for_modular_parser() {
         let key = "ZED_PKG_OCI_ANONYMOUS";
         // SAFETY: unit test runs without worker threads and restores the value.
-        unsafe { env::set_var(key, "yes") };
+        #[allow(unsafe_code)]
+        unsafe {
+            env::set_var(key, "yes")
+        };
         normalize_boolean_environment().unwrap();
         assert_eq!(env::var(key).unwrap(), "true");
         // SAFETY: see above.
-        unsafe { env::remove_var(key) };
+        #[allow(unsafe_code)]
+        unsafe {
+            env::remove_var(key)
+        };
     }
 }

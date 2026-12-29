@@ -7,12 +7,12 @@ use anyhow::{Context, Result, bail};
 use super::{ReleasePlan, render_human};
 
 fn escape(value: &str) -> String {
-    return value
+    value
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-        .replace('\'', "&#39;");
+        .replace('\'', "&#39;")
 }
 
 pub(super) fn write_report(plan: &ReleasePlan, unchecked: &[String], output: &Path) -> Result<()> {
@@ -50,5 +50,5 @@ pub(super) fn write_report(plan: &ReleasePlan, unchecked: &[String], output: &Pa
         .persist_noclobber(output)
         .map_err(|error| error.error)
         .context("publish release report without overwriting an existing path")?;
-    return Ok(());
+    Ok(())
 }

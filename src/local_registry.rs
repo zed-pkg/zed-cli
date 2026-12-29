@@ -971,10 +971,11 @@ fn project_shares_volume(project: &Path, entry: &LocalEntry) -> bool {
         entry.volume.mount_point.as_deref(),
     ) {
         (Some(here), Some(there)) => here == there && project_volume.kind == entry.volume.kind,
-        _ => device_id_of(project)
+        (None, None) => device_id_of(project)
             .zip(device_id_of(&entry.path_buf()))
-            .map(|(here, there)| here == there)
-            .unwrap_or(false),
+            .is_some_and(|(here, there)| here == there),
+        // Only one side sits on an identified mount, so they can be separated.
+        (Some(_), None) | (None, Some(_)) => false,
     }
 }
 
@@ -2329,6 +2330,8 @@ mod tests {
         );
     }
 
+    // Creating a symlink needs extra privileges on Windows.
+    #[cfg(unix)]
     #[test]
     fn path_map_rules_canonicalize_the_side_that_exists_here() {
         let temp = tempfile::tempdir().unwrap();

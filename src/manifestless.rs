@@ -139,7 +139,7 @@ pub fn install_with_permissions(
             frozen,
             mode,
             adapter,
-            &permissions,
+            permissions,
             target,
             allow_ecosystem_mismatch,
         );

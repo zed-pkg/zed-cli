@@ -1,2 +1,3 @@
 [alias]
 strict-unused = "clippy --all-targets --locked -- -D dead-code -D unused-imports -D unused-variables -D unused-mut -D unused-assignments"
+strict-fp = "clippy --all-targets --locked -- -W clippy::unwrap-used -W clippy::expect-used -W clippy::panic -W clippy::indexing-slicing -W clippy::wildcard-enum-match-arm -W clippy::match-wildcard-for-single-variants -W clippy::too-many-lines -W clippy::cognitive-complexity -W clippy::must-use-candidate -W clippy::return-self-not-must-use"

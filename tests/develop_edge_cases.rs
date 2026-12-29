@@ -544,9 +544,11 @@ fn cargo_adapter_configuration_is_root_anchored_in_the_development_home() {
     let destination = fixture.root.join(".zed/dev/cargo/home/config.toml");
     let generated = fs::read_to_string(destination).expect("read generated cargo adapter");
     let parsed: toml::Value = toml::from_str(&generated).expect("parse generated cargo adapter");
+    // The temporary directory is itself behind a symlink on macOS.
+    let root = fs::canonicalize(&fixture.root).expect("canonicalize fixture root");
     assert_eq!(
         parsed["patch"]["crates-io"]["example"]["path"].as_str(),
-        fixture.root.join("../example").to_str()
+        root.join("../example").to_str()
     );
 }
 

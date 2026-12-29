@@ -443,7 +443,10 @@ fn normalize_boolean_environment() -> Result<()> {
         if raw != normalized {
             // SAFETY: modular graph dispatch runs at process startup before
             // worker threads, matching the existing fetch/develop boundary.
-            unsafe { env::set_var(key, normalized) };
+            #[allow(unsafe_code)]
+            unsafe {
+                env::set_var(key, normalized)
+            };
         }
     }
     Ok(())

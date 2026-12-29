@@ -933,7 +933,7 @@ pub fn plan(
     channel: Option<ReleaseChannel>,
     iteration: u32,
 ) -> Result<()> {
-    return plan_with_report(project, json, channel, iteration, None);
+    plan_with_report(project, json, channel, iteration, None)
 }
 
 pub fn plan_with_report(

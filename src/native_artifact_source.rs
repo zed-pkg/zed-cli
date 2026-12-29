@@ -30,7 +30,7 @@ pub fn audited_native_source(metadata: &VersionMetadata) -> Option<NativeArtifac
     if !source_accepts_org(source, &metadata.org) {
         return None;
     }
-    return Some(source);
+    Some(source)
 }
 
 fn source_accepts_org(source: NativeArtifactSource, org: &str) -> bool {
@@ -60,7 +60,7 @@ fn source_accepts_org(source: NativeArtifactSource, org: &str) -> bool {
         NativeArtifactSource::Jsr => &["jsr", "deno", "bun"],
         NativeArtifactSource::PackagistGithub => &["packagist", "composer", "php"],
     };
-    return aliases.contains(&normalized.as_str());
+    aliases.contains(&normalized.as_str())
 }
 
 fn raw_authority_has_explicit_port(raw_url: &str) -> bool {
@@ -68,7 +68,7 @@ fn raw_authority_has_explicit_port(raw_url: &str) -> bool {
         return false;
     };
     let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
-    return authority.contains(':');
+    authority.contains(':')
 }
 
 pub fn audited_native_download_url(raw_url: &str) -> Option<NativeArtifactSource> {
@@ -135,25 +135,25 @@ fn is_packagist_codeload_path(path: &str) -> bool {
     if segments.len() != 4 || segments[2] != "legacy.zip" {
         return false;
     }
-    return is_safe_github_component(segments[0])
+    is_safe_github_component(segments[0])
         && is_safe_github_component(segments[1])
-        && is_git_commit(segments[3]);
+        && is_git_commit(segments[3])
 }
 
 fn is_safe_github_component(value: &str) -> bool {
-    return !value.is_empty()
+    !value.is_empty()
         && value.len() <= 100
         && !value.contains("..")
         && value.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
-        });
+        })
 }
 
 fn is_git_commit(value: &str) -> bool {
-    return matches!(value.len(), 40 | 64)
+    (matches!(value.len(), 40 | 64)
         && value
             .chars()
-            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character));
+            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character)))
 }
 
 #[cfg(test)]

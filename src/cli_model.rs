@@ -84,11 +84,17 @@ pub fn prepare_environment(args: &[OsString]) {
             );
             // SAFETY: main calls this once at process startup, before worker
             // threads exist and before flags2env or Clap reads the variables.
-            unsafe { std::env::set_var(LEGACY_ALLOW_NO_MANIFEST_ENV, value) };
+            #[allow(unsafe_code)]
+            unsafe {
+                std::env::set_var(LEGACY_ALLOW_NO_MANIFEST_ENV, value)
+            };
         }
         (Some(value), None) => {
             // SAFETY: see the startup-only argument above.
-            unsafe { std::env::set_var(LEGACY_ALLOW_NO_MANIFEST_ENV, value) };
+            #[allow(unsafe_code)]
+            unsafe {
+                std::env::set_var(LEGACY_ALLOW_NO_MANIFEST_ENV, value)
+            };
         }
         (None, Some(_)) => {
             eprintln!(

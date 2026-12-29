@@ -49,7 +49,7 @@ pub(crate) fn add_native_artifact(
     archive: &Path,
     expected_sha256: &str,
 ) -> Result<NativeArtifactResult> {
-    return add_native_archive_artifact(store, archive, expected_sha256, true);
+    add_native_archive_artifact(store, archive, expected_sha256, true)
 }
 
 /// Materialize an artifact only after the caller has classified its exact
@@ -88,7 +88,7 @@ pub(crate) fn add_audited_native_artifact(
             add_native_archive_artifact(store, archive, &metadata.sha256, true)?.package_dir
         }
     };
-    return Ok(package_dir);
+    Ok(package_dir)
 }
 
 fn add_native_archive_artifact(
@@ -230,7 +230,7 @@ fn add_native_file_artifact(
     }
 
     touch_last_used(store, &metadata.sha256);
-    return Ok(store.pkg_dir(&metadata.sha256));
+    Ok(store.pkg_dir(&metadata.sha256))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -694,7 +694,7 @@ mod tests {
         );
     }
     fn metadata(url: &str, name: &str, version: &str, sha256: String) -> VersionMetadata {
-        return VersionMetadata {
+        VersionMetadata {
             org: "native".to_string(),
             name: name.to_string(),
             version: version.to_string(),
@@ -708,7 +708,7 @@ mod tests {
             yanked: false,
             mirrors: Vec::new(),
             signatures: Vec::new(),
-        };
+        }
     }
 
     #[test]
