@@ -1,0 +1,17 @@
+name: tmp windows all tests
+on:
+  push:
+    branches: [tmp/windows-all-tests]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --all-targets --no-fail-fast
