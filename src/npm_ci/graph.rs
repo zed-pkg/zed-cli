@@ -10,7 +10,7 @@ pub(super) struct Package<'a> {
     pub item: &'a Value,
 }
 
-fn valid(name: &str) -> bool {
+pub(super) fn valid(name: &str) -> bool {
     name.len() <= 214
         && (component(name)
             || name
@@ -20,7 +20,7 @@ fn valid(name: &str) -> bool {
 }
 
 // Bare versions are exact in npm. Only complete stable triples are supported.
-fn satisfies(spec: &str, version: &str) -> Result<bool> {
+pub(super) fn satisfies(spec: &str, version: &str) -> Result<bool> {
     let minimum = spec.strip_prefix(['^', '~']).unwrap_or(spec);
     for text in [minimum, version] {
         let v = Version::parse(text)?;

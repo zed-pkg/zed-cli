@@ -64,3 +64,21 @@ jobs:
           diff -r first node_modules
           sha256sum -c before
           node -e 'require("node:assert/strict").equal(require("ms")("42s"),42000)'
+      - name: Generate a v3 lock without npm and restore offline
+        run: |
+          set -euo pipefail
+          binary="$PWD/target/debug/zed-npm-ci"
+          cd "$(mktemp -d)"
+          echo '{"name":"lock-test","version":"1.0.0","dependencies":{"ms":"~2.1.2"}}' > package.json
+          PATH="" "$binary" --lock
+          test ! -e node_modules
+          sha256sum package-lock.json > before
+          if PATH="" "$binary" --lock 2>err; then exit 1; fi
+          grep 'lock already exists' err
+          ZED_NPM_OFFLINE=1 PATH="" "$binary"
+          sha256sum -c before
+          node -e 'require("node:assert/strict").equal(require("ms")("42s"),42000)'
+          rm -r node_modules
+          npm ci --ignore-scripts --no-audit --no-fund
+          node -e 'require("node:assert/strict").equal(require("ms")("42s"),42000)'
+          sha256sum -c before
