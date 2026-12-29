@@ -15,7 +15,19 @@ fn bounded(input: impl Read, max: u64) -> Result<Vec<u8>> {
 }
 
 fn manifest(path: &Path) -> Result<Value> {
-    let v: Value = serde_json::from_slice(&bounded(fs::File::open(path)?, 1 << 20)?)?;
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open};
+        fs::File::from(open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?)
+    };
+    #[cfg(not(unix))]
+    let file = fs::File::open(path)?;
+    ensure!(file.metadata()?.is_file(), "nonregular manifest");
+    let v: Value = serde_json::from_slice(&bounded(file, 1 << 20)?)?;
     ensure!(v.is_object(), "expected JSON object");
     Ok(v)
 }
@@ -63,7 +75,13 @@ pub fn install() -> Result<()> {
     );
     let project = manifest(Path::new("package.json"))?;
     let lock = manifest(Path::new("package-lock.json"))?;
-    let plan = graph::plan(&project, &lock)?;
+    let plan = graph::plan(&project, &lock)?
+        .into_iter()
+        .map(|(slot, pkg)| {
+            let source = verified_source(&pkg)?;
+            Ok((slot, pkg, source))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let stage = tempfile::Builder::new()
         .prefix(".zed-npm-")
         .tempdir_in(".")?;
@@ -72,9 +90,9 @@ pub fn install() -> Result<()> {
         .timeout(Duration::from_secs(30))
         .build()?;
     plan.into_iter()
-        .try_fold(128 << 20, |remaining, (slot, pkg)| {
+        .try_fold(128 << 20, |remaining, (slot, pkg, source)| {
             let path = slot.strip_prefix("node_modules/").context("invalid slot")?;
-            stage_package(&client, &stage.path().join(path), remaining, pkg)
+            stage_package(&client, &stage.path().join(path), remaining, pkg, source)
         })?;
     ensure!(
         output
@@ -99,7 +117,29 @@ fn stage_package(
     dest: &Path,
     remaining: u64,
     pkg: graph::Package<'_>,
+    (url, digest): (String, Vec<u8>),
 ) -> Result<u64> {
+    let graph::Package {
+        name,
+        version,
+        item,
+    } = pkg;
+    let data = cache::acquire(&url, &digest, client)?;
+    let left = archive::extract(&data, dest, remaining)?;
+    let installed = manifest(&dest.join("package.json"))?;
+    check_shape(&installed)?;
+    ensure!(
+        installed.get("dependencies") == item.get("dependencies"),
+        "artifact dependency drift"
+    );
+    ensure!(
+        installed["name"] == name && installed["version"] == version,
+        "artifact identity mismatch"
+    );
+    Ok(left)
+}
+
+fn verified_source(pkg: &graph::Package<'_>) -> Result<(String, Vec<u8>)> {
     let graph::Package {
         name,
         version,
@@ -114,17 +154,5 @@ fn stage_package(
         .context("requires SHA512 integrity")?;
     let digest = STANDARD.decode(sri)?;
     ensure!(digest.len() == 64, "invalid digest");
-    let data = cache::acquire(&url, &digest, client)?;
-    let left = archive::extract(&data, dest, remaining)?;
-    let installed = manifest(&dest.join("package.json"))?;
-    check_shape(&installed)?;
-    ensure!(
-        installed.get("dependencies") == item.get("dependencies"),
-        "artifact dependency drift"
-    );
-    ensure!(
-        installed["name"] == name && installed["version"] == version,
-        "artifact identity mismatch"
-    );
-    Ok(left)
+    Ok((url, digest))
 }

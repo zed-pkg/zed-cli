@@ -36,7 +36,7 @@ fn directory(parent: impl AsFd, name: &str, offline: bool) -> Result<OwnedFd> {
             }
             Ok(open()?)
         }
-        result => Ok(result?),
+        result => Ok(result.context("unsafe cache directory")?),
     }
 }
 
@@ -45,7 +45,7 @@ fn read_verified(dir: &OwnedFd, name: &str, digest: &[u8]) -> Result<Option<Vec<
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let file = match openat(dir, name, flags, Mode::empty()) {
         Err(Errno::NOENT) => return Ok(None),
-        result => File::from(result?),
+        result => File::from(result.context("unsafe cache file")?),
     };
     ensure!(file.metadata()?.is_file(), "invalid cache entry");
     let data = bounded(file, MAX_BYTES)?;

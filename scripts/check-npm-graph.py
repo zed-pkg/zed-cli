@@ -65,9 +65,17 @@ def exercise(case):
             project["dependencies"]["b"] = "~2.0.0"
         if case == "invalid-path":
             project["dependencies"]["../outside"] = "1.0.0"
+        if case == "overlap":
+            project["devDependencies"]["b"] = "2.1.3"
+        if case == "url":
+            packages["node_modules/tool"]["resolved"] = "https://example.invalid/bad"
+            cache.rename(root/"absent")
         lock = {"lockfileVersion": 3, "packages": packages}
         (root/"package.json").write_text(json.dumps(project))
         (root/"package-lock.json").write_text(json.dumps(lock))
+        if case == "fifo":
+            (root/"package.json").unlink()
+            os.mkfifo(root/"package.json")
         result = subprocess.run([binary], cwd=root, env=dict(os.environ, PATH="", ZED_NPM_OFFLINE="1"),
                                 timeout=15, capture_output=True)
         if case == "nested":
@@ -77,10 +85,17 @@ def exercise(case):
                            cwd=root, check=True)
         elif result.returncode != 1 or (root/"node_modules").exists():
             raise RuntimeError(case, result.stderr)
+        expected = {"shadow": "incompatible locked version", "range": "incompatible locked version",
+                    "orphan": "unreachable lock entries", "drift": "artifact dependency drift",
+                    "invalid-path": "invalid package name", "peer": "unsupported peerDependencies",
+                    "url": "unsupported source", "overlap": "overlapping root requirements",
+                    "fifo": "nonregular manifest", "parent-link": "cache directory", "cache-link": "cache file"}
+        if case in expected and expected[case] not in result.stderr.decode():
+            raise RuntimeError(case, result.stderr)
         if list(root.glob(".zed-npm-*")):
             raise RuntimeError("staging leak")
         print("PASS", case)
 
 
-for test in ["nested", "shadow", "orphan", "drift", "peer", "parent-link", "cache-link", "range", "invalid-path"]:
+for test in ["nested", "shadow", "orphan", "drift", "peer", "parent-link", "cache-link", "range", "invalid-path", "fifo", "overlap", "url"]:
     exercise(test)

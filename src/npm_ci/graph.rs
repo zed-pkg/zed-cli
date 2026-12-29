@@ -66,6 +66,15 @@ pub(super) fn plan<'a>(project: &Value, lock: &'a Value) -> Result<BTreeMap<&'a 
     let root = packages.get("").context("missing lock root")?;
     check_shape(project)?;
     check_shape(root)?;
+    if let (Some(prod), Some(dev)) = (
+        root["dependencies"].as_object(),
+        root["devDependencies"].as_object(),
+    ) {
+        ensure!(
+            !prod.keys().any(|k| dev.contains_key(k)),
+            "overlapping root requirements"
+        );
+    }
     let mut queue = VecDeque::new();
     for field in ["dependencies", "devDependencies"] {
         ensure!(project.get(field) == root.get(field), "lock drift");
@@ -73,10 +82,14 @@ pub(super) fn plan<'a>(project: &Value, lock: &'a Value) -> Result<BTreeMap<&'a 
             queue.push_back(("", group));
         }
     }
+    let mut edge_budget = 4096usize;
     let mut result = BTreeMap::new();
     while let Some((parent, group)) = queue.pop_front() {
         let edges = group.as_object().context("invalid dependency group")?;
         ensure!(edges.len() <= 256, "too many edges");
+        edge_budget = edge_budget
+            .checked_sub(edges.len())
+            .context("too many graph edges")?;
         for (name, spec) in edges {
             ensure!(valid(name), "invalid package name");
             let (slot, item) = lookup(packages, parent, name)?;
