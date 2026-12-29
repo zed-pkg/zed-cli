@@ -112,7 +112,7 @@ fn publish(registry: &Path, source: &Path, staging: &Path) {
         format: packed.format,
         vcs_tag: format!("v{}", manifest.package.version),
         vcs_commit: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
-        download_url: format!("file://{}", artifact.display()),
+        download_url: reqwest::Url::from_file_path(&artifact).unwrap().to_string(),
         published_at: "1970-01-01T00:00:00Z".to_string(),
         yanked: false,
         mirrors: Vec::new(),
@@ -183,7 +183,9 @@ fn world(remote_version: &str, local_version: &str, requirement: &str) -> World 
         _temp: temp,
         root,
         home,
-        registry: format!("file://{}", registry_dir.display()),
+        registry: reqwest::Url::from_file_path(&registry_dir)
+            .unwrap()
+            .to_string(),
         registry_dir,
         checkout,
         app,
@@ -368,7 +370,9 @@ fn a_checkouts_own_dependencies_keep_resolving_remotely() {
         &[(&format!("{ORG}/{NAME}"), "^1")],
     );
 
-    let registry = format!("file://{}", registry_dir.display());
+    let registry = reqwest::Url::from_file_path(&registry_dir)
+        .unwrap()
+        .to_string();
     let env = BTreeMap::new();
     assert_ok(
         &zed(

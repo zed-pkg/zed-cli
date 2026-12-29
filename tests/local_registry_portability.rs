@@ -87,7 +87,7 @@ fn fixture() -> Fixture {
         _temp: temp,
         root,
         home,
-        registry: format!("file://{}", empty.display()),
+        registry: reqwest::Url::from_file_path(&empty).unwrap().to_string(),
     }
 }
 
