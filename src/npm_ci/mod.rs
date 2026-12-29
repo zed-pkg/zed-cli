@@ -3,6 +3,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 mod archive;
 mod cache;
 mod graph;
+mod resolve;
+pub use resolve::generate_lock;
 use serde_json::Value;
 
 use std::{fs, io::Read, path::Path, time::Duration};

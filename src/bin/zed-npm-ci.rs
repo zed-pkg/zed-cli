@@ -1,5 +1,9 @@
-//! Standalone compatibility entry point for the frozen npm installer.
+//! Generate or replay a production npm lock.
 fn main() -> anyhow::Result<()> {
-    anyhow::ensure!(std::env::args_os().len() == 1, "usage: zed-npm-ci");
-    zed_cli::npm_ci::install()
+    let mut args = std::env::args_os().skip(1);
+    match (args.next(), args.next()) {
+        (None, None) => zed_cli::npm_ci::install(),
+        (Some(flag), None) if flag == "--lock" => zed_cli::npm_ci::generate_lock(),
+        _ => anyhow::bail!("usage: zed-npm-ci [--lock]"),
+    }
 }
