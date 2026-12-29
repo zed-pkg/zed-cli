@@ -443,7 +443,10 @@ fn normalize_boolean_environment() -> Result<()> {
         if raw != normalized {
             // SAFETY: this runs once at process startup, before typed parsing
             // or any worker threads read this command's environment.
-            unsafe { env::set_var(key, normalized) };
+            #[allow(unsafe_code)]
+            unsafe {
+                env::set_var(key, normalized)
+            };
         }
     }
     Ok(())

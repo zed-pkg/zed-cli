@@ -104,8 +104,7 @@ fn invalid_target_local_glob_fails_with_source_context() {
     let manifest = Manifest::parse(&text).unwrap();
 
     let error = pack_all(project.path(), &manifest, None)
-        .err()
-        .expect("invalid target-local glob must fail packing");
+        .expect_err("invalid target-local glob must fail packing");
     let rendered = format!("{error:#}");
     assert!(rendered.contains("invalid glob pattern `[`"), "{rendered}");
 }

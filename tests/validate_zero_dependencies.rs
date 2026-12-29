@@ -22,11 +22,11 @@ fn command(root: &Path) -> Command {
         command.env_remove(key);
     }
     command.env("ZED_PKG_HOME", root.join("home-must-not-be-created"));
-    return command;
+    command
 }
 
 fn run(root: &Path, args: &[&str]) -> Output {
-    return command(root).args(args).output().expect("run zed validate");
+    command(root).args(args).output().expect("run zed validate")
 }
 
 fn zero_dependency_project(with_lock: bool) -> tempfile::TempDir {
@@ -47,7 +47,7 @@ url = "https://github.com/acme/zero-deps"
     if with_lock {
         fs::write(project.path().join(".zpkg.lock"), "version = 1\n").expect("write lock");
     }
-    return project;
+    project
 }
 
 #[test]

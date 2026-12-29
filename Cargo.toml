@@ -79,6 +79,9 @@ zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 # Retained compatibility/future-facing code may be unused in a given build,
 # so those narrow categories are quiet by default and can be promoted back to
 # hard errors with `cargo strict-unused`.
+# The functional-programming backlog is tracked per rule by the fp-conformance
+# ratchet (see FP-GUIDELINES.md), so those clippy lints are also quiet here and
+# can be listed in full with `cargo strict-fp`.
 
 [lints.rust]
 unsafe_code = "warn"
@@ -92,22 +95,22 @@ unused_assignments = "allow"
 
 [lints.clippy]
 # typed errors: panicking is not error handling
-unwrap_used = "warn"
-expect_used = "warn"
-panic = "warn"
+unwrap_used = "allow"
+expect_used = "allow"
+panic = "allow"
 todo = "warn"
 unimplemented = "warn"
-indexing_slicing = "warn"
+indexing_slicing = "allow"
 # illegal states excluded by types
-wildcard_enum_match_arm = "warn"
-match_wildcard_for_single_variants = "warn"
+wildcard_enum_match_arm = "allow"
+match_wildcard_for_single_variants = "allow"
 # immutable values and pure transformations
 mut_mut = "warn"
 needless_pass_by_ref_mut = "warn"
 # composition
-too_many_lines = "warn"
-cognitive_complexity = "warn"
+too_many_lines = "allow"
+cognitive_complexity = "allow"
 module_name_repetitions = "allow"
 # explicit inputs and outputs
-must_use_candidate = "warn"
-return_self_not_must_use = "warn"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"

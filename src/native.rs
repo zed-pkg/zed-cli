@@ -96,25 +96,27 @@ fn is_executable_file(path: &Path) -> bool {
     true
 }
 
+/// Windows commands are usually found by extension rather than bare name.
+#[cfg(windows)]
+fn has_windows_executable(dir: &Path, program: &str) -> bool {
+    ["exe", "cmd", "bat", "com"]
+        .iter()
+        .any(|ext| is_executable_file(&dir.join(format!("{program}.{ext}"))))
+}
+
+#[cfg(not(windows))]
+const fn has_windows_executable(_dir: &Path, _program: &str) -> bool {
+    false
+}
+
 fn executable_exists(program: &str) -> bool {
     let candidate = Path::new(program);
     if candidate.components().count() > 1 {
         return is_executable_file(candidate);
     }
-    path_entries().iter().any(|dir| {
-        let path = dir.join(program);
-        if is_executable_file(&path) {
-            return true;
-        }
-        #[cfg(windows)]
-        {
-            ["exe", "cmd", "bat", "com"]
-                .iter()
-                .any(|ext| is_executable_file(&dir.join(format!("{program}.{ext}"))))
-        }
-        #[cfg(not(windows))]
-        false
-    })
+    path_entries()
+        .iter()
+        .any(|dir| is_executable_file(&dir.join(program)) || has_windows_executable(dir, program))
 }
 
 fn platform_preference() -> &'static [&'static str] {

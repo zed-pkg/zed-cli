@@ -239,10 +239,10 @@ fn validation_warnings(direct_requirements: usize, lock_present: bool) -> Vec<St
     if lock_present {
         return vec![transitive_warning()];
     }
-    return vec![
+    vec![
         "lockfile is absent; direct dependency coverage was not checked".to_string(),
         transitive_warning(),
-    ];
+    ]
 }
 
 fn print_human(report: &ValidationReport) {

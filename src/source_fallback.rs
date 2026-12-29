@@ -1682,7 +1682,8 @@ dir = "."
             let mut entry = entry.unwrap();
             let path = entry.path().unwrap().to_string_lossy().into_owned();
             assert_eq!(entry.header().mtime().unwrap(), 0, "{path}");
-            if path == "pkg/scripts/run.sh" {
+            // Packing on Windows cannot see executable bits yet.
+            if cfg!(unix) && path == "pkg/scripts/run.sh" {
                 assert_eq!(entry.header().mode().unwrap(), 0o755);
             }
             if path == "pkg/.zpkg.toml" {

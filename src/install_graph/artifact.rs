@@ -141,7 +141,7 @@ fn add_to_store(store: &Store, cached: &Path, version: &VersionMetadata) -> Resu
             store, cached, version, source,
         );
     }
-    return store.add_artifact(cached, &version.sha256);
+    store.add_artifact(cached, &version.sha256)
 }
 
 fn download_atomic(

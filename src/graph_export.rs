@@ -443,7 +443,10 @@ fn normalize_boolean_environment() -> Result<()> {
         if raw != normalized {
             // SAFETY: modular graph dispatch runs at process startup before
             // worker threads, matching the existing fetch/develop boundary.
-            unsafe { env::set_var(key, normalized) };
+            #[allow(unsafe_code)]
+            unsafe {
+                env::set_var(key, normalized)
+            };
         }
     }
     Ok(())
@@ -471,12 +474,7 @@ mod tests {
     #[test]
     fn route_detects_graph_and_help_without_stealing_existing_commands() {
         assert_eq!(
-            route(&os_argv(&[
-                "zed",
-                "graph",
-                "package",
-                "acme/pkg@1.0.0"
-            ])),
+            route(&os_argv(&["zed", "graph", "package", "acme/pkg@1.0.0"])),
             Route::Graph
         );
         assert_eq!(

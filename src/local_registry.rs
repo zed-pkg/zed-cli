@@ -971,10 +971,11 @@ fn project_shares_volume(project: &Path, entry: &LocalEntry) -> bool {
         entry.volume.mount_point.as_deref(),
     ) {
         (Some(here), Some(there)) => here == there && project_volume.kind == entry.volume.kind,
-        _ => device_id_of(project)
+        (None, None) => device_id_of(project)
             .zip(device_id_of(&entry.path_buf()))
-            .map(|(here, there)| here == there)
-            .unwrap_or(false),
+            .is_some_and(|(here, there)| here == there),
+        // Only one side sits on an identified mount, so they can be separated.
+        (Some(_), None) | (None, Some(_)) => false,
     }
 }
 
@@ -2239,7 +2240,10 @@ mod tests {
         // The mount point exists but nothing is mounted on it — what Linux
         // leaves behind after an unmount. The leftover directory is empty, so
         // there is no readable checkout to contradict the verdict.
+        #[cfg(unix)]
         let missing_checkout = mount.join("widget");
+        // Only Unix exposes the device ids that tell the two apart.
+        #[cfg(unix)]
         assert!(!volume_is_present(
             &VolumeInfo {
                 kind: VolumeKind::Removable,
@@ -2301,6 +2305,8 @@ mod tests {
         assert!(state.label().contains("not mounted"), "{}", state.label());
     }
 
+    // Host and container paths in this rule are Unix paths.
+    #[cfg(unix)]
     #[test]
     fn path_map_rewrites_both_directions_with_longest_prefix_wins() {
         let map = PathMap::parse("/host/codes=/work,/host/codes/vendor=/vendor").unwrap();
@@ -2329,6 +2335,8 @@ mod tests {
         );
     }
 
+    // Creating a symlink needs extra privileges on Windows.
+    #[cfg(unix)]
     #[test]
     fn path_map_rules_canonicalize_the_side_that_exists_here() {
         let temp = tempfile::tempdir().unwrap();
@@ -2358,6 +2366,8 @@ mod tests {
         assert!(PathMap::parse("").unwrap().is_empty());
     }
 
+    // Host and container paths in this rule are Unix paths.
+    #[cfg(unix)]
     #[test]
     fn a_host_shaped_index_is_read_and_written_through_the_path_map() {
         let temp = tempfile::tempdir().unwrap();
@@ -2394,6 +2404,8 @@ mod tests {
         assert!(health(&index.entries[0]).0.is_selectable());
     }
 
+    // Host and container paths in this rule are Unix paths.
+    #[cfg(unix)]
     #[test]
     fn a_host_shaped_index_without_a_map_simply_does_not_resolve_here() {
         let temp = tempfile::tempdir().unwrap();
