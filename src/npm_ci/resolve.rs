@@ -5,16 +5,21 @@ use semver::Version;
 use serde_json::{Value, json};
 use std::{collections::VecDeque, io::Write, path::Path, time::Duration};
 
-// Select the highest matching stable version once per name. Fail closed on
-// conflicts. No backtracking or nested placement in this initial generator.
+// Reserve all direct slots before visiting transitive requirements. Reuse the
+// nearest visible match, hoist new names and nest incompatible versions.
 fn resolve(project: &Value, mut fetch: impl FnMut(&str) -> Result<Value>) -> Result<Value> {
     check_shape(project)?;
-    ensure!(
-        project.get("devDependencies").is_none(),
-        "production dependencies only"
-    );
+    if let (Some(prod), Some(dev)) = (
+        project["dependencies"].as_object(),
+        project["devDependencies"].as_object(),
+    ) {
+        ensure!(
+            !prod.keys().any(|k| dev.contains_key(k)),
+            "overlapping root requirements"
+        );
+    }
     let mut root = json!({});
-    for field in ["name", "version", "dependencies"] {
+    for field in ["name", "version", "dependencies", "devDependencies"] {
         if let Some(v) = project.get(field) {
             root[field] = v.clone();
         }
@@ -25,9 +30,14 @@ fn resolve(project: &Value, mut fetch: impl FnMut(&str) -> Result<Value>) -> Res
             lock[field] = v.clone();
         }
     }
-    let mut queue = VecDeque::from([project["dependencies"].clone()]);
+    let mut queue = VecDeque::new();
+    for field in ["dependencies", "devDependencies"] {
+        if let Some(group) = project.get(field) {
+            queue.push_back((String::new(), group.clone()));
+        }
+    }
     let mut edges = 0;
-    while let Some(group) = queue.pop_front() {
+    while let Some((parent, group)) = queue.pop_front() {
         let deps = group.as_object().context("expected dependencies object")?;
         edges += deps.len();
         ensure!(edges <= 4096 && deps.len() <= 256, "too many dependencies");
@@ -35,15 +45,22 @@ fn resolve(project: &Value, mut fetch: impl FnMut(&str) -> Result<Value>) -> Res
             ensure!(graph::valid(name), "invalid package name");
             let spec = req.as_str().context("invalid range")?;
             graph::satisfies(spec, "0.0.0")?;
-            let slot = format!("node_modules/{name}");
             let packages = lock["packages"].as_object_mut().unwrap();
-            if let Some(existing) = packages.get(&slot) {
-                ensure!(
-                    graph::satisfies(spec, existing["version"].as_str().unwrap())?,
-                    "flat version conflict for {name}"
-                );
-                continue;
-            }
+            let top = format!("node_modules/{name}");
+            let slot = if packages.contains_key(&top) {
+                let (_, existing) = graph::lookup(packages, &parent, name)?;
+                if graph::satisfies(spec, existing["version"].as_str().unwrap())? {
+                    continue;
+                }
+                ensure!(!parent.is_empty(), "conflicting root requirement");
+                format!("{parent}/node_modules/{name}")
+            } else {
+                top
+            };
+            ensure!(
+                slot.len() <= 2048 && !packages.contains_key(&slot),
+                "invalid nested slot"
+            );
             ensure!(packages.len() <= 256, "too many packages");
             let doc = fetch(name)?;
             ensure!(doc["name"] == name.as_str(), "registry identity mismatch");
@@ -65,17 +82,37 @@ fn resolve(project: &Value, mut fetch: impl FnMut(&str) -> Result<Value>) -> Res
                 item: &entry,
             })?;
             if let Some(next) = item.get("dependencies") {
-                queue.push_back(next.clone());
+                queue.push_back((slot.clone(), next.clone()));
                 entry["dependencies"] = next.clone();
             }
             packages.insert(slot, entry);
         }
     }
     graph::plan(project, &lock)?;
+    // A direct development pin may also satisfy a production edge. Mark
+    // development-only slots after computing the complete runtime closure.
+    let packages = lock["packages"].as_object_mut().unwrap();
+    let mut runtime = std::collections::BTreeSet::new();
+    let mut pending = vec![String::new()];
+    while let Some(parent) = pending.pop() {
+        if let Some(group) = packages[&parent]["dependencies"].as_object() {
+            for name in group.keys() {
+                let (slot, _) = graph::lookup(packages, &parent, name)?;
+                if runtime.insert(slot.to_owned()) {
+                    pending.push(slot.to_owned());
+                }
+            }
+        }
+    }
+    for (slot, entry) in packages {
+        if !slot.is_empty() && !runtime.contains(slot) {
+            entry["dev"] = json!(true);
+        }
+    }
     Ok(lock)
 }
 
-/// Generate a new production-only v3 lock after verifying all package bytes.
+/// Generate a new v3 lock after verifying all package bytes.
 pub fn generate_lock() -> Result<()> {
     ensure!(cfg!(unix), "currently Unix only");
     ensure!(
@@ -158,11 +195,38 @@ mod tests {
     #[test]
     fn conflict() {
         let p = json!({"dependencies":{"a":"1.9.0","b":"2.0.0"}});
+        let l = resolve(&p, registry).unwrap();
+        assert_eq!(l["packages"]["node_modules/b"]["version"], "2.0.0");
+        assert_eq!(
+            l["packages"]["node_modules/a/node_modules/b"]["version"],
+            "1.9.0"
+        );
+        assert_eq!(l["packages"].as_object().unwrap().len(), 4);
+    }
+    #[test]
+    fn direct_dev_reservations_and_shared_runtime() {
+        let mut p = json!({"dependencies":{"a":"1.9.0"},"devDependencies":{"b":"2.0.0"}});
+        let l = resolve(&p, registry).unwrap();
+        assert_eq!(l["packages"]["node_modules/b"]["dev"], true);
         assert!(
-            resolve(&p, registry)
-                .unwrap_err()
-                .to_string()
-                .contains("flat version conflict")
+            l["packages"]["node_modules/a/node_modules/b"]
+                .get("dev")
+                .is_none()
+        );
+        p["devDependencies"]["b"] = json!("1.9.0");
+        let shared = resolve(&p, registry).unwrap();
+        assert!(shared["packages"]["node_modules/b"].get("dev").is_none());
+    }
+    #[test]
+    fn dev_cycle_and_overlap() {
+        let l = resolve(&json!({"devDependencies":{"a":"1.9.0"}}), registry).unwrap();
+        assert_eq!(l["packages"]["node_modules/b"]["dev"], true);
+        assert!(
+            resolve(
+                &json!({"dependencies":{"a":"1.9.0"},"devDependencies":{"a":"1.9.0"}}),
+                |_| panic!()
+            )
+            .is_err()
         );
     }
     #[test]

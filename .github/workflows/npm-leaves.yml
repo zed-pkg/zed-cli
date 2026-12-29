@@ -82,3 +82,26 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           node -e 'require("node:assert/strict").equal(require("ms")("42s"),42000)'
           sha256sum -c before
+      - name: Resolve conflicting ms versions and verify Node lookup and production omission
+        run: |
+          set -euo pipefail
+          binary="$PWD/target/debug/zed-npm-ci"
+          cd "$(mktemp -d)"
+          echo '{"name":"nested","version":"1.0.0","dependencies":{"debug":"2.6.9"},"devDependencies":{"ms":"2.1.3"}}' > package.json
+          PATH="" "$binary" --lock
+          sha256sum package.json package-lock.json > before
+          ZED_NPM_OFFLINE=1 PATH="" "$binary"
+          cat > verify.cjs <<'JS'
+          const assert = require('node:assert/strict')
+          const dep = require('module').createRequire(require.resolve('debug'))
+          assert.equal(dep('ms/package.json').version, '2.0.0')
+          assert.equal(dep('ms')('42s'), 42000)
+          if (process.argv[2] === 'prod') assert.equal(require('fs').existsSync('node_modules/ms'), false)
+          else assert.equal(require('ms/package.json').version, '2.1.3')
+          JS
+          node verify.cjs
+          npm ci --ignore-scripts --no-audit --no-fund --include=dev
+          node verify.cjs
+          npm ci --ignore-scripts --no-audit --no-fund --omit=dev
+          node verify.cjs prod
+          sha256sum -c before
