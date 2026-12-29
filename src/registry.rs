@@ -9,6 +9,7 @@ use zed_interfaces::binary_artifact::{
     BINARY_ARTIFACT_METADATA_SCHEMA_V1, BinaryArchiveFormatV1, BinaryArtifactMetadataV1,
     BinaryArtifactPublishMetaV1, BinarySourceProvenanceV1,
 };
+use zed_interfaces::lockfile::LockedPackage;
 use zed_interfaces::manifest::is_slug;
 use zed_interfaces::registry::{
     self, AuditLogResponse, ClaimOrgResponse, PackageMetadata, PublishMeta, PublishResponse,
@@ -101,6 +102,14 @@ fn validate_binary_route_identity(
 /// registry (hermetic tests, `zed test-local`, air-gapped mirrors); anything
 /// else goes over HTTP to a `zed-api-server`.
 pub trait Registry {
+    /// The record for a version the lockfile already pins.
+    ///
+    /// A client that has a backup source answers from the lockfile itself when
+    /// the registry is down, so the backup only ever supplies bytes that match
+    /// the locked hash.
+    fn get_locked_version(&self, locked: &LockedPackage) -> Result<VersionMetadata> {
+        self.get_version(&locked.org, &locked.name, &locked.version)
+    }
     fn get_package(&self, org: &str, name: &str) -> Result<PackageMetadata>;
     fn get_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata>;
     fn download(&self, version: &VersionMetadata, dest: &Path) -> Result<()>;
@@ -156,6 +165,51 @@ pub trait Registry {
         limit: Option<u64>,
         token: Option<&str>,
     ) -> Result<AuditLogResponse>;
+}
+
+/// An artifact request the registry did not satisfy.
+#[derive(Debug)]
+struct ArtifactRequestError {
+    message: String,
+    /// `None` when there was no answer at all.
+    status: Option<u16>,
+}
+
+impl std::fmt::Display for ArtifactRequestError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ArtifactRequestError {}
+
+/// The HTTP status behind an error: `Some(None)` means no answer at all, and
+/// `None` means the error did not come from talking to the registry.
+fn registry_status(error: &anyhow::Error) -> Option<Option<u16>> {
+    error.chain().find_map(|cause| {
+        if let Some(error) = cause.downcast_ref::<ArtifactRequestError>() {
+            return Some(error.status);
+        }
+        match cause.downcast_ref::<zed_client::Error>()? {
+            zed_client::Error::Api { status, .. } => Some(Some(*status)),
+            zed_client::Error::Http(error) if error.is_decode() => None,
+            zed_client::Error::Http(error) => Some(error.status().map(|status| status.as_u16())),
+            _ => None,
+        }
+    })
+}
+
+/// The registry is down: no connection, or a gateway answered 502, 503 or 504.
+/// Only then may a backup source be used.
+pub fn is_outage(error: &anyhow::Error) -> bool {
+    matches!(registry_status(error), Some(None | Some(502 | 503 | 504)))
+}
+
+/// The registry answered and the answer was no: not found, blocked, not
+/// allowed. No backup may overrule that.
+pub fn is_final_answer(error: &anyhow::Error) -> bool {
+    matches!(registry_status(error), Some(Some(status))
+        if (400..500).contains(&status) && !matches!(status, 408 | 429))
 }
 
 const LEGACY_PUBLIC_REGISTRY_URL: &str = "https://registry.zpkg.net";
@@ -914,17 +968,27 @@ impl HttpRegistry {
     ) -> Result<()> {
         let url = self.artifact_download_url(raw_url, sha256)?;
         let display_url = redacted_url(&url);
-        let response = self.download_client.get(url).send().map_err(|error| {
-            anyhow!(
-                "artifact download request to {display_url} failed: {}",
-                error.without_url()
-            )
-        })?;
+        let response =
+            self.download_client
+                .get(url)
+                .send()
+                .map_err(|error| ArtifactRequestError {
+                    status: error.status().map(|status| status.as_u16()),
+                    message: format!(
+                        "artifact download request to {display_url} failed: {}",
+                        error.without_url()
+                    ),
+                })?;
         let status = response.status();
-        ensure!(
-            status.is_success(),
-            "artifact download request to {display_url} failed with HTTP {status}"
-        );
+        if !status.is_success() {
+            return Err(ArtifactRequestError {
+                status: Some(status.as_u16()),
+                message: format!(
+                    "artifact download request to {display_url} failed with HTTP {status}"
+                ),
+            }
+            .into());
+        }
         fs::create_dir_all(dest.parent().context("dest has parent")?)?;
         // Bound what we write to disk: the declared size (when sane) plus
         // slack, backed by the global cap. Callers perform exact digest and

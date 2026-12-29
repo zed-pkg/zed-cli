@@ -1,4 +1,9 @@
-//! Retry GitHub and public R2 when the configured HTTP registry is unreachable.
+//! Fetch locked packages from GitHub and public R2 while the HTTP registry is down.
+//!
+//! The backup is used only in an outage ([`crate::registry::is_outage`]), and
+//! only for bytes that match a hash the lockfile or the registry supplied. It
+//! never picks a version. `--allow-unverified-github` lifts the second rule: a
+//! version and hash then come from GitHub, with a warning each time.
 //!
 //! Loopback `file://` and `http://127.0.0.1` registries stay hermetic: tests
 //! and air-gapped mirrors never leak to github.com. Production hosts such as
@@ -18,6 +23,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::GzDecoder;
 use serde::Deserialize;
 use zed_interfaces::artifact::ArtifactFormat;
+use zed_interfaces::lockfile::LockedPackage;
 use zed_interfaces::manifest::{Manifest, is_slug};
 use zed_interfaces::mirror::MirrorDescriptorV1;
 use zed_interfaces::paths::MANIFEST_FILE;
@@ -33,7 +39,7 @@ use zed_interfaces::source::{
 };
 use zed_interfaces::vcs::Vcs;
 
-use crate::registry::{HttpRegistry, Registry};
+use crate::registry::{HttpRegistry, Registry, is_outage};
 
 const DEFAULT_MAX_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_GITHUB_REPO_CANDIDATES: usize = 12;
@@ -56,6 +62,7 @@ struct CliFallbackOverrides {
     r2_public_base: Option<String>,
     r2_public_key: Option<String>,
     enabled: bool,
+    allow_unverified: bool,
 }
 
 /// Apply clap `--r2-public-*` / `--source-fallback` without writing process env
@@ -64,12 +71,14 @@ pub fn apply_cli_overrides(
     r2_public_base: Option<String>,
     r2_public_key: Option<String>,
     enabled: bool,
+    allow_unverified: bool,
 ) {
     CLI_OVERRIDES.with(|slot| {
         *slot.borrow_mut() = Some(CliFallbackOverrides {
             r2_public_base,
             r2_public_key,
             enabled,
+            allow_unverified,
         });
     });
 }
@@ -84,6 +93,8 @@ fn max_artifact_bytes() -> u64 {
 #[derive(Debug, Clone)]
 pub struct SourceFallbackConfig {
     pub enabled: bool,
+    /// Let GitHub name a version and its hash while the registry is down.
+    pub allow_unverified: bool,
     pub r2_public_base: Option<String>,
     pub r2_public_key: Option<String>,
     pub github_token: Option<String>,
@@ -94,6 +105,7 @@ impl SourceFallbackConfig {
     pub fn from_env() -> Self {
         let mut config = Self {
             enabled: env_bool("ZED_PKG_SOURCE_FALLBACK", true),
+            allow_unverified: env_bool("ZED_PKG_ALLOW_UNVERIFIED_GITHUB", false),
             r2_public_base: env_nonempty("ZED_PKG_R2_PUBLIC_BASE"),
             r2_public_key: env_nonempty("ZED_PKG_R2_PUBLIC_KEY"),
             github_token: env_nonempty("ZED_PKG_GITHUB_TOKEN")
@@ -112,6 +124,7 @@ impl SourceFallbackConfig {
                     config.r2_public_key = over.r2_public_key.clone();
                 }
                 config.enabled = over.enabled;
+                config.allow_unverified = over.allow_unverified;
             }
         });
         config
@@ -716,11 +729,22 @@ impl FallbackRegistry {
     fn download_locators(&self, version: &VersionMetadata, dest: &Path) -> Result<()> {
         let mut errors = Vec::new();
         let packed_digest = zed_interfaces::manifest::is_sha256_hex(&version.sha256);
+        if !packed_digest && !self.config.allow_unverified {
+            bail!("no known hash to check the bytes against");
+        }
         // Artifact fallback must use the same manifest-validated canonical repository
         // identity as metadata/version fallback. A cold cache is not permission to
         // regress to the conventional org/name guess because valid repositories can
         // carry suffixes such as `.rs`.
-        let identity = self.resolve_github_identity(&version.org, &version.name)?;
+        // With a hash to check, GitHub being unreachable must not stop R2 from
+        // serving the bytes, so an unresolved identity becomes the plain guess.
+        let identity = match self.resolve_github_identity(&version.org, &version.name) {
+            Ok(identity) => identity,
+            Err(_) if packed_digest && github_guess_is_safe(&version.org, &version.name) => {
+                GithubIdentity::guessed_from_package(&version.org, &version.name)
+            }
+            Err(error) => return Err(error),
+        };
         let repo_url = identity.web_url();
         let locators = artifact_locators(&ArtifactQuery {
             org: &version.org,
@@ -758,6 +782,16 @@ impl FallbackRegistry {
             } else {
                 download_url(&self.client, &locator.url, dest, version.size, None)
             };
+            let result = result.and_then(|()| {
+                if packed_digest {
+                    let (sha256, _) = sha256_and_size(dest)?;
+                    if sha256 != version.sha256 {
+                        let _ = fs::remove_file(dest);
+                        bail!("sha256 is {sha256}, expected {}", version.sha256);
+                    }
+                }
+                Ok(())
+            });
             match result {
                 Ok(()) => return Ok(()),
                 Err(error) => errors.push(format!("{}: {error:#}", locator.url)),
@@ -777,10 +811,14 @@ impl Registry for FallbackRegistry {
     fn get_package(&self, org: &str, name: &str) -> Result<PackageMetadata> {
         match self.inner.get_package(org, name) {
             Ok(package) => Ok(package),
+            Err(error) if !is_outage(&error) => Err(error),
+            Err(error) if !self.config.allow_unverified => {
+                Err(error.context(needs_registry(&format!("{org}/{name}"))))
+            }
             Err(error) => match self.github_get_package(org, name) {
                 Ok(package) => {
                     eprintln!(
-                        "warning: registry unavailable for {org}/{name}; using GitHub fallback ({error})"
+                        "warning: {org}/{name}: the registry is down, so its versions come from GitHub and nobody has verified them ({error})"
                     );
                     Ok(package)
                 }
@@ -794,10 +832,14 @@ impl Registry for FallbackRegistry {
     fn get_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata> {
         match self.inner.get_version(org, name, version) {
             Ok(metadata) => Ok(metadata),
+            Err(error) if !is_outage(&error) => Err(error),
+            Err(error) if !self.config.allow_unverified => {
+                Err(error.context(needs_registry(&format!("{org}/{name}@{version}"))))
+            }
             Err(error) => match self.github_get_version(org, name, version) {
                 Ok(metadata) => {
                     eprintln!(
-                        "warning: registry unavailable for {org}/{name}@{version}; using GitHub/R2 fallback ({error})"
+                        "warning: {org}/{name}@{version}: the registry is down, so its hash comes from GitHub and nobody has verified it ({error})"
                     );
                     Ok(metadata)
                 }
@@ -808,9 +850,24 @@ impl Registry for FallbackRegistry {
         }
     }
 
+    fn get_locked_version(&self, locked: &LockedPackage) -> Result<VersionMetadata> {
+        match self.inner.get_locked_version(locked) {
+            Err(error) if is_outage(&error) => {
+                eprintln!(
+                    "warning: {}@{}: the registry is down; using the locked record ({error})",
+                    locked.full_name(),
+                    locked.version
+                );
+                Ok(crate::mirrored_registry::metadata_from_lock(locked))
+            }
+            answer => answer,
+        }
+    }
+
     fn download(&self, version: &VersionMetadata, dest: &Path) -> Result<()> {
         match self.inner.download(version, dest) {
             Ok(()) => Ok(()),
+            Err(error) if !is_outage(&error) => Err(error),
             Err(error) => match self.download_locators(version, dest) {
                 Ok(()) => Ok(()),
                 Err(fallback) => Err(error.context(format!(
@@ -856,6 +913,14 @@ impl Registry for FallbackRegistry {
     ) -> Result<AuditLogResponse> {
         self.inner.audit_log(org, limit, token)
     }
+}
+
+fn needs_registry(package: &str) -> String {
+    format!(
+        "the registry is down, and {package} is not locked, so there is no hash to check a copy \
+         against. Locked packages still install. To accept what GitHub serves without that \
+         check, pass --allow-unverified-github"
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -1384,6 +1449,142 @@ mod tests {
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use zed_interfaces::source::{r2_object_keys, resolve_r2_public_base};
+
+    /// Answers every request from `routes`, in the order given; `None` ends
+    /// the match list and stands for any path.
+    fn serve(routes: Vec<(Option<String>, u16, Vec<u8>)>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                use std::io::Write as _;
+                let mut stream = stream.unwrap();
+                let mut request = [0_u8; 8192];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let (_, status, body) = routes
+                    .iter()
+                    .find(|(route, _, _)| route.as_deref().is_none_or(|route| route == path))
+                    .unwrap();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
+            }
+        });
+        base
+    }
+
+    /// The identity is seeded, so no test here talks to GitHub.
+    fn fallback(registry: &str, r2: Option<String>) -> FallbackRegistry {
+        let registry = FallbackRegistry {
+            inner: HttpRegistry::new(registry.to_owned()).unwrap(),
+            config: SourceFallbackConfig {
+                enabled: true,
+                allow_unverified: false,
+                r2_public_base: r2,
+                r2_public_key: None,
+                github_token: None,
+                allow_loopback: true,
+            },
+            client: reqwest::blocking::Client::new(),
+            cache: Mutex::new(HashMap::new()),
+            github_identities: Mutex::new(HashMap::new()),
+        };
+        registry.remember_github_identity(
+            "acme",
+            "tool",
+            &parse_github_identity("https://github.com/acme/tool").unwrap(),
+        );
+        registry
+    }
+
+    fn locked(sha256: &str) -> LockedPackage {
+        LockedPackage {
+            org: "acme".into(),
+            name: "tool".into(),
+            version: "1.0.0".into(),
+            sha256: sha256.into(),
+            size: 5,
+            format: ArtifactFormat::TarGz,
+            vcs_tag: "v1.0.0".into(),
+            vcs_commit: None,
+            source: "https://registry.example.test".into(),
+            mirrors: Vec::new(),
+            signed_by: None,
+            signing_key: None,
+        }
+    }
+
+    #[test]
+    fn a_registry_that_says_no_is_not_overruled() {
+        for status in [401, 403, 404, 410, 451, 500] {
+            let registry = fallback(&serve(vec![(None, status, Vec::new())]), None);
+            let locked = locked(&"a".repeat(64));
+            let metadata = crate::mirrored_registry::metadata_from_lock(&locked);
+            let dest = tempfile::NamedTempFile::new().unwrap();
+            for error in [
+                registry.get_package("acme", "tool").unwrap_err(),
+                registry.get_version("acme", "tool", "1.0.0").unwrap_err(),
+                registry.get_locked_version(&locked).unwrap_err(),
+                registry.download(&metadata, dest.path()).unwrap_err(),
+            ] {
+                assert!(!is_outage(&error), "{status}: {error:#}");
+                assert_eq!(
+                    crate::registry::is_final_answer(&error),
+                    status < 500,
+                    "{status}: {error:#}"
+                );
+                assert!(!format!("{error:#}").contains("GitHub"), "{error:#}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_outage_serves_the_lock_and_never_picks_a_version() {
+        let closed = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        };
+        let mut registries = vec![closed];
+        registries.extend([502, 503, 504].map(|status| serve(vec![(None, status, Vec::new())])));
+        for base in registries {
+            let registry = fallback(&base, None);
+            for error in [
+                registry.get_package("acme", "tool").unwrap_err(),
+                registry.get_version("acme", "tool", "1.0.0").unwrap_err(),
+            ] {
+                assert!(is_outage(&error), "{error:#}");
+                assert!(format!("{error:#}").contains("--allow-unverified-github"));
+            }
+            let locked = locked(&"a".repeat(64));
+            let metadata = registry.get_locked_version(&locked).unwrap();
+            assert_eq!(metadata.sha256, locked.sha256);
+            assert_eq!(metadata.size, locked.size);
+        }
+    }
+
+    #[test]
+    fn a_backup_copy_with_the_wrong_hash_is_passed_over() {
+        let good = b"right".to_vec();
+        let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&good));
+        let r2 = serve(vec![
+            (
+                Some("/packages/acme/tool/1.0.0/tool-1.0.0.tar.gz".into()),
+                200,
+                good.clone(),
+            ),
+            (None, 200, b"wrong".to_vec()),
+        ]);
+        let registry = fallback(&serve(vec![(None, 503, Vec::new())]), Some(r2));
+        let metadata = registry.get_locked_version(&locked(&sha256)).unwrap();
+        let dest = tempfile::NamedTempFile::new().unwrap();
+        registry.download(&metadata, dest.path()).unwrap();
+        assert_eq!(fs::read(dest.path()).unwrap(), good);
+    }
 
     #[test]
     fn loopback_registries_are_hermetic() {
