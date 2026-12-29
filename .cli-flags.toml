@@ -1107,3 +1107,17 @@ help = "Runtime environment key ZED_PKG_MAX_REGISTRY_BYTES."
 env = "ZED_PKG_MAX_UNPACKED_BYTES"
 type = "string"
 help = "Runtime environment key ZED_PKG_MAX_UNPACKED_BYTES."
+
+[commands.attolang]
+aliases = ["oreslang"]
+help = "AttoLang package import path interoperability."
+
+[commands.attolang.commands.paths]
+help = "Export installed AttoLang import roots from .zed/paths.json."
+
+[commands.attolang.commands.paths.flags.json]
+env = "ZED_PKG_ATTOLANG_JSON"
+aliases = ["json"]
+type = "bool"
+default = "false"
+help = "Emit machine-readable ATTO_PATHS projection."
