@@ -1,3 +1,6 @@
+#[path = "atto_receipt.rs"]
+mod atto_receipt;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::BufRead;
@@ -1868,6 +1871,14 @@ fn install_locked(
     validate_manifest_requirements: bool,
     allow_ecosystem_mismatch: bool,
 ) -> Result<InstallOutcome> {
+    if atto_receipt::POLICY.is_some()
+        && (!frozen
+            || permissions.allow_build
+            || permissions.allow_native_deps
+            || permissions.allow_install_hooks)
+    {
+        bail!("Atto receipt profile requires --frozen without build, native or hook permissions");
+    }
     let mode = effective_install_mode(mode);
     let manifest = read_manifest(project)?;
     let raw_local_overrides = crate::local_overrides::read(project)?;
@@ -1935,6 +1946,15 @@ fn install_locked(
             &workspace_links,
             validate_manifest_requirements,
         )?;
+        if let Some(directory) = atto_receipt::POLICY {
+            atto_receipt::admit(
+                Path::new(directory),
+                &text,
+                lock.packages.len(),
+                !workspace_links.is_empty(),
+            )
+            .map_err(|reason| anyhow::anyhow!(reason))?;
+        }
         for locked in &lock.packages {
             if !is_slug(&locked.org) || !is_slug(&locked.name) {
                 bail!(
