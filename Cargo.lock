@@ -2311,6 +2311,7 @@ name = "zed-cli"
 version = "0.3.1"
 dependencies = [
  "anyhow",
+ "base64",
  "clap",
  "clap_complete",
  "dirs",
@@ -2324,6 +2325,7 @@ dependencies = [
  "rand_core 0.6.4",
  "reqwest",
  "rpassword",
+ "rustix",
  "semver",
  "serde",
  "serde_json",
