@@ -4,8 +4,8 @@ use zed_cli::asdf_environment;
 use zed_cli::auth;
 use zed_cli::cli::EnvCmd;
 use zed_cli::cli::{
-    AuthCmd, CacheCmd, Cli, Cmd, EnvironmentExportManagerArg, EnvironmentManagerArg, OrgCmd,
-    ReleaseCmd, StoreCmd, TaskCmd,
+    AttolangCmd, AuthCmd, CacheCmd, Cli, Cmd, EnvironmentExportManagerArg, EnvironmentManagerArg,
+    OrgCmd, ReleaseCmd, StoreCmd, TaskCmd,
 };
 use zed_cli::cli_tools;
 use zed_cli::completion;
@@ -222,6 +222,38 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         );
         return zed_cli::npm_ci::install();
     }
+    if let Cmd::Attolang { cmd } = &cli.cmd {
+        match cmd {
+            AttolangCmd::Paths { json } => {
+                let paths = zed_cli::attolang::installed_paths(&cwd)?;
+                let value = std::env::join_paths(paths.iter())?
+                    .to_string_lossy()
+                    .into_owned();
+                if *json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "env": "ATTO_PATHS",
+                            "legacy_env": "ORES_PATHS",
+                            "paths": paths,
+                            "value": value
+                        })
+                    );
+                } else {
+                    println!("{value}");
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    run_configured(cli, cwd)
+}
+
+// Keep the larger command-dispatch frame out of read-only invocations,
+// including debug builds on hosts with small main-thread stacks.
+#[inline(never)]
+fn run_configured(cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
     let cfg = Config::from_globals(&cli.globals)?;
     let git_submodules = cli.globals.git_submodules;
     if cwd.join(zed_cli::transaction::STAGING_DIR).is_dir() {
@@ -236,6 +268,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         )?;
     }
     match cli.cmd {
+        Cmd::Attolang { .. } => unreachable!("path export returned before mutable CLI setup"),
         Cmd::Validate { .. } => unreachable!("validation returned before mutable CLI setup"),
         Cmd::Init { project, org, name } => {
             let project = project.unwrap_or_else(|| std::path::PathBuf::from("."));
