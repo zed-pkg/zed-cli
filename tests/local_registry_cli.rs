@@ -64,7 +64,7 @@ fn project(dir: &Path, org: &str, name: &str, version: &str, dependencies: &[(&s
 fn empty_registry(root: &Path) -> String {
     let dir = root.join("empty-registry");
     fs::create_dir_all(&dir).unwrap();
-    format!("file://{}", dir.display())
+    reqwest::Url::from_file_path(dir).unwrap().to_string()
 }
 
 struct Fixture {
