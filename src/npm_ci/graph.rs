@@ -1,0 +1,115 @@
+use super::{check_shape, component};
+use anyhow::{Context, Result, ensure};
+use semver::{Version, VersionReq};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, VecDeque};
+
+pub(super) struct Package<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub item: &'a Value,
+}
+
+fn valid(name: &str) -> bool {
+    name.len() <= 214
+        && (component(name)
+            || name
+                .strip_prefix('@')
+                .and_then(|s| s.split_once('/'))
+                .is_some_and(|(a, b)| component(a) && component(b)))
+}
+
+// Bare versions are exact in npm. Only complete stable triples are supported.
+fn satisfies(spec: &str, version: &str) -> Result<bool> {
+    let minimum = spec.strip_prefix(['^', '~']).unwrap_or(spec);
+    for text in [minimum, version] {
+        let v = Version::parse(text)?;
+        ensure!(
+            v.pre.is_empty()
+                && v.build.is_empty()
+                && v.major.max(v.minor).max(v.patch) <= 9_007_199_254_740_991,
+            "unsupported npm version"
+        );
+    }
+    if minimum == spec {
+        return Ok(version == spec);
+    }
+    Ok(VersionReq::parse(spec)?.matches(&Version::parse(version)?))
+}
+
+fn lookup<'a>(
+    packages: &'a Map<String, Value>,
+    mut parent: &str,
+    name: &str,
+) -> Result<(&'a str, &'a Value)> {
+    loop {
+        let slot = if parent.is_empty() {
+            format!("node_modules/{name}")
+        } else {
+            format!("{parent}/node_modules/{name}")
+        };
+        if let Some((key, item)) = packages.get_key_value(&slot) {
+            return Ok((key, item));
+        }
+        ensure!(!parent.is_empty(), "unresolved locked dependency {name}");
+        parent = parent.rsplit_once("/node_modules/").map_or("", |(p, _)| p);
+    }
+}
+
+pub(super) fn plan<'a>(project: &Value, lock: &'a Value) -> Result<BTreeMap<&'a str, Package<'a>>> {
+    ensure!(lock["lockfileVersion"] == 3, "requires npm lock v3");
+    let packages = lock["packages"].as_object().context("missing packages")?;
+    ensure!(
+        (2..=257).contains(&packages.len()),
+        "unsupported graph size"
+    );
+    let root = packages.get("").context("missing lock root")?;
+    check_shape(project)?;
+    check_shape(root)?;
+    let mut queue = VecDeque::new();
+    for field in ["dependencies", "devDependencies"] {
+        ensure!(project.get(field) == root.get(field), "lock drift");
+        if let Some(group) = root.get(field) {
+            queue.push_back(("", group));
+        }
+    }
+    let mut result = BTreeMap::new();
+    while let Some((parent, group)) = queue.pop_front() {
+        let edges = group.as_object().context("invalid dependency group")?;
+        ensure!(edges.len() <= 256, "too many edges");
+        for (name, spec) in edges {
+            ensure!(valid(name), "invalid package name");
+            let (slot, item) = lookup(packages, parent, name)?;
+            ensure!(slot.len() <= 2048, "excessive nesting");
+            let version = item["version"].as_str().context("missing version")?;
+            ensure!(
+                satisfies(spec.as_str().context("invalid requirement")?, version)?,
+                "incompatible locked version of {name}"
+            );
+            if result.contains_key(slot) {
+                continue;
+            }
+            check_shape(item)?;
+            ensure!(
+                item.get("name").is_none_or(|n| n == name.as_str()),
+                "lock identity mismatch"
+            );
+            result.insert(
+                slot,
+                Package {
+                    name,
+                    version,
+                    item,
+                },
+            );
+            if let Some(next) = item.get("dependencies") {
+                queue.push_back((slot, next))
+            }
+        }
+    }
+    ensure!(
+        result.len() + 1 == packages.len(),
+        "unreachable lock entries"
+    );
+    Ok(result)
+}

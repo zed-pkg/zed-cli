@@ -213,6 +213,15 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         return validation::run(&cwd, manifest, lock, *require_lock, *json);
     }
 
+    if let Cmd::Install { npm: true, .. } = &cli.cmd {
+        anyhow::ensure!(
+            !cli.globals.interactive
+                && !cli.globals.git_submodules
+                && cli.globals.registry == zed_interfaces::registry::DEFAULT_REGISTRY_URL,
+            "npm mode requires the public npm lock source and no interactive or Git mode"
+        );
+        return zed_cli::npm_ci::install();
+    }
     let cfg = Config::from_globals(&cli.globals)?;
     let git_submodules = cli.globals.git_submodules;
     if cwd.join(zed_cli::transaction::STAGING_DIR).is_dir() {
@@ -241,6 +250,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Add { spec } => ops::add(&cwd, &cfg, &spec),
         Cmd::Remove { spec } => ops::remove(&cwd, &cfg, &spec),
         Cmd::Install {
+            npm: _,
             specs,
             cli,
             cli_target,
