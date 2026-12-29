@@ -31,6 +31,10 @@ fn main() {
 fn run() -> Result<()> {
     let mut args = env::args().skip(1);
     let command = args.next().unwrap_or_else(|| "check".to_string());
+    if matches!(command.as_str(), "-h" | "--help" | "help") {
+        println!("Usage: zed-env-contract [check|list|template|json] [MANIFEST]");
+        return Ok(());
+    }
     let manifest = manifest_path(args.next().map(PathBuf::from))?;
     let vars = load_contract(&manifest)?;
     validate_contract(&vars)?;
