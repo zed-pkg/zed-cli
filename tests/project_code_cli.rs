@@ -142,21 +142,20 @@ fn install_asks_before_the_conformance_checker_too() {
 }
 
 #[test]
-fn ci_and_the_flag_do_not_ask() {
+fn only_the_flag_answers_in_ci() {
     let project = Project::new();
     project.write(".zpkg/pre-install.sh", "touch hook-ran\n");
-    let forbidden = project.zed(
-        &["--allow-project-code=false", "install"],
-        Some("y\n"),
-        &[("ZED_PKG_FORCE_CI", "true")],
-    );
+    let forbidden = project.zed(&["--allow-project-code=false", "install"], Some("y\n"), &[]);
     assert!(!forbidden.status.success());
+    // Any tool may set CI, so it is not an answer.
+    for ci in ["ZED_PKG_FORCE_CI", "CI", "JENKINS_URL"] {
+        let refused = project.zed(&["install"], None, &[(ci, "true")]);
+        assert!(!refused.status.success(), "{ci}");
+        assert!(text(&refused).contains("ZED_PKG_ALLOW_PROJECT_CODE=true"));
+    }
     assert!(!project.ran("hook-ran"));
-    let ci = project.zed(&["install"], None, &[("ZED_PKG_FORCE_CI", "true")]);
-    assert!(ci.status.success(), "{}", text(&ci));
-    assert!(project.ran("hook-ran"));
-    fs::remove_file(project.root.path().join("hook-ran")).unwrap();
-    let flag = project.zed(&["--allow-project-code", "install"], None, &[]);
+    let ci = [("ZED_PKG_FORCE_CI", "true")];
+    let flag = project.zed(&["--allow-project-code", "install"], None, &ci);
     assert!(flag.status.success(), "{}", text(&flag));
     assert!(project.ran("hook-ran"));
 }

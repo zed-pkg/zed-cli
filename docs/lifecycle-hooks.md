@@ -94,8 +94,7 @@ Hooks and the `conformance/` checker are the project's own code, and a fresh clo
 
 Answers are kept in `project-code-approvals.json` in the zed home, never in the project.
 
-- In CI, zed doesn't ask, because the job already runs what the checkout tells it to.
-- Without a terminal and outside CI, zed stops and lists the code. Pass `--allow-project-code` (`ZED_PKG_ALLOW_PROJECT_CODE=true`) to allow it.
-- `--allow-project-code=false` never runs it, in CI too.
+- Without a terminal, which includes CI, zed stops and lists the code. Pass `--allow-project-code` (`ZED_PKG_ALLOW_PROJECT_CODE=true`) to allow it.
+- `--allow-project-code=false` never runs it.
 
 CI should execute them only from reviewed commits and should not expose write-scoped secrets to untrusted pull requests. `ZED_SKIP_LIFECYCLE` bypasses only these root-project phases; it does not weaken dependency install-hook consent or native-dependency permission checks.

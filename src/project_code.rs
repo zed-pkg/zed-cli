@@ -123,7 +123,6 @@ pub fn ensure_approved(project: &Path, code: &ProjectCode) -> Result<()> {
     let stdin = io::stdin();
     decide(
         &policy(),
-        context.ci,
         context.can_prompt,
         project,
         code,
@@ -134,7 +133,6 @@ pub fn ensure_approved(project: &Path, code: &ProjectCode) -> Result<()> {
 
 fn decide<R: BufRead, W: Write>(
     policy: &Policy,
-    ci: bool,
     can_prompt: bool,
     project: &Path,
     code: &ProjectCode,
@@ -147,8 +145,6 @@ fn decide<R: BufRead, W: Write>(
             "this project runs its own code and --allow-project-code=false forbids it:\n{}",
             listing(code)
         ),
-        // A CI job already runs what the checkout tells it to.
-        None if ci => return Ok(()),
         None => {}
     }
 
@@ -182,7 +178,8 @@ fn decide<R: BufRead, W: Write>(
     }
     write!(
         output,
-        "{reason}:\n{}\nIt can do anything you can. Allow it in {}? [y/N] ",
+        "{reason}:\n{}\nIt can do anything you can. Zed asks again when it changes, but does not track other scripts it calls.\n\
+         Allow it in {}? [y/N] ",
         listing(code),
         printable(&key)
     )?;
@@ -249,14 +246,13 @@ mod tests {
         }
 
         /// The question shown, or the refusal.
-        fn ask(&self, ci: bool, prompt: bool, code: &ProjectCode, answer: &str) -> Result<String> {
+        fn ask(&self, prompt: bool, code: &ProjectCode, answer: &str) -> Result<String> {
             let mut output = Vec::new();
             decide(
                 &Policy {
                     home: Some(self.home.path().join("new")),
                     allow: self.allow,
                 },
-                ci,
                 prompt,
                 self.project.path(),
                 code,
@@ -270,29 +266,28 @@ mod tests {
     #[test]
     fn asks_once_and_again_after_a_change() {
         let mut case = Case::new();
-        assert!(case.ask(false, true, &code("a"), "\n").is_err());
-        assert!(case.ask(false, true, &code("a"), "").is_err());
-        let question = case.ask(false, true, &code("a"), "y\n").unwrap();
+        assert!(case.ask(true, &code("a"), "\n").is_err());
+        assert!(case.ask(true, &code("a"), "").is_err());
+        let question = case.ask(true, &code("a"), "y\n").unwrap();
         assert!(question.contains(".zpkg/pre-install.sh"), "{question}");
         // Remembered, so neither a question nor a terminal is needed.
-        assert_eq!(case.ask(false, false, &code("a"), "").unwrap(), "");
-        let changed = case.ask(false, false, &code("b"), "").unwrap_err();
+        assert_eq!(case.ask(false, &code("a"), "").unwrap(), "");
+        let changed = case.ask(false, &code("b"), "").unwrap_err();
         assert!(changed.to_string().contains("changed"), "{changed}");
         // Another folder is another project.
         case.project = tempfile::tempdir().unwrap();
-        assert!(case.ask(false, false, &code("a"), "").is_err());
+        assert!(case.ask(false, &code("a"), "").is_err());
     }
 
     #[test]
-    fn ci_and_the_flag_answer_for_automation() {
+    fn only_the_flag_answers_for_automation() {
         let mut case = Case::new();
-        let refused = case.ask(false, false, &code("a"), "y\n").unwrap_err();
+        let refused = case.ask(false, &code("a"), "y\n").unwrap_err();
         assert!(refused.to_string().contains("--allow-project-code"));
-        assert!(case.ask(true, false, &code("a"), "").is_ok());
         case.allow = Some(false);
-        assert!(case.ask(true, true, &code("a"), "y\n").is_err());
+        assert!(case.ask(true, &code("a"), "y\n").is_err());
         case.allow = Some(true);
-        assert!(case.ask(false, false, &code("a"), "").is_ok());
+        assert!(case.ask(false, &code("a"), "").is_ok());
     }
 
     #[test]
@@ -301,7 +296,7 @@ mod tests {
         let home = case.home.path().join("new");
         fs::create_dir_all(&home).unwrap();
         fs::write(home.join(APPROVALS_FILE), "{").unwrap();
-        assert!(case.ask(false, true, &code("a"), "y\n").is_err());
+        assert!(case.ask(true, &code("a"), "y\n").is_err());
     }
 
     #[test]

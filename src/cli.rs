@@ -171,7 +171,7 @@ pub struct Globals {
 
     /// Run the project's own hooks and conformance checker without asking.
     /// `--allow-project-code=false` never runs them. Without the flag, zed
-    /// asks once per project and again when that code changes; CI is allowed.
+    /// asks once per project and again when that code changes, and stops if there is no terminal, as in CI.
     #[arg(
         long,
         global = true,
