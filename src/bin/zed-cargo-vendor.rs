@@ -1,5 +1,5 @@
 //! Materialize Cargo.lock v3/v4 registry entries for an offline Cargo build.
-//! Linux first. Never invoke Cargo, execute hooks, or modify .cargo/config.toml.
+//! Linux. Only explicit --install-bin invokes Cargo on a trusted workspace.
 use anyhow::{Context, Result, ensure};
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
@@ -136,8 +136,29 @@ fn unpack(
 
 fn main() -> Result<()> {
     ensure!(cfg!(target_os = "linux"), "Linux only");
-    ensure!(std::env::args_os().len() == 1, "usage: zed-cargo-vendor");
-    let output = Path::new("zed-vendor");
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let bin = match args.as_slice() {
+        [] => None,
+        [flag, name] if flag == "--install-bin" => {
+            let name = name.to_str().context("invalid binary name")?;
+            ensure!(
+                !name.is_empty()
+                    && name.len() <= 128
+                    && !name.starts_with('-')
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
+                "invalid binary name"
+            );
+            Some(name)
+        }
+        _ => anyhow::bail!("usage: zed-cargo-vendor [--install-bin NAME]"),
+    };
+    let output = Path::new(if bin.is_some() {
+        "zed-rust-bin"
+    } else {
+        "zed-vendor"
+    });
     ensure!(
         output
             .symlink_metadata()
@@ -186,6 +207,16 @@ fn main() -> Result<()> {
         bounded(regular(Path::new("Cargo.lock"))?, 4 << 20)? == lock,
         "lock changed"
     );
+    let stage = if let Some(name) = bin {
+        let installed = install_bin(name, stage.path())?;
+        ensure!(
+            bounded(regular(Path::new("Cargo.lock"))?, 4 << 20)? == lock,
+            "lock changed during build"
+        );
+        installed
+    } else {
+        stage
+    };
     #[cfg(target_os = "linux")]
     rustix::fs::renameat_with(
         rustix::fs::CWD,
@@ -195,4 +226,44 @@ fn main() -> Result<()> {
         rustix::fs::RenameFlags::NOREPLACE,
     )?;
     Ok(())
+}
+
+// Cargo's frozen mode controls dependency acquisition. The workspace,
+// compiler, Cargo configuration and build scripts must still be trusted.
+fn install_bin(name: &str, vendor: &Path) -> Result<tempfile::TempDir> {
+    let work = tempfile::tempdir()?;
+    let target = work.path().join("target");
+    let vendor = vendor.canonicalize()?;
+    let directory = toml::Value::String(vendor.to_str().context("non-UTF8 vendor path")?.into());
+    let status = std::process::Command::new("cargo")
+        .env("CARGO_HOME", work.path().join("cargo"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .arg("--config")
+        .arg("source.crates-io.replace-with='zed'")
+        .arg("--config")
+        .arg(format!("source.zed.directory={directory}"))
+        .args([
+            "build",
+            "--frozen",
+            "--release",
+            "--bin",
+            name,
+            "--target-dir",
+        ])
+        .arg(&target)
+        .status()?;
+    ensure!(status.success(), "offline Cargo build failed");
+    let path = target.join("release").join(name);
+    let mut binary = regular(&path)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".zed-install-")
+        .tempdir_in(".")?;
+    let mut dest = fs::File::create_new(stage.path().join(name))?;
+    std::io::copy(&mut binary, &mut dest)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        dest.set_permissions(fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(stage)
 }

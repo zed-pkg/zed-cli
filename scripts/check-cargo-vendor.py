@@ -50,6 +50,25 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / 'src').mkdir()
     (root / 'src/main.rs').write_text(
         'fn main(){println!("{}", itoa::Buffer::new().format(42));}')
+    def install(name, error=None):
+        result = subprocess.run([binary, "--install-bin", name], cwd=root,
+                                capture_output=True, timeout=120)
+        if error is None and result.returncode:
+            raise RuntimeError(result.stderr)
+        if error and (result.returncode == 0 or error not in result.stderr):
+            raise RuntimeError(error, result.stderr)
+        if list(root.glob('.zed-install-*')) or list(root.glob('.zed-crates-*')):
+            raise RuntimeError('staging leak')
+
+    install('../escape', b'invalid binary name')
+    install('consumer')
+    exe = root / 'zed-rust-bin/consumer'
+    if subprocess.check_output([exe], cwd=root, timeout=10) != b'42\n':
+        raise RuntimeError('wrong installed executable output')
+    install('consumer', b'destination exists')
+    if (root / '.cargo').exists() or (root / 'zed-vendor').exists():
+        raise RuntimeError('unexpected project changes')
+    print('PASS frozen Cargo binary install RESULT:42 and no-clobber')
     invoke(root, os.environ)
     invoke(root, os.environ, "destination exists")
     (root / '.cargo').mkdir()
