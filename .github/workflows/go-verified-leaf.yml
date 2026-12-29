@@ -1,0 +1,22 @@
+name: Zed Go verified leaf installation
+on:
+  pull_request:
+    paths:
+      - scripts/zed-go.py
+      - scripts/check-zed-go.sh
+      - .github/workflows/go-verified-leaf.yml
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: bash scripts/check-zed-go.sh
