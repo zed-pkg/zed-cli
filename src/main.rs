@@ -35,6 +35,11 @@ use zed_cli::tree;
 use zed_cli::update;
 use zed_cli::validation;
 
+/// Windows gives the main thread 1 MiB, which building the command tree no
+/// longer fits in. Other systems give it 8 MiB.
+#[cfg(windows)]
+const STACK_SIZE: usize = 8 * 1024 * 1024;
+
 fn main() {
     let args = std::env::args_os().collect::<Vec<_>>();
     zed_cli::cli_model::prepare_environment(&args);
@@ -42,6 +47,31 @@ fn main() {
         eprintln!("error: {error:#}");
         std::process::exit(2);
     }
+    #[cfg(not(windows))]
+    start(args);
+    #[cfg(windows)]
+    start_with_stack(args);
+}
+
+#[cfg(windows)]
+fn start_with_stack(args: Vec<OsString>) {
+    let finished = std::thread::Builder::new()
+        .name("zed".to_string())
+        .stack_size(STACK_SIZE)
+        .spawn(move || start(args))
+        .map(std::thread::JoinHandle::join);
+    match finished {
+        Ok(Ok(())) => {}
+        // The panic has already been printed.
+        Ok(Err(_)) => std::process::exit(101),
+        Err(error) => {
+            eprintln!("error: cannot start: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn start(args: Vec<OsString>) {
     if root_help_requested(&args) {
         if let Err(error) = completion::print_root_help() {
             eprintln!("error: {error:#}");

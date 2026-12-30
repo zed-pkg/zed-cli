@@ -645,7 +645,7 @@ fn library_and_cli_path_admission_agree_across_startup_phases() {
                     "attempt {attempt}: {phase}: accepted={accepted}, status={}, stack_overflow={overflow}",
                     output.status
                 );
-                (!accepted).then(|| (attempt, phase, output.status, overflow))
+                (!accepted).then_some((attempt, phase, output.status, overflow))
             })
         })
         .collect();
