@@ -1,4 +1,4 @@
-//! Opt-in exact crates.io resolution for standalone projects with one stable version per crate.
+//! Opt-in exact crates.io resolution for standalone projects with stable registry versions.
 use super::{LIMIT, read};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -38,7 +38,7 @@ struct Edge {
     defaults: bool,
     features: Names,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Metadata {
     features: BTreeMap<String, Vec<String>>,
     edges: BTreeMap<String, (bool, Edge)>,
@@ -139,7 +139,7 @@ impl Metadata {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Node {
     version: String,
     sum: String,
@@ -147,23 +147,20 @@ struct Node {
     metadata: Metadata,
     enabled: Names,
 }
-fn choose(body: &str, name: &str, req: &VersionReq) -> Result<String> {
-    let mut best = None;
+fn releases(body: &str, name: &str) -> Result<Vec<Version>> {
+    let mut versions = Vec::new();
     for line in body.lines() {
         let row: Value = serde_json::from_str(line)?;
         if row["name"] != name || row["yanked"] != false {
             continue;
         }
         let v = Version::parse(row["vers"].as_str().context("invalid sparse version")?)?;
-        if v.pre.is_empty()
-            && v.build.is_empty()
-            && req.matches(&v)
-            && best.as_ref().is_none_or(|b| &v > b)
-        {
-            best = Some(v);
+        if v.pre.is_empty() && v.build.is_empty() {
+            versions.push(v);
         }
     }
-    Ok(best.context("no compatible stable crate")?.to_string())
+    versions.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(versions)
 }
 fn select(body: &str, name: &str, version: &str) -> Result<Node> {
     let mut found = None;
@@ -218,59 +215,127 @@ fn fetch(name: &str) -> Result<String> {
     Ok(body)
 }
 
-type Pins = BTreeMap<String, (String, String)>;
-type Graph = BTreeMap<String, Node>;
+type Id = (String, Version);
+type Pins = BTreeMap<Id, String>;
+type Graph = BTreeMap<Id, Node>;
+
+fn compatible(a: &Version, b: &Version) -> bool {
+    a.major == b.major
+        && (a.major != 0 || (a.minor == b.minor && (a.minor != 0 || a.patch == b.patch)))
+}
+
+#[derive(Default)]
+struct Search {
+    index: BTreeMap<String, (String, Vec<Version>)>,
+    choices: Vec<(usize, usize)>,
+    cursor: usize,
+    conflict: bool,
+}
+impl Search {
+    fn retry(&mut self) -> bool {
+        while let Some((offset, count)) = self.choices.pop() {
+            if offset + 1 < count {
+                self.choices.push((offset + 1, count));
+                self.cursor = 0;
+                self.conflict = false;
+                return true;
+            }
+        }
+        false
+    }
+}
 struct Resolver<'a, F> {
     root: &'a str,
     locked: Pins,
-    active: std::collections::BTreeSet<String>,
+    active: BTreeSet<Id>,
     graph: Graph,
     fetch: F,
+    search: Search,
 }
 impl<F: Fn(&str) -> Result<String>> Resolver<'_, F> {
     fn visit(&mut self, name: &str, req: &VersionReq, depth: usize) -> Result<()> {
-        self.activate(
-            name,
-            &Edge {
-                requirement: req.clone(),
-                defaults: true,
-                features: Names::new(),
-            },
-            depth,
-        )
+        let edge = Edge {
+            requirement: req.clone(),
+            defaults: true,
+            features: Names::new(),
+        };
+        let saved = self.graph.clone();
+        self.search.choices.clear();
+        self.search.cursor = 0;
+        self.search.conflict = false;
+        for attempt in 0..64 {
+            match self.activate(name, &edge, depth) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    self.active.clear();
+                    self.graph.clone_from(&saved);
+                    if !self.search.conflict || attempt == 63 || !self.search.retry() {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        anyhow::bail!("resolution attempt limit")
+    }
+    fn choose_id(&mut self, name: &str, req: &VersionReq) -> Result<Id> {
+        let known: BTreeSet<_> = self
+            .graph
+            .keys()
+            .chain(self.locked.keys())
+            .filter(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+            .collect();
+        if let Some(v) = known.iter().rev().find(|v| req.matches(v)) {
+            return Ok((name.into(), v.clone()));
+        }
+        let search = &mut self.search;
+        let versions = &search.index.get(name).context("missing index")?.1;
+        let candidates: Vec<_> = versions
+            .iter()
+            .filter(|v| req.matches(v) && !known.iter().any(|p| compatible(p, v)))
+            .collect();
+        if candidates.is_empty() {
+            search.conflict = true;
+            anyhow::bail!("incompatible Rust requirements for {name}");
+        }
+        if search.cursor == search.choices.len() {
+            search.choices.push((0, candidates.len()));
+        }
+        let (offset, _) = search.choices[search.cursor];
+        search.cursor += 1;
+        Ok((name.into(), (*candidates[offset]).clone()))
     }
     fn activate(&mut self, name: &str, edge: &Edge, depth: usize) -> Result<()> {
-        let req = &edge.requirement;
-        ensure!(
-            name != self.root && depth < 32 && !self.active.contains(name),
-            "cycle or excessive depth"
-        );
-        let fresh = !self.graph.contains_key(name);
+        ensure!(name != self.root && depth < 32, "cycle or excessive depth");
+        if !self.search.index.contains_key(name) {
+            ensure!(self.search.index.len() < 128, "too many native crates");
+            let body = (self.fetch)(name)?;
+            ensure!(
+                self.search
+                    .index
+                    .values()
+                    .map(|(s, _)| s.len())
+                    .sum::<usize>()
+                    + body.len()
+                    <= 32 << 20,
+                "sparse index budget exceeded"
+            );
+            let versions = releases(&body, name)?;
+            self.search.index.insert(name.into(), (body, versions));
+        }
+        let id = self.choose_id(name, &edge.requirement)?;
+        ensure!(!self.active.contains(&id), "cycle or excessive depth");
+        let fresh = !self.graph.contains_key(&id);
         if fresh {
             ensure!(self.graph.len() < 128, "too many native crates");
-            let body = (self.fetch)(name)?;
-            let version = if let Some((version, _)) = self.locked.get(name) {
-                version.clone()
-            } else {
-                choose(&body, name, req)?
-            };
-            let v = Version::parse(&version)?;
-            ensure!(
-                v.pre.is_empty() && v.build.is_empty() && req.matches(&v),
-                "incompatible Rust requirements for {name}"
-            );
-            let node = select(&body, name, &version)?;
-            drop(body);
-            if let Some((_, sum)) = self.locked.get(name) {
+            let body = &self.search.index.get(name).context("missing index")?.0;
+            let node = select(body, name, &id.1.to_string())?;
+            if let Some(sum) = self.locked.get(&id) {
                 ensure!(sum == &node.sum, "dependency checksum drift");
             }
-            self.graph.insert(name.to_owned(), node);
+            self.graph.insert(id.clone(), node);
         }
-        let node = self.graph.get_mut(name).context("missing crate")?;
-        ensure!(
-            req.matches(&Version::parse(&node.version)?),
-            "incompatible Rust requirements for {name}"
-        );
+        let node = self.graph.get_mut(&id).context("missing crate")?;
         let before = node.enabled.len();
         for f in &edge.features {
             ensure!(!f.contains(['/', ':']), "invalid dependency feature");
@@ -284,13 +349,13 @@ impl<F: Fn(&str) -> Result<String>> Resolver<'_, F> {
         }
         let expanded = node.metadata.expand(&node.enabled)?;
         let old = std::mem::replace(&mut node.deps, expanded.clone());
-        self.active.insert(name.into());
+        self.active.insert(id.clone());
         for (child, next) in expanded {
             if old.get(&child) != Some(&next) {
                 self.activate(&child, &next, depth + 1)?;
             }
         }
-        self.active.remove(name);
+        self.active.remove(&id);
         Ok(())
     }
 }
@@ -302,13 +367,35 @@ fn render(
     direct: &toml::Table,
     pins: &Graph,
 ) -> Result<String> {
-    // Late feature activation may connect two previously completed branches.
-    let mut complete = Names::new();
-    for _ in 0..32 {
-        let layer: Vec<_> = pins
+    let resolve = |name: &str, req: &VersionReq| -> Result<Id> {
+        let mut hits = pins.keys().filter(|(n, v)| n == name && req.matches(v));
+        let found = hits.next().context("missing locked edge")?;
+        ensure!(hits.next().is_none(), "ambiguous locked edge");
+        Ok(found.clone())
+    };
+    let label = |id: &Id| {
+        if pins.keys().filter(|(n, _)| n == &id.0).count() > 1 {
+            format!("{} {}", id.0, id.1)
+        } else {
+            id.0.clone()
+        }
+    };
+    let mut links = BTreeMap::new();
+    for (id, node) in pins {
+        let children = node
+            .deps
             .iter()
-            .filter(|(_, n)| n.deps.keys().all(|k| complete.contains(k)))
-            .map(|(k, _)| k.clone())
+            .map(|(n, e)| resolve(n, &e.requirement))
+            .collect::<Result<Vec<_>>>()?;
+        links.insert(id.clone(), children);
+    }
+    // Feature activation can connect previously completed branches.
+    let mut complete = BTreeSet::new();
+    for _ in 0..32 {
+        let layer: Vec<_> = links
+            .iter()
+            .filter(|(_, children)| children.iter().all(|k| complete.contains(k)))
+            .map(|(id, _)| id.clone())
             .collect();
         complete.extend(layer);
         if complete.len() == pins.len() {
@@ -319,30 +406,32 @@ fn render(
     let mut entries = BTreeMap::new();
     let mut local = format!("[[package]]\nname = \"{root}\"\nversion = \"{version}\"\n");
     if !direct.is_empty() {
+        let mut names = Vec::new();
+        for (name, value) in direct {
+            let req = VersionReq::parse(value.as_str().context("expected exact version")?)?;
+            names.push(label(&resolve(name, &req)?));
+        }
+        names.sort();
         local.push_str(&format!(
             "dependencies = {}\n",
-            serde_json::to_string(
-                &direct
-                    .keys()
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .into_iter()
-                    .collect::<Vec<_>>()
-            )?
+            serde_json::to_string(&names)?
         ));
     }
-    entries.insert(root, local);
-    for (name, node) in pins {
+    entries.insert((root.to_owned(), Version::parse(version)?), local);
+    for (id, node) in pins {
+        let name = &id.0;
         let mut entry = format!(
             "[[package]]\nname = \"{name}\"\nversion = \"{}\"\nsource = \"{SOURCE}\"\nchecksum = \"{}\"\n",
             node.version, node.sum
         );
         if !node.deps.is_empty() {
+            let deps = links[id].iter().map(label).collect::<Vec<_>>();
             entry.push_str(&format!(
                 "dependencies = {}\n",
-                serde_json::to_string(&node.deps.keys().collect::<Vec<_>>())?
+                serde_json::to_string(&deps)?
             ));
         }
-        entries.insert(name.as_str(), entry);
+        entries.insert(id.clone(), entry);
     }
     Ok(format!(
         "version = {format}\n\n{}",
@@ -391,6 +480,7 @@ pub(super) fn add(dir: &Path, raw: &str, name: &str, version: &str) -> Result<()
         locked: Pins::new(),
         active: Default::default(),
         graph: Graph::new(),
+        search: Search::default(),
         fetch,
     };
     let lock = dir.join("Cargo.lock");
@@ -419,15 +509,25 @@ pub(super) fn add(dir: &Path, raw: &str, name: &str, version: &str) -> Result<()
                 .get("version")
                 .and_then(|s| s.as_str())
                 .context("invalid locked version")?;
-            semver::Version::parse(v)?;
+            let parsed = Version::parse(v)?;
+            ensure!(
+                parsed.pre.is_empty() && parsed.build.is_empty(),
+                "unsupported locked version"
+            );
             let sum = p
                 .get("checksum")
                 .and_then(|s| s.as_str())
                 .context("missing checksum")?;
             ensure!(checksum(sum), "dependency pin drift");
-            resolver
-                .locked
-                .insert(id.to_owned(), (v.to_owned(), sum.to_owned()));
+            ensure!(
+                resolver.locked.len() < 128
+                    && !resolver
+                        .locked
+                        .keys()
+                        .any(|(n, other)| n == id && compatible(other, &parsed)),
+                "duplicate compatible lock entries"
+            );
+            resolver.locked.insert((id.into(), parsed), sum.into());
         }
         for (id, value) in deps.iter() {
             sparse_path(id)?;
@@ -436,7 +536,9 @@ pub(super) fn add(dir: &Path, raw: &str, name: &str, version: &str) -> Result<()
                 .and_then(|s| s.strip_prefix('='))
                 .context("requires exact locked dependencies")?;
             ensure!(
-                resolver.locked.get(id).is_some_and(|(v, _)| v == pin),
+                resolver
+                    .locked
+                    .contains_key(&(id.clone(), Version::parse(pin)?)),
                 "dependency pin drift"
             );
             resolver.visit(id, &VersionReq::parse(&format!("={pin}"))?, 0)?;
@@ -504,15 +606,19 @@ mod tests {
             let mut resolver = Resolver {
                 root: "app",
                 graph: Graph::new(),
+                search: Search::default(),
                 locked: Pins::new(),
                 active: Default::default(),
                 fetch: index,
             };
             let req = VersionReq::parse("1")?;
             resolver.visit(order[0], &req, 0)?;
-            assert_eq!(resolver.graph.contains_key("leaf"), order[0] == "right");
+            assert_eq!(
+                resolver.graph.keys().any(|(n, _)| n == "leaf"),
+                order[0] == "right"
+            );
             resolver.visit(order[1], &req, 0)?;
-            let shared = &resolver.graph["shared"];
+            let shared = &resolver.graph[&("shared".into(), Version::new(1, 0, 0))];
             assert_eq!(shared.enabled, Names::from(["left".into(), "right".into()]));
             assert!(shared.deps.contains_key("leaf") && resolver.graph.len() == 4);
             assert!(resolver.visit("shared", &req, 0).is_err());
@@ -532,6 +638,7 @@ mod tests {
         let mut r = Resolver {
             root: "demo",
             graph: Graph::new(),
+            search: Search::default(),
             locked: Pins::new(),
             active: Default::default(),
             fetch: index,
@@ -541,17 +648,62 @@ mod tests {
             r.visit(id, &req, 0)?;
         }
         assert_eq!(r.graph.len(), 3);
-        assert_eq!(r.graph["shared"].version, "1.2.0");
-        assert!(r.visit("shared", &VersionReq::parse("^2")?, 0).is_err());
+        assert_eq!(
+            r.graph[&("shared".into(), Version::new(1, 2, 0))].version,
+            "1.2.0"
+        );
+        r.visit("shared", &VersionReq::parse("^2")?, 0)?;
+        assert_eq!(r.graph.len(), 4);
         assert!(r.visit("looped", &req, 0).is_err());
         r.graph.clear();
         r.locked
-            .insert("shared".into(), ("1.0.0".into(), "a".repeat(64)));
+            .insert(("shared".into(), Version::new(1, 0, 0)), "a".repeat(64));
         r.visit("left", &req, 0)?;
-        assert_eq!(r.graph["shared"].version, "1.0.0");
+        assert_eq!(
+            r.graph[&("shared".into(), Version::new(1, 0, 0))].version,
+            "1.0.0"
+        );
         r.graph.clear();
-        r.locked.get_mut("shared").unwrap().1 = "b".repeat(64);
+        r.locked
+            .insert(("shared".into(), Version::new(1, 0, 0)), "b".repeat(64));
         assert!(r.visit("left", &req, 0).is_err());
+        Ok(())
+    }
+    #[test]
+    fn backtrack_shared_version() -> Result<()> {
+        let index = |name: &str| -> Result<String> {
+            let dep = |child: &str, req: &str| json!({"kind":"normal","optional":false,"name":child,"req":req,"features":[],"default_features":true});
+            let row = |v: &str, deps: Vec<Value>| {
+                json!({"name":name,"vers":v,"deps":deps,"cksum":"c".repeat(64),"features":{},"yanked":false}).to_string()
+            };
+            Ok(match name {
+                "outer" => row("1.0.0", vec![dep("left", "1"), dep("right", "1")]),
+                "left" => row("1.0.0", vec![dep("shared", "^1")]),
+                "right" => row("1.0.0", vec![dep("shared", "=1.0.0")]),
+                "shared" => {
+                    [row("1.0.0", vec![]), row("1.1.0", vec![dep("extra", "1")])].join("\n")
+                }
+                "extra" => row("1.0.0", vec![]),
+                _ => anyhow::bail!("unexpected package"),
+            })
+        };
+        let mut r = Resolver {
+            root: "demo",
+            locked: Pins::new(),
+            active: Default::default(),
+            graph: Graph::new(),
+            search: Search::default(),
+            fetch: index,
+        };
+        r.visit("outer", &VersionReq::parse("1")?, 0)?;
+        assert_eq!(r.graph.len(), 4);
+        assert!(
+            r.graph
+                .contains_key(&("shared".into(), Version::new(1, 0, 0)))
+        );
+        assert!(!r.graph.keys().any(|(n, _)| n == "extra"));
+        assert!(r.visit("shared", &VersionReq::parse("=1.1.0")?, 0).is_err());
+        assert_eq!(r.graph.len(), 4);
         Ok(())
     }
     #[test]
