@@ -1,4 +1,5 @@
 //! Stage a direct native dependency in a private workspace before publication.
+mod sparse;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::fs;
@@ -62,6 +63,15 @@ fn resolve(dir: &Path, kind: &str, raw: &[u8], name: &str, version: &str) -> Res
         .env_remove("ZED_PKG_SUPABASE_KEY");
     let text = std::str::from_utf8(raw)?;
     if kind == "rust" {
+        if let Some(mode) = std::env::var_os("ZED_CARGO_RESOLVER") {
+            ensure!(
+                mode == "native" || mode == "cargo",
+                "unknown Cargo resolver"
+            );
+            if mode == "native" {
+                return sparse::add(dir, text, name, version);
+            }
+        }
         ensure!(
             name.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
