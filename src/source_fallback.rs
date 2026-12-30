@@ -7,7 +7,7 @@
 //!
 //! Loopback `file://` and `http://127.0.0.1` registries stay hermetic: tests
 //! and air-gapped mirrors never leak to github.com. Production hosts such as
-//! `registry.zpkg.net` fall back to the copies that `zed-pkg/package-files`
+//! `registry.zpkg.net` fall back to the copies that `zpkg-files/package-files`
 //! keeps by hash, then to guessed public R2 keys and GitHub Release assets,
 //! then to the GitHub tag archive, repacked exactly as `zed publish` would pack
 //! that tag.
@@ -58,7 +58,7 @@ const ORG_PACKAGE_INDEX_SCHEMA: &str = "zed.org-package-index/v1";
 /// Releases that hold a copy of every published file, filed by hash. Written by
 /// `copy-to-github-releases.mjs` in zed-infra. `ZED_PKG_COPIES_URL` names another
 /// place, or none when it is empty.
-const PACKAGE_COPIES_BASE: &str = "https://github.com/zed-pkg/package-files/releases/download";
+const PACKAGE_COPIES_BASE: &str = "https://github.com/zpkg-files/package-files/releases/download";
 
 thread_local! {
     static CLI_OVERRIDES: RefCell<Option<CliFallbackOverrides>> = const { RefCell::new(None) };
