@@ -7,9 +7,10 @@
 //!
 //! Loopback `file://` and `http://127.0.0.1` registries stay hermetic: tests
 //! and air-gapped mirrors never leak to github.com. Production hosts such as
-//! `registry.zpkg.net` fall back to guessed public R2 keys and GitHub Release
-//! assets, then to the GitHub tag archive, repacked exactly as `zed publish`
-//! would pack that tag.
+//! `registry.zpkg.net` fall back to the copies that `zed-pkg/package-files`
+//! keeps by hash, then to guessed public R2 keys and GitHub Release assets,
+//! then to the GitHub tag archive, repacked exactly as `zed publish` would pack
+//! that tag.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -53,6 +54,10 @@ const ORG_PACKAGE_INDEX_FILE: &str = "packages.json";
 /// not be able to turn resolution into an out-of-memory abort.
 const MAX_ORG_INDEX_BYTES: u64 = 256 * 1024;
 const ORG_PACKAGE_INDEX_SCHEMA: &str = "zed.org-package-index/v1";
+
+/// Releases that hold a copy of every published file, filed by hash. Written by
+/// `copy-to-github-releases.mjs` in zed-infra.
+const PACKAGE_COPIES_BASE: &str = "https://github.com/zed-pkg/package-files/releases/download";
 
 thread_local! {
     static CLI_OVERRIDES: RefCell<Option<CliFallbackOverrides>> = const { RefCell::new(None) };
@@ -164,6 +169,7 @@ pub struct FallbackRegistry {
     inner: HttpRegistry,
     config: SourceFallbackConfig,
     client: reqwest::blocking::Client,
+    copies_base: String,
     cache: Mutex<HashMap<String, VersionMetadata>>,
     github_identities: Mutex<HashMap<String, GithubIdentity>>,
 }
@@ -186,6 +192,7 @@ impl FallbackRegistry {
                 inner,
                 config,
                 client,
+                copies_base: PACKAGE_COPIES_BASE.to_owned(),
                 cache: Mutex::new(HashMap::new()),
                 github_identities: Mutex::new(HashMap::new()),
             }),
@@ -785,6 +792,17 @@ impl FallbackRegistry {
         if !packed_digest && !self.config.allow_unverified {
             bail!("no known hash to check the bytes against");
         }
+        // First, because it needs only the hash. The others have to find out
+        // which repository the package comes from.
+        if packed_digest {
+            let url = package_copy_url(&self.copies_base, &version.sha256, version.format);
+            let copied = download_url(&self.client, &url, dest, version.size, None)
+                .and_then(|()| check_hash(dest, &version.sha256));
+            match copied {
+                Ok(()) => return Ok(()),
+                Err(error) => errors.push(format!("{url}: {error:#}")),
+            }
+        }
         // Artifact fallback must use the same manifest-validated canonical repository
         // identity as metadata/version fallback. A cold cache is not permission to
         // regress to the conventional org/name guess because valid repositories can
@@ -837,11 +855,7 @@ impl FallbackRegistry {
             };
             let result = result.and_then(|()| {
                 if packed_digest {
-                    let (sha256, _) = sha256_and_size(dest)?;
-                    if sha256 != version.sha256 {
-                        let _ = fs::remove_file(dest);
-                        bail!("sha256 is {sha256}, expected {}", version.sha256);
-                    }
+                    check_hash(dest, &version.sha256)?;
                 }
                 Ok(())
             });
@@ -1421,6 +1435,23 @@ fn github_api_tarball_url(identity: &GithubIdentity, tag: &str) -> String {
     )
 }
 
+/// Where the copy of a published file is. The tag is the first three digits of
+/// the hash, because one GitHub release takes at most 1000 files.
+fn package_copy_url(base: &str, sha256: &str, format: ArtifactFormat) -> String {
+    let shard: String = sha256.chars().take(3).collect();
+    format!("{base}/files-{shard}/{sha256}.{}", format.extension())
+}
+
+/// Remove the file and fail unless it has this hash.
+fn check_hash(path: &Path, expected: &str) -> Result<()> {
+    let (sha256, _) = sha256_and_size(path)?;
+    if sha256 != expected {
+        let _ = fs::remove_file(path);
+        bail!("sha256 is {sha256}, expected {expected}");
+    }
+    Ok(())
+}
+
 fn sha256_and_size(path: &Path) -> Result<(String, u64)> {
     use sha2::{Digest, Sha256};
     let mut file = fs::File::open(path)?;
@@ -1573,6 +1604,7 @@ mod tests {
                 allow_loopback: true,
             },
             client: reqwest::blocking::Client::new(),
+            copies_base: "http://127.0.0.1:1".to_owned(),
             cache: Mutex::new(HashMap::new()),
             github_identities: Mutex::new(HashMap::new()),
         };
@@ -1685,6 +1717,32 @@ mod tests {
         let dest = tempfile::NamedTempFile::new().unwrap();
         registry.download(&metadata, dest.path()).unwrap();
         assert_eq!(fs::read(dest.path()).unwrap(), good);
+    }
+
+    #[test]
+    fn a_locked_package_installs_from_the_github_copies_alone() {
+        let good = b"right".to_vec();
+        let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&good));
+        let copy = format!("/files-{}/{sha256}.tar.gz", &sha256[..3]);
+        // The zpkg org name says nothing about a GitHub account here, so only
+        // the hash can lead to the file.
+        let mut entry = locked(&sha256);
+        entry.org = "some_org".into();
+        entry.project = Some("net".into());
+
+        for (served, installs) in [(good.clone(), true), (b"wrong".to_vec(), false)] {
+            let mut registry = fallback(&serve(vec![(None, 503, Vec::new())]), None);
+            registry.copies_base = serve(vec![
+                (Some(copy.clone()), 200, served),
+                (None, 404, Vec::new()),
+            ]);
+            let metadata = registry.get_locked_version(&entry).unwrap();
+            let dest = tempfile::NamedTempFile::new().unwrap();
+            assert_eq!(registry.download(&metadata, dest.path()).is_ok(), installs);
+            if installs {
+                assert_eq!(fs::read(dest.path()).unwrap(), good);
+            }
+        }
     }
 
     #[test]
