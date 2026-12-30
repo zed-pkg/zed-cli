@@ -1,6 +1,6 @@
 # Atto package paths
 
-After a frozen Zed install, run `zed attolang paths --json` from the project or a child directory. `value` lists the absolute folders of the installed packages, ready for the environment variable `ATTO_PATH`, which every Atto tool reads. Older tools read `ORES_PATHS`. `paths` has the same folders relative to where you run the command. The legacy alias is `zed oreslang paths`. Without --json the command prints only the value:
+After a frozen Zed install, run `zed attolang paths --json` from the project or a child directory. `value` lists the absolute folders of the installed packages, in the form that the Atto spec sets for the environment variable `ATTO_PATH`. No compiler reads that variable yet: the Java one reads `ATTO_PATHS`, and older tools read `ORES_PATHS`. `paths` has the same folders relative to where you run the command. The legacy alias is `zed oreslang paths`. Without --json the command prints only the value:
 
 ```sh
 export ATTO_PATH="$(zed attolang paths)"
