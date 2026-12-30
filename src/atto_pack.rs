@@ -109,7 +109,8 @@ impl Filter {
         let at_root = file
             .parent()
             .is_none_or(|parent| parent.as_os_str().is_empty());
-        if at_root && (name == self.manifest || is_legal(&lower)) {
+        let sensitive = lower.ends_with(".pem") || lower.ends_with(".key");
+        if at_root && (name == self.manifest || (!sensitive && is_legal(&lower))) {
             return true;
         }
         // A file cannot be taken back in while a folder above it is ignored.
@@ -123,8 +124,17 @@ impl Filter {
         }
         match self.rules.matched(file, false) {
             Match::Ignore(_) => false,
+            Match::Whitelist(rule) if sensitive => {
+                // Require an exact root-relative exception even for legal-looking names.
+                let pattern = rule
+                    .original()
+                    .trim_start_matches('!')
+                    .trim_start_matches('/');
+                !pattern.contains(['*', '?', '[', ']', '{', '}', '\\'])
+                    && file == Path::new(pattern)
+            }
             Match::Whitelist(_) => true,
-            Match::None => !(lower.ends_with(".pem") || lower.ends_with(".key")),
+            Match::None => !sensitive,
         }
     }
 }
@@ -252,6 +262,14 @@ mod tests {
         let none = filter("");
         assert!(!none.keeps(Path::new("certs/ca.pem")));
         assert!(!none.keeps(Path::new("server.key")));
+        assert!(!none.keeps(Path::new("LICENSE.key")));
+        let broad = filter("!*\n!**/*.pem\n!*.key\n");
+        assert!(!broad.keeps(Path::new("server.key")));
+        assert!(!broad.keeps(Path::new("certs/ca.pem")));
+        let exact = filter("!/certs/ca.pem\n!server.key\n");
+        assert!(exact.keeps(Path::new("certs/ca.pem")));
+        assert!(exact.keeps(Path::new("server.key")));
+        assert!(!exact.keeps(Path::new("other/server.key")));
         let some = filter("!certs/ca.pem\n*\n!src/\n!certs/\n!certs/ca.pem\n");
         assert!(some.keeps(Path::new("certs/ca.pem")));
         assert!(!some.keeps(Path::new("server.key")));
