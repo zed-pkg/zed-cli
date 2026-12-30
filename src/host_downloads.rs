@@ -14,6 +14,7 @@ use zed_interfaces::manifest::is_slug;
 use zed_lock::{LockClass, LockManager, LockRequest};
 
 use crate::binary_archive::{VerifiedBinaryArtifact, verify_binary_zip};
+use crate::names::Named;
 
 pub const HOST_LAYOUT_SCHEMA_V1: &str = "zpkg.host-layout/v1";
 const HOST_DOWNLOAD_ORIGIN_SCHEMA_V1: &str = "zpkg.host-download-origin/v1";
@@ -186,7 +187,7 @@ impl HostDownloadsLayout {
         let coordinate = HostPackageCoordinate::new(
             &verified.manifest.package.org,
             project,
-            &verified.manifest.package.name,
+            &verified.manifest.package.wire_name(),
             &verified.manifest.package.version,
         )?;
         let target = &verified.descriptor.platform.target;

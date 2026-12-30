@@ -1,3 +1,4 @@
+use crate::names::Named;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -427,7 +428,7 @@ fn pack_format_with_ignore_rules(
     let file_name = format!(
         "{}-{}-{}.{}",
         manifest.package.org,
-        manifest.package.name,
+        manifest.package.wire_name(),
         manifest.package.version,
         format.extension()
     );

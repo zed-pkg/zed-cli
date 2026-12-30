@@ -19,6 +19,7 @@ use zed_interfaces::paths::STORE_PKG_DIR;
 use zed_interfaces::registry::VersionMetadata;
 use zed_lock::{LockClass, LockManager, LockRequest};
 
+use crate::names::Named;
 use crate::native_artifact_source::NativeArtifactSource;
 use crate::store::{Store, require_sha256};
 
@@ -209,7 +210,12 @@ fn add_native_file_artifact(
     let package_dir = staging.path().join(STORE_PKG_DIR);
     fs::create_dir(&package_dir)?;
 
-    let filename = format!("{}-{}.{}", metadata.name, metadata.version, extension);
+    let filename = format!(
+        "{}-{}.{}",
+        metadata.wire_name(),
+        metadata.version,
+        extension
+    );
     if filename.contains('/') || filename.contains('\\') {
         bail!("native file artifact produced an unsafe filename");
     }
@@ -694,7 +700,8 @@ mod tests {
     fn metadata(url: &str, name: &str, version: &str, sha256: String) -> VersionMetadata {
         VersionMetadata {
             org: "native".to_string(),
-            name: name.to_string(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             version: version.to_string(),
             sha256,
             size: 1,
@@ -706,6 +713,7 @@ mod tests {
             yanked: false,
             mirrors: Vec::new(),
             signatures: Vec::new(),
+            registry_received_at: None,
         }
     }
 

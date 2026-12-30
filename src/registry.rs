@@ -1,3 +1,4 @@
+use crate::names::Named;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -63,8 +64,9 @@ fn validate_binary_route_identity(
     target: &str,
 ) -> Result<()> {
     ensure!(
-        is_slug(org) && is_slug(name),
-        "invalid binary registry package identity `{org}/{name}`"
+        crate::names::is_pair(org, name),
+        "invalid binary registry package identity `{package}`",
+        package = crate::names::join(org, name)
     );
     ensure!(
         !version.is_empty()
@@ -108,7 +110,7 @@ pub trait Registry {
     /// the registry is down, so the backup only ever supplies bytes that match
     /// the locked hash.
     fn get_locked_version(&self, locked: &LockedPackage) -> Result<VersionMetadata> {
-        self.get_version(&locked.org, &locked.name, &locked.version)
+        self.get_version(&locked.org, &locked.wire_name(), &locked.version)
     }
     fn get_package(&self, org: &str, name: &str) -> Result<PackageMetadata>;
     fn get_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata>;
@@ -326,7 +328,7 @@ impl FileRegistry {
         version_path: &Path,
     ) -> Result<PublishResponse> {
         let org = &meta.manifest.package.org;
-        let name = &meta.manifest.package.name;
+        let name = &meta.manifest.package.wire_name();
         let version = &meta.manifest.package.version;
 
         let dest = self.artifact_file(&meta.sha256, meta.format);
@@ -335,7 +337,8 @@ impl FileRegistry {
 
         let vm = VersionMetadata {
             org: org.clone(),
-            name: name.clone(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             version: version.clone(),
             sha256: meta.sha256.clone(),
             size: meta.size,
@@ -347,13 +350,15 @@ impl FileRegistry {
             yanked: false,
             mirrors: Vec::new(),
             signatures: Vec::new(),
+            registry_received_at: None,
         };
         fs::create_dir_all(version_path.parent().context("versions dir")?)?;
         fs::write(version_path, serde_json::to_string_pretty(&vm)?)?;
 
         let mut pkg = self.get_package(org, name).unwrap_or(PackageMetadata {
             org: org.clone(),
-            name: name.clone(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             description: meta.manifest.package.description.clone(),
             vcs: meta.manifest.package.repository.vcs,
             repo_url: meta.manifest.package.repository.url.clone(),
@@ -379,7 +384,8 @@ impl FileRegistry {
 
         Ok(PublishResponse {
             org: org.clone(),
-            name: name.clone(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             version: version.clone(),
             sha256: meta.sha256.clone(),
         })
@@ -570,15 +576,22 @@ fn sync_registry_parent(_path: &Path) -> Result<()> {
 impl Registry for FileRegistry {
     fn get_package(&self, org: &str, name: &str) -> Result<PackageMetadata> {
         let path = self.package_json(org, name);
-        let text = fs::read_to_string(&path)
-            .with_context(|| format!("package {org}/{name} not found in file registry"))?;
+        let text = fs::read_to_string(&path).with_context(|| {
+            format!(
+                "package {package} not found in file registry",
+                package = crate::names::join(org, name)
+            )
+        })?;
         Ok(serde_json::from_str(&text)?)
     }
 
     fn get_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata> {
         let path = self.version_json(org, name, version);
         let text = fs::read_to_string(&path).with_context(|| {
-            format!("version {org}/{name}@{version} not found in file registry")
+            format!(
+                "version {package}@{version} not found in file registry",
+                package = crate::names::join(org, name)
+            )
         })?;
         Ok(serde_json::from_str(&text)?)
     }
@@ -598,7 +611,7 @@ impl Registry for FileRegistry {
         _token: Option<&str>,
     ) -> Result<PublishResponse> {
         let org = &meta.manifest.package.org;
-        let name = &meta.manifest.package.name;
+        let name = &meta.manifest.package.wire_name();
         let version = &meta.manifest.package.version;
         let vpath = self.version_json(org, name, version);
         self.publish_at(meta, artifact, &vpath)
@@ -616,8 +629,9 @@ impl Registry for FileRegistry {
         let path = self.binary_artifact_json(org, name, version, target, format);
         let text = fs::read_to_string(&path).with_context(|| {
             format!(
-                "binary artifact {org}/{name}@{version} for {target}/{} not found in file registry",
-                format.as_str()
+                "binary artifact {package}@{version} for {target}/{} not found in file registry",
+                format.as_str(),
+                package = crate::names::join(org, name)
             )
         })?;
         let metadata: BinaryArtifactMetadataV1 = serde_json::from_str(&text)?;
@@ -652,13 +666,13 @@ impl Registry for FileRegistry {
         let package = &meta.manifest.package;
         validate_binary_route_identity(
             &package.org,
-            &package.name,
+            &package.wire_name(),
             &package.version,
             &meta.platform.target,
         )?;
         let path = self.binary_artifact_json(
             &package.org,
-            &package.name,
+            &package.wire_name(),
             &package.version,
             &meta.platform.target,
             meta.format,
@@ -667,7 +681,7 @@ impl Registry for FileRegistry {
         let metadata = BinaryArtifactMetadataV1 {
             schema: BINARY_ARTIFACT_METADATA_SCHEMA_V1.to_owned(),
             org: package.org.clone(),
-            name: package.name.clone(),
+            name: package.wire_name().into_owned(),
             version: package.version.clone(),
             platform: meta.platform.clone(),
             format: meta.format,
@@ -712,14 +726,19 @@ impl Registry for FileRegistry {
         _token: Option<&str>,
     ) -> Result<YankResponse> {
         let vpath = self.version_json(org, name, version);
-        let text = fs::read_to_string(&vpath)
-            .with_context(|| format!("version {org}/{name}@{version} not found"))?;
+        let text = fs::read_to_string(&vpath).with_context(|| {
+            format!(
+                "version {package}@{version} not found",
+                package = crate::names::join(org, name)
+            )
+        })?;
         let mut vm: VersionMetadata = serde_json::from_str(&text)?;
         vm.yanked = yanked;
         fs::write(&vpath, serde_json::to_string_pretty(&vm)?)?;
         Ok(YankResponse {
             org: org.to_string(),
-            name: name.to_string(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             version: version.to_string(),
             yanked,
         })
@@ -758,15 +777,15 @@ impl Registry for FileRegistry {
                         continue;
                     };
                     let haystack = format!(
-                        "{}/{} {}",
-                        meta.org,
-                        meta.name,
+                        "{} {}",
+                        meta.key(),
                         meta.description.as_deref().unwrap_or_default()
                     )
                     .to_lowercase();
                     if haystack.contains(&query_lower) {
                         items.push(zed_interfaces::registry::PackageSummary {
                             org: meta.org,
+                            project: meta.project,
                             name: meta.name,
                             description: meta.description,
                             latest: meta.latest,
@@ -1044,7 +1063,7 @@ impl Registry for HttpRegistry {
             .client
             .put(self.url(&registry::version_path(
                 &manifest.org,
-                &manifest.name,
+                &manifest.wire_name(),
                 &manifest.version,
             )))
             .multipart(form);
@@ -1098,7 +1117,7 @@ impl Registry for HttpRegistry {
         let package = &meta.manifest.package;
         validate_binary_route_identity(
             &package.org,
-            &package.name,
+            &package.wire_name(),
             &package.version,
             &meta.platform.target,
         )?;
@@ -1109,7 +1128,7 @@ impl Registry for HttpRegistry {
             .client
             .put(self.url(&registry::binary_artifact_path(
                 &package.org,
-                &package.name,
+                &package.wire_name(),
                 &package.version,
                 &meta.platform.target,
                 meta.format,
@@ -1217,7 +1236,7 @@ mod tests {
             assert!(
                 request
                     .to_ascii_lowercase()
-                    .contains("user-agent: zed-client-rust/0.1.0")
+                    .contains("user-agent: zed-client-rust/0.1.1")
             );
             write!(
                 stream,
@@ -1427,6 +1446,7 @@ tool = "bin/tool"
         let registry = HttpRegistry::new(format!("http://{object_address}")).unwrap();
         let metadata = zed_interfaces::registry::VersionMetadata {
             org: "acme".to_owned(),
+            project: None,
             name: "tool".to_owned(),
             version: "1.2.3".to_owned(),
             sha256: "a".repeat(64),
@@ -1439,6 +1459,7 @@ tool = "bin/tool"
             yanked: false,
             mirrors: Vec::new(),
             signatures: Vec::new(),
+            registry_received_at: None,
         };
         let output = tempfile::tempdir().unwrap().path().join("artifact.zip");
         let error = registry.download(&metadata, &output).unwrap_err();

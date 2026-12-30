@@ -3,8 +3,7 @@ fn ensure_descriptor_matches_manifest(
     manifest: &Manifest,
 ) -> Result<()> {
     ensure!(
-        descriptor.package.org == manifest.package.org
-            && descriptor.package.name == manifest.package.name
+        manifest.package.is(&descriptor.package.org, &descriptor.package.name)
             && descriptor.package.version == manifest.package.version,
         "binary descriptor package identity does not match pkg/.zpkg.toml"
     );
@@ -344,17 +343,10 @@ fn enforce_compression_ratio(name: &str, expanded: u64, compressed: u64) -> Resu
 }
 
 fn parse_exact_spec(spec: &str) -> Result<(String, String, String)> {
-    let (package, version) = spec
-        .rsplit_once('@')
-        .context("expected exact package spec org/name@version")?;
+    let (package, version) = crate::names::split_version(spec);
+    let version = version.context("expected exact package spec org/name@version")?;
     ensure!(!version.trim().is_empty(), "package version is empty");
-    let (org, name) = package
-        .split_once('/')
-        .context("expected exact package spec org/name@version")?;
-    ensure!(
-        is_slug(org) && is_slug(name),
-        "invalid package identity `{package}`"
-    );
+    let (org, name) = crate::names::parse(package)?;
     ensure!(
         version.len() <= 256
             && !matches!(version, "." | "..")
@@ -416,12 +408,10 @@ fn ensure_version_identity(
     version: &str,
 ) -> Result<()> {
     ensure!(
-        metadata.org == org && metadata.name == name && metadata.version == version,
-        "registry returned binary metadata for {}/{}@{} while {org}/{name}@{version} was requested",
-        metadata.org,
-        metadata.name,
-        metadata.version,
-    );
+        metadata.is(org, name) && metadata.version == version,
+        "registry returned binary metadata for {}@{} while {package}@{version} was requested",
+        metadata.key(),
+        metadata.version, package = crate::names::join(org, name));
     Ok(())
 }
 

@@ -247,6 +247,7 @@ mod tests {
     fn metadata_ecosystem_must_match_the_audited_download_source() {
         let mut metadata = VersionMetadata {
             org: "npm".to_string(),
+            project: None,
             name: "demo".to_string(),
             version: "1.0.0".to_string(),
             sha256: "0".repeat(64),
@@ -259,6 +260,7 @@ mod tests {
             yanked: false,
             mirrors: Vec::new(),
             signatures: Vec::new(),
+            registry_received_at: None,
         };
         assert_eq!(
             audited_native_source(&metadata),

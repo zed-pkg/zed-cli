@@ -30,6 +30,7 @@ use zed_lib::requirement_matches;
 
 use crate::config::{Config, read_manifest};
 use crate::install_graph::ensure_artifact;
+use crate::names::Named;
 use crate::registry::{Registry, registry_for};
 use crate::store::Store;
 
@@ -130,7 +131,7 @@ struct SolveState {
 
 impl SolveState {
     fn add_constraint(&mut self, key: String, constraint: Constraint) -> Result<bool> {
-        split_key(&key)?;
+        two_levels(&key)?;
         let depth = constraint.path.len().saturating_sub(1);
         if depth > MAX_DEPENDENCY_DEPTH {
             bail!(
@@ -254,7 +255,7 @@ impl<'a> AnalyzerSource<'a> {
         name: &str,
         version: &str,
     ) -> Result<Option<Vec<DependencySpec>>> {
-        let cache_key = (format!("{org}/{name}"), version.to_string());
+        let cache_key = (crate::names::join(org, name), version.to_string());
         if let Some(dependencies) = self.declared_graphs.get(&cache_key) {
             self.stats.declared_graph_cache_hits += 1;
             return Ok(Some(dependencies.clone()));
@@ -308,7 +309,10 @@ impl<'a> AnalyzerSource<'a> {
             Err(_error) if self.allow_artifact_fallback => return Ok(None),
             Err(error) => {
                 return Err(error).with_context(|| {
-                    format!("requesting declared dependency graph for {org}/{name}@{version}")
+                    format!(
+                        "requesting declared dependency graph for {package}@{version}",
+                        package = crate::names::join(org, name)
+                    )
                 });
             }
         };
@@ -325,15 +329,17 @@ impl<'a> AnalyzerSource<'a> {
                 return Ok(None);
             }
             bail!(
-                "declared dependency graph request for {org}/{name}@{version} failed with HTTP {}",
-                response.status()
+                "declared dependency graph request for {package}@{version} failed with HTTP {}",
+                response.status(),
+                package = crate::names::join(org, name)
             );
         }
         if let Some(length) = response.content_length() {
             ensure!(
                 length <= self.max_metadata_bytes,
-                "declared dependency graph for {org}/{name}@{version} declares {length} bytes, above the {} byte analysis limit",
-                self.max_metadata_bytes
+                "declared dependency graph for {package}@{version} declares {length} bytes, above the {} byte analysis limit",
+                self.max_metadata_bytes,
+                package = crate::names::join(org, name)
             );
         }
         let header_digest = response
@@ -347,21 +353,29 @@ impl<'a> AnalyzerSource<'a> {
             .take(self.max_metadata_bytes.saturating_add(1))
             .read_to_end(&mut body)
             .with_context(|| {
-                format!("reading declared dependency graph for {org}/{name}@{version}")
+                format!(
+                    "reading declared dependency graph for {package}@{version}",
+                    package = crate::names::join(org, name)
+                )
             })?;
         ensure!(
             body.len() as u64 <= self.max_metadata_bytes,
-            "declared dependency graph for {org}/{name}@{version} exceeds the {} byte analysis limit",
-            self.max_metadata_bytes
+            "declared dependency graph for {package}@{version} exceeds the {} byte analysis limit",
+            self.max_metadata_bytes,
+            package = crate::names::join(org, name)
         );
         let document =
             DependencyGraphDocument::parse_verified_canonical(&body).with_context(|| {
-                format!("verifying declared dependency graph for {org}/{name}@{version}")
+                format!(
+                    "verifying declared dependency graph for {package}@{version}",
+                    package = crate::names::join(org, name)
+                )
             })?;
         if let Some(header_digest) = header_digest {
             ensure!(
                 document.graph_digest.as_deref() == Some(header_digest.as_str()),
-                "declared dependency graph header digest disagrees with the verified document for {org}/{name}@{version}"
+                "declared dependency graph header digest disagrees with the verified document for {package}@{version}",
+                package = crate::names::join(org, name)
             );
         }
         let (package, dependencies) = match document.graph {
@@ -371,13 +385,15 @@ impl<'a> AnalyzerSource<'a> {
             } => (package, dependencies),
             DependencyGraphData::Resolved { .. } => {
                 bail!(
-                    "registry returned a resolved graph for declared package route {org}/{name}@{version}"
+                    "registry returned a resolved graph for declared package route {package}@{version}",
+                    package = crate::names::join(org, name)
                 )
             }
         };
         ensure!(
             package.org == org && package.name == name && package.version == version,
-            "declared dependency graph identity mismatch: requested {org}/{name}@{version}, received {package}"
+            "declared dependency graph identity mismatch: requested {}@{version}, received {package}",
+            crate::names::join(org, name)
         );
 
         let mut specs = Vec::new();
@@ -390,9 +406,10 @@ impl<'a> AnalyzerSource<'a> {
             }
             ensure!(
                 dependency.registry_id == package.registry_id,
-                "cross-registry dependency `{}/{}` from {org}/{name}@{version} requires an explicit registry-aware resolver",
+                "cross-registry dependency `{}/{}` from {package}@{version} requires an explicit registry-aware resolver",
                 dependency.org,
-                dependency.name
+                dependency.name,
+                package = crate::names::join(org, name)
             );
             specs.push(DependencySpec {
                 key: format!("{}/{}", dependency.org, dependency.name),
@@ -446,16 +463,15 @@ impl<'a> AnalyzerSource<'a> {
 
 impl SolveSource for AnalyzerSource<'_> {
     fn package(&mut self, org: &str, name: &str) -> Result<PackageMetadata> {
-        let key = format!("{org}/{name}");
+        let key = crate::names::join(org, name);
         if let Some(package) = self.packages.get(&key) {
             return Ok(package.clone());
         }
         let package = self.registry.get_package(org, name)?;
         ensure!(
-            package.org == org && package.name == name,
-            "registry returned package `{}/{}` while resolving `{key}`",
-            package.org,
-            package.name
+            package.is(org, name),
+            "registry returned package `{}` while resolving `{key}`",
+            package.key()
         );
         self.stats.registry_package_reads += 1;
         self.packages.insert(key, package.clone());
@@ -476,10 +492,9 @@ impl SolveSource for AnalyzerSource<'_> {
         }
         let metadata = self.registry.get_version(org, name, version)?;
         ensure!(
-            metadata.org == org && metadata.name == name && metadata.version == version,
-            "registry returned `{}/{}@{}` while resolving `{key}@{version}`",
-            metadata.org,
-            metadata.name,
+            metadata.is(org, name) && metadata.version == version,
+            "registry returned `{}@{}` while resolving `{key}@{version}`",
+            metadata.key(),
             metadata.version
         );
         self.stats.registry_version_reads += 1;
@@ -690,7 +705,7 @@ impl<S: SolveSource> Solver<'_, S> {
             return self.solve(state);
         }
 
-        let (org, name) = split_key(&key)?;
+        let (org, name) = two_levels(&key)?;
         let package = self.source.package(org, name)?;
         let mut versions = package.versions.clone();
         version::sort_desc(&mut versions);
@@ -798,12 +813,10 @@ fn child_constraint(
     dependency: &str,
     requirement: &str,
 ) -> Constraint {
-    let cycle_back_edge = parent.path.iter().any(|segment| {
-        segment
-            .split_once('@')
-            .map_or(segment.as_str(), |(coordinate, _)| coordinate)
-            == dependency
-    });
+    let cycle_back_edge = parent
+        .path
+        .iter()
+        .any(|segment| crate::names::split_version(segment).0 == dependency);
     let mut path = parent.path.clone();
     if let Some(last) = path.last_mut() {
         *last = format!("{parent_key}@{parent_version}");
@@ -852,15 +865,14 @@ fn render_conflict(
     lines.join("\n")
 }
 
-fn split_key(key: &str) -> Result<(&str, &str)> {
-    let Some((org, name)) = key.split_once('/') else {
-        bail!("invalid package spec `{key}` (expected org/name)");
-    };
+/// The graph document has no place for a project yet. Refuse a three-level name
+/// rather than draw it as another package.
+fn two_levels(key: &str) -> Result<(&str, &str)> {
     ensure!(
-        is_slug(org) && is_slug(name) && !name.contains('/'),
-        "invalid package spec `{key}` (expected slug/slug without path traversal or extra segments)"
+        !key.starts_with('@'),
+        "dependency graphs do not support three-level names yet, so `{key}` cannot be drawn"
     );
-    Ok((org, name))
+    crate::names::parse(key)
 }
 
 fn build_graph(
@@ -978,10 +990,14 @@ fn manifest_project(manifest_path: &Path) -> Result<(PathBuf, Manifest)> {
         path.file_name().is_some_and(|name| name == MANIFEST_FILE),
         "--manifest must name `{MANIFEST_FILE}` or a directory containing it"
     );
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let project = fs::canonicalize(parent)
         .with_context(|| format!("canonicalizing manifest directory {}", parent.display()))?;
     let manifest = read_manifest(&project)?;
+    two_levels(&manifest.full_name())?;
     Ok((project, manifest))
 }
 
@@ -1114,7 +1130,7 @@ mod tests {
 
     impl MemorySource {
         fn publish(&mut self, key: &str, version: &str, dependencies: &[(&str, &str)]) {
-            let (org, name) = split_key(key).unwrap();
+            let (org, name) = crate::names::parse(key).unwrap();
             self.candidates.insert(
                 (key.to_string(), version.to_string()),
                 Candidate {
@@ -1139,7 +1155,8 @@ mod tests {
                 .entry(key.to_string())
                 .or_insert_with(|| PackageMetadata {
                     org: org.to_string(),
-                    name: name.to_string(),
+                    project: crate::names::levels(name).0,
+                    name: crate::names::levels(name).1,
                     description: None,
                     vcs: Vcs::Git,
                     repo_url: format!("https://example.invalid/{key}"),
@@ -1159,9 +1176,14 @@ mod tests {
     impl SolveSource for MemorySource {
         fn package(&mut self, org: &str, name: &str) -> Result<PackageMetadata> {
             self.packages
-                .get(&format!("{org}/{name}"))
+                .get(&crate::names::join(org, name))
                 .cloned()
-                .with_context(|| format!("missing package {org}/{name}"))
+                .with_context(|| {
+                    format!(
+                        "missing package {package}",
+                        package = crate::names::join(org, name)
+                    )
+                })
         }
 
         fn candidate(

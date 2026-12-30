@@ -67,7 +67,7 @@ fn publish_version(
     fs::write(source.join(MANIFEST_FILE), &manifest_text).unwrap();
     fs::write(
         source.join("payload.txt"),
-        format!("{org}/{name}@{version}\n"),
+        format!("{package}@{version}\n", package = crate::names::join(&org, &name)),
     )
     .unwrap();
     let manifest = Manifest::parse(&manifest_text).unwrap();

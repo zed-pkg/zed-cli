@@ -24,6 +24,13 @@
         "$ref": "#/$defs/LockedPackage"
       }
     },
+    "tool": {
+      "description": "Exact pins for `[tool-dependencies]` — command-line tools this project\ndeclares but never materializes into its own tree. They are kept in\ntheir own array rather than mixed into `package` so that every existing\nconsumer of `packages` (materialization, adapter wiring, `node_modules`\nlinking, OCI layering) keeps seeing exactly the set it is supposed to\nplace in the project, and a tool pin can never be linked in by accident.\nThe entry shape is identical, because the identity requirement is\nidentical: one immutable artifact, addressed by sha256.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LockedPackage"
+      }
+    },
     "version": {
       "description": "On-disk lockfile contract version. Version 1 is the only format this\ncrate currently reads or writes.",
       "type": "integer",
@@ -61,12 +68,20 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
         },
         "org": {
           "type": "string",
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "project": {
+          "description": "Middle level of a three-level name, `@org.project.name`. Absent for an\nolder two-level `org/name` package, whose levels allow no underscore.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
         },
         "sha256": {
           "description": "Canonical lowercase hex sha256 of the artifact archive; also its store address.",
@@ -99,6 +114,10 @@
           "description": "Base URL of the registry the artifact was resolved from.",
           "type": "string",
           "minLength": 1
+        },
+        "unverified": {
+          "description": "True when this version was found on GitHub while the registry was\ndown, and the person allowed that. The registry never vouched for it.",
+          "type": "boolean"
         },
         "vcs_commit": {
           "description": "Exact immutable source revision associated with the published artifact.\nThe optional Rust representation preserves API compatibility for\nbuilders. Parsing and JSON Schema validation require an explicit value;\nthe canonical writer upgrades a legacy in-memory `None` to the exact\ncontent-addressed `artifact-sha256:<digest>` revision before emission.",

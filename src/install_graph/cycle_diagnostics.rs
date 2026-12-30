@@ -112,9 +112,7 @@ fn emitted_cycles() -> &'static Mutex<BTreeSet<String>> {
 }
 
 fn coordinate(segment: &str) -> &str {
-    segment
-        .rsplit_once('@')
-        .map_or(segment, |(coordinate, _version)| coordinate)
+    crate::names::split_version(segment).0
 }
 
 fn diagnostic_for_back_edge(path: &[String], requirement: &str) -> Option<CycleDiagnostic> {

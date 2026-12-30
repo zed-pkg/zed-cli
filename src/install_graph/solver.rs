@@ -1,6 +1,7 @@
 use super::artifact::{split_key, validate_version_identity};
 use super::*;
 use crate::local_registry::{self, LocalIndex};
+use crate::names::Named;
 use zed_interfaces::registry::PackageMetadata;
 use zed_interfaces::version::VersionScheme;
 use zed_lib::requirement_matches;
@@ -344,16 +345,15 @@ impl<'a> RegistrySource<'a> {
 
 impl SolveSource for RegistrySource<'_> {
     fn package(&mut self, org: &str, name: &str) -> Result<PackageMetadata> {
-        let key = format!("{org}/{name}");
+        let key = crate::names::join(org, name);
         if let Some(package) = self.packages.get(&key) {
             return Ok(package.clone());
         }
         let package = self.registry.get_package(org, name)?;
-        if package.org != org || package.name != name {
+        if !package.is(org, name) {
             bail!(
-                "registry returned package `{}/{}` while resolving `{key}`; refusing",
-                package.org,
-                package.name
+                "registry returned package `{}` while resolving `{key}`; refusing",
+                package.key()
             );
         }
         self.packages.insert(key, package.clone());
@@ -752,12 +752,10 @@ fn child_constraint(
     dependency: &str,
     requirement: &str,
 ) -> Constraint {
-    let cycle_back_edge = parent.path.iter().any(|segment| {
-        segment
-            .split_once('@')
-            .map_or(segment.as_str(), |(coordinate, _)| coordinate)
-            == dependency
-    });
+    let cycle_back_edge = parent
+        .path
+        .iter()
+        .any(|segment| crate::names::split_version(segment).0 == dependency);
     let mut path = parent.path.clone();
     if let Some(last) = path.last_mut() {
         *last = format!("{parent_key}@{parent_version}");
@@ -877,7 +875,8 @@ mod tests {
             let (org, name) = key.split_once('/').unwrap();
             let metadata = VersionMetadata {
                 org: org.to_string(),
-                name: name.to_string(),
+                project: crate::names::levels(name).0,
+                name: crate::names::levels(name).1,
                 version: version_text.to_string(),
                 sha256: format!("{:064x}", self.candidates.len() + 1),
                 size: 1,
@@ -889,6 +888,7 @@ mod tests {
                 yanked: false,
                 mirrors: Vec::new(),
                 signatures: Vec::new(),
+                registry_received_at: None,
             };
             self.candidates.insert(
                 (key.to_string(), version_text.to_string()),
@@ -907,7 +907,8 @@ mod tests {
                 .entry(key.to_string())
                 .or_insert_with(|| PackageMetadata {
                     org: org.to_string(),
-                    name: name.to_string(),
+                    project: crate::names::levels(name).0,
+                    name: crate::names::levels(name).1,
                     description: None,
                     vcs: Vcs::Git,
                     repo_url: format!("https://example.invalid/{key}"),
@@ -950,9 +951,14 @@ mod tests {
     impl SolveSource for MemorySource {
         fn package(&mut self, org: &str, name: &str) -> Result<PackageMetadata> {
             self.packages
-                .get(&format!("{org}/{name}"))
+                .get(&crate::names::join(org, name))
                 .cloned()
-                .with_context(|| format!("missing package {org}/{name}"))
+                .with_context(|| {
+                    format!(
+                        "missing package {package}",
+                        package = crate::names::join(org, name)
+                    )
+                })
         }
 
         fn candidate(

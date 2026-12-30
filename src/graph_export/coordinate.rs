@@ -19,7 +19,8 @@ impl PackageCoordinate {
         let name = package_parts.next().unwrap_or_default();
         ensure!(
             package_parts.next().is_none(),
-            "package coordinate `{value}` must be exactly org/name@version"
+            "package coordinate `{value}` must be exactly org/name@version; graphs do not support \
+             three-level names yet"
         );
         ensure!(
             zed_interfaces::manifest::is_slug(org),

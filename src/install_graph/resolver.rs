@@ -1,6 +1,7 @@
 use super::artifact::validate_version_identity;
 use super::solver::{PreparedInstall, solve_install};
 use super::*;
+use crate::names::Named;
 
 /// Solve the complete active constraint set before the transactional installer
 /// mutates project output. Candidate manifests are still loaded through the
@@ -114,6 +115,7 @@ fn run_with_pool<T>(
 fn locked_version_metadata(locked: &zed_interfaces::lockfile::LockedPackage) -> VersionMetadata {
     VersionMetadata {
         org: locked.org.clone(),
+        project: locked.project.clone(),
         name: locked.name.clone(),
         version: locked.version.clone(),
         sha256: locked.sha256.clone(),
@@ -128,6 +130,7 @@ fn locked_version_metadata(locked: &zed_interfaces::lockfile::LockedPackage) -> 
         yanked: false,
         mirrors: locked.mirrors.clone(),
         signatures: Vec::new(),
+        registry_received_at: None,
     }
 }
 
@@ -156,11 +159,10 @@ fn prefetch_locked(project: &Path, cfg: &Config, concurrency: usize) -> Result<P
     let mut seen = BTreeSet::new();
 
     for locked in &lock.packages {
-        if !is_slug(&locked.org) || !is_slug(&locked.name) {
+        if !locked.has_valid_name() {
             bail!(
-                "lockfile entry `{}/{}` has an invalid identity; refusing",
-                locked.org,
-                locked.name
+                "lockfile entry `{}` has an invalid identity; refusing",
+                locked.key()
             );
         }
         require_sha256(&locked.sha256)?;
@@ -189,7 +191,7 @@ fn prefetch_locked(project: &Path, cfg: &Config, concurrency: usize) -> Result<P
                     validate_version_identity(
                         &version,
                         &locked.org,
-                        &locked.name,
+                        &locked.wire_name(),
                         &locked.version,
                     )?;
                     if version.sha256 != locked.sha256 {
@@ -228,7 +230,7 @@ fn prefetch_locked(project: &Path, cfg: &Config, concurrency: usize) -> Result<P
                 Err(registry_error) => return Err(registry_error),
             }
         };
-        validate_version_identity(&version, &locked.org, &locked.name, &locked.version)?;
+        validate_version_identity(&version, &locked.org, &locked.wire_name(), &locked.version)?;
         tasks.push(FetchTask {
             sequence: tasks.len(),
             key,

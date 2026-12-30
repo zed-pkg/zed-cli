@@ -63,6 +63,7 @@ url = "https://example.invalid/offline/tool"
     fs::create_dir_all(&version_dir).unwrap();
     let version = VersionMetadata {
         org: "offline".to_string(),
+        project: None,
         name: "tool".to_string(),
         version: "1.0.0".to_string(),
         sha256: packed.sha256.clone(),
@@ -75,6 +76,7 @@ url = "https://example.invalid/offline/tool"
         yanked: false,
         mirrors: Vec::new(),
         signatures: Vec::new(),
+        registry_received_at: None,
     };
     fs::write(
         version_dir.join("1.0.0.json"),
@@ -85,6 +87,7 @@ url = "https://example.invalid/offline/tool"
     let mut lock = Lockfile::default();
     lock.upsert(LockedPackage {
         org: version.org,
+        project: version.project,
         name: version.name,
         version: version.version,
         sha256: version.sha256,
@@ -96,6 +99,7 @@ url = "https://example.invalid/offline/tool"
         mirrors: Vec::new(),
         signed_by: None,
         signing_key: None,
+        unverified: false,
     });
     fs::write(project.join(LOCKFILE_FILE), lock.to_toml_string().unwrap()).unwrap();
 

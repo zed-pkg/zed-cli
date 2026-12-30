@@ -5,6 +5,7 @@
 //! renders the result, so the same operations stay usable from library code
 //! and integration tests without going through stdout.
 
+use crate::names::Named;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -355,5 +356,5 @@ fn resolve_path(cwd: &Path, path: Option<PathBuf>) -> PathBuf {
 fn normalize_key(raw: &str) -> Result<String> {
     let (org, name) = crate::ops::split_key(raw.trim())
         .with_context(|| format!("`{raw}` is not an `org/name` package key"))?;
-    Ok(format!("{org}/{name}"))
+    Ok(crate::names::join(&org, &name))
 }

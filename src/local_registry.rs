@@ -43,6 +43,7 @@ use zed_interfaces::version::Requirement;
 use zed_lock::{LockClass, LockManager, LockRequest};
 
 use crate::config::{Config, read_manifest};
+use crate::names::Named;
 
 /// Directory under `ZED_PKG_HOME` that holds the shared local-project index.
 pub const LOCAL_REGISTRY_DIR: &str = "local-registry";
@@ -227,9 +228,9 @@ fn default_true() -> bool {
 }
 
 impl LocalEntry {
-    /// `org/name` for this entry.
+    /// `org/name` or `@org.project.name` for this entry.
     pub fn key(&self) -> String {
-        format!("{}/{}", self.org, self.name)
+        crate::names::join(&self.org, &self.name)
     }
 
     /// Stable short handle derived from the canonical path. Convenient for
@@ -300,7 +301,7 @@ impl LocalIndex {
         let mut seen: BTreeMap<&str, ()> = BTreeMap::new();
         for entry in &self.entries {
             ensure!(
-                is_slug(&entry.org) && is_slug(&entry.name),
+                crate::names::is_pair(&entry.org, &entry.name),
                 "local registry entry `{}` has an invalid package identity `{}/{}`",
                 entry.path,
                 entry.org,
@@ -1534,7 +1535,7 @@ pub fn register(
         let now = epoch_seconds();
         let entry = LocalEntry {
             org: manifest.package.org.clone(),
-            name: manifest.package.name.clone(),
+            name: manifest.package.wire_name().into_owned(),
             version: manifest.package.version.clone(),
             path: path.clone(),
             priority: priority.unwrap_or_else(|| {
@@ -1610,15 +1611,12 @@ pub fn parse_selector(raw: &str) -> Result<Selector> {
     if raw.len() == 16 && raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Ok(Selector::Id(raw.to_ascii_lowercase()));
     }
-    if let Some((org, name)) = raw.split_once('/')
-        && is_slug(org)
-        && is_slug(name)
-    {
-        return Ok(Selector::Key(format!("{org}/{name}")));
+    if crate::names::split(raw).is_some() {
+        return Ok(Selector::Key(raw.to_string()));
     }
     bail!(
         "`{raw}` is neither an existing directory, a 16-character entry id, \
-         nor an `org/name` package key"
+         nor a package name like `@org.project.name`"
     )
 }
 

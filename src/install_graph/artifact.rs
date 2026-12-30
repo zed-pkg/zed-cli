@@ -1,4 +1,5 @@
 use super::*;
+use crate::names::Named;
 
 pub(super) fn worker_loop(
     queue: Arc<TaskQueue>,
@@ -101,7 +102,12 @@ pub(crate) fn ensure_artifact(
     store: &Store,
     version: &VersionMetadata,
 ) -> Result<(PathBuf, bool)> {
-    validate_version_identity(version, &version.org, &version.name, &version.version)?;
+    validate_version_identity(
+        version,
+        &version.org,
+        &version.wire_name(),
+        &version.version,
+    )?;
     if store.has(&version.sha256) {
         return Ok((store.pkg_dir(&version.sha256), false));
     }
@@ -188,17 +194,7 @@ fn download_atomic(
     }
 }
 
-pub(super) fn split_key(key: &str) -> Result<(String, String)> {
-    let mut parts = key.splitn(2, '/');
-    match (parts.next(), parts.next()) {
-        (Some(org), Some(name)) if is_slug(org) && is_slug(name) => {
-            Ok((org.to_string(), name.to_string()))
-        }
-        _ => bail!(
-            "invalid package spec `{key}` (expected slug/slug without path traversal or extra segments)"
-        ),
-    }
-}
+pub(super) use crate::ops::split_key;
 
 pub(super) fn validate_version_identity(
     version: &VersionMetadata,
@@ -206,22 +202,20 @@ pub(super) fn validate_version_identity(
     expected_name: &str,
     expected_version: &str,
 ) -> Result<()> {
-    if !is_slug(&version.org) || !is_slug(&version.name) {
+    if !version.has_valid_name() {
         bail!(
-            "registry returned invalid package identity `{}/{}`; refusing",
-            version.org,
-            version.name
+            "registry returned invalid package identity `{}`; refusing",
+            version.key()
         );
     }
     require_sha256(&version.sha256)?;
     if version.org != expected_org
-        || version.name != expected_name
+        || version.wire_name() != expected_name
         || version.version != expected_version
     {
         bail!(
-            "registry returned `{}/{}@{}` while resolving `{expected_org}/{expected_name}@{expected_version}`; refusing",
-            version.org,
-            version.name,
+            "registry returned `{}@{}` while resolving `{expected_org}/{expected_name}@{expected_version}`; refusing",
+            version.key(),
             version.version
         );
     }
