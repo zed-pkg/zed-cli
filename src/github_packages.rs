@@ -22,6 +22,7 @@ use zed_interfaces::{
     ZED_OCI_PACKAGE_ZIP_MEDIA_TYPE_V1,
 };
 
+use crate::names::Named;
 use crate::pack::PackResult;
 use crate::source_fallback::SourceFallbackConfig;
 
@@ -159,7 +160,7 @@ fn build_ghcr_artifact(
         schema: OCI_CONFIG_SCHEMA,
         package: ZedOciPackage {
             org: &manifest.package.org,
-            name: &manifest.package.name,
+            name: &manifest.package.wire_name(),
             version: &manifest.package.version,
         },
         repository: &manifest.package.repository.url,

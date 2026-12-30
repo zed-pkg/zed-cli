@@ -19,6 +19,7 @@
 //! is data; [`render`] and [`explain`] are total functions over it; only
 //! [`snapshot_from_disk`] touches the filesystem.
 
+use crate::names::Named;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,13 +52,8 @@ impl PackageKey {
         // The version half of a spec is accepted and ignored: people type
         // `zed why acme/widget@1.2.0` out of habit from `npm explain`, and
         // refusing that is pedantry when the lock already fixes the version.
-        let without_version = spec.split_once('@').map_or(spec, |(head, _)| head);
-        let (org, name) = without_version
-            .split_once('/')
-            .ok_or_else(|| anyhow!("`{spec}` is not a package: expected `org/name`"))?;
-        if org.is_empty() || name.is_empty() {
-            bail!("`{spec}` is not a package: expected `org/name`");
-        }
+        let (key, _) = crate::names::parse_spec(spec)?;
+        let (org, name) = crate::names::parse(key)?;
         Ok(Self {
             org: org.to_owned(),
             name: name.to_owned(),
@@ -66,7 +62,7 @@ impl PackageKey {
 
     #[must_use]
     pub fn coordinate(&self) -> String {
-        format!("{}/{}", self.org, self.name)
+        crate::names::join(&self.org, &self.name)
     }
 }
 
@@ -210,9 +206,9 @@ pub fn snapshot_from_disk(project: &Path, include_build: bool) -> Result<Depende
     for package in &locked {
         let key = PackageKey {
             org: package.org.clone(),
-            name: package.name.clone(),
+            name: package.wire_name().into_owned(),
         };
-        let package_dir = modules_root.join(&package.org).join(&package.name);
+        let package_dir = modules_root.join(&package.org).join(&*package.wire_name());
         let package_manifest = fs::read_to_string(package_dir.join(MANIFEST_FILE))
             .ok()
             .and_then(|text| Manifest::parse(&text).ok());
@@ -232,10 +228,7 @@ pub fn snapshot_from_disk(project: &Path, include_build: bool) -> Result<Depende
     }
 
     Ok(DependencySnapshot {
-        root_label: format!(
-            "{}/{} {}",
-            manifest.package.org, manifest.package.name, manifest.package.version
-        ),
+        root_label: format!("{} {}", manifest.package.key(), manifest.package.version),
         root_edges: edges_from_manifest(&manifest, include_build),
         nodes,
     })

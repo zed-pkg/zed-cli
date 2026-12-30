@@ -86,6 +86,7 @@ fn locked_package(
     let commit = Some("0123456789abcdef0123456789abcdef01234567".to_string());
     let metadata = VersionMetadata {
         org: org.to_string(),
+        project: None,
         name: name.to_string(),
         version: version.to_string(),
         sha256: digest.to_string(),
@@ -98,9 +99,11 @@ fn locked_package(
         yanked: false,
         mirrors: Vec::new(),
         signatures: Vec::new(),
+        registry_received_at: None,
     };
     let locked = LockedPackage {
         org: org.to_string(),
+        project: None,
         name: name.to_string(),
         version: version.to_string(),
         sha256: digest.to_string(),
@@ -112,6 +115,7 @@ fn locked_package(
         mirrors: Vec::new(),
         signed_by: None,
         signing_key: None,
+        unverified: false,
     };
     (locked, metadata)
 }
@@ -122,6 +126,7 @@ fn write_lock(project: &Path, packages: Vec<LockedPackage>) -> Vec<u8> {
         packages,
         native_dependencies: Vec::new(),
         nix_adapters: Vec::new(),
+        tools: Vec::new(),
     };
     let bytes = lock.to_toml_string().unwrap().into_bytes();
     fs::write(project.join(LOCKFILE_FILE), &bytes).unwrap();

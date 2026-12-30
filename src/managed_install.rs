@@ -410,9 +410,7 @@ fn resolve_direct_dependencies(
                 local_registry::requirement_for_unversioned_only(cfg, &key)?
             }
             None => {
-                let (org, name) = key
-                    .split_once('/')
-                    .expect("validated dependency identity contains slash");
+                let (org, name) = crate::names::parse(&key)?;
                 let package = registry
                     .as_ref()
                     .expect("registry exists when an unversioned spec exists")
@@ -450,29 +448,8 @@ fn parse_requested_specs(specs: &[String]) -> Result<BTreeMap<String, Option<Str
 }
 
 fn split_dependency_spec(spec: &str) -> Result<(String, Option<String>)> {
-    let trimmed = spec.trim();
-    if trimmed.is_empty() {
-        bail!("dependency spec cannot be empty");
-    }
-    let (key, requirement) = match trimmed.rsplit_once('@') {
-        Some((key, requirement)) if key.contains('/') => {
-            if requirement.trim().is_empty() {
-                bail!("empty requirement in package spec `{spec}`");
-            }
-            (key, Some(requirement.trim().to_string()))
-        }
-        _ => (trimmed, None),
-    };
-    let (org, name) = key
-        .split_once('/')
-        .filter(|(org, name)| !org.is_empty() && !name.is_empty())
-        .with_context(|| {
-            format!("invalid package spec `{spec}` (expected org/name[@requirement])")
-        })?;
-    if name.contains('/') {
-        bail!("invalid package spec `{spec}` (expected exactly org/name[@requirement])");
-    }
-    Ok((format!("{org}/{name}"), requirement))
+    let (key, requirement) = crate::names::parse_spec(spec)?;
+    Ok((key.to_string(), requirement.map(str::to_string)))
 }
 
 fn generated_manifest(
@@ -490,6 +467,7 @@ fn generated_manifest(
     let mut manifest = Manifest {
         package: PackageSection {
             org: GENERATED_ORG.to_string(),
+            project: None,
             name: name.clone(),
             version: GENERATED_VERSION.to_string(),
             version_scheme: VersionScheme::Semver,
@@ -503,6 +481,7 @@ fn generated_manifest(
             language: Default::default(),
             ecosystem: Default::default(),
             artifacts: Default::default(),
+            kind: None,
         },
         workspace: None,
         dependencies,
@@ -520,6 +499,7 @@ fn generated_manifest(
         targets: Default::default(),
         signing: Default::default(),
         mirrors: Vec::new(),
+        tool_dependencies: BTreeMap::new(),
     };
     manifest.install.dir = Some(GENERATED_INSTALL_DIR.to_string());
     manifest.install.target = target.map(str::to_owned);

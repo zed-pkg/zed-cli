@@ -5,6 +5,7 @@
 //! transaction recovery. The implementation only reads project and local-store
 //! metadata and emits one JSON document on stdout.
 
+use crate::names::Named;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
@@ -311,10 +312,7 @@ fn inspect_project(root: &Path) -> Result<InspectReport> {
             .keys()
             .chain(manifest.build_dependencies.keys())
         {
-            let Some((org, name)) = dependency.split_once('/') else {
-                continue;
-            };
-            if lockfile.find(org, name).is_none() {
+            if lockfile.find_by_name(dependency).is_none() {
                 direct_missing.insert(dependency.clone());
             }
         }
@@ -365,19 +363,21 @@ fn inspect_project(root: &Path) -> Result<InspectReport> {
                 .map(|package| {
                     let materialized = materialization_path
                         .join(&package.org)
-                        .join(&package.name)
+                        .join(&*package.wire_name())
                         .exists();
                     if materialization_path.is_dir() && !materialized {
                         diagnostics.push(Diagnostic {
                             code: "PACKAGE_NOT_MATERIALIZED",
                             severity: Severity::Warning,
                             message: format!(
-                                "Locked package `{}/{}` is not materialized in the project.",
-                                package.org, package.name
+                                "Locked package `{}` is not materialized in the project.",
+                                package.key()
                             ),
                             detail: None,
                             location: location(
-                                &materialization_path.join(&package.org).join(&package.name),
+                                &materialization_path
+                                    .join(&package.org)
+                                    .join(&*package.wire_name()),
                             ),
                             actions: vec![install_action(
                                 root,
@@ -389,7 +389,7 @@ fn inspect_project(root: &Path) -> Result<InspectReport> {
                     }
                     LockedPackageState {
                         org: package.org.clone(),
-                        name: package.name.clone(),
+                        name: package.wire_name().into_owned(),
                         version: package.version.clone(),
                         sha256: package.sha256.clone(),
                         store_present: store_root
@@ -428,7 +428,7 @@ fn inspect_project(root: &Path) -> Result<InspectReport> {
 
     let identity = manifest.as_ref().map(|manifest| PackageIdentity {
         org: manifest.package.org.clone(),
-        name: manifest.package.name.clone(),
+        name: manifest.package.wire_name().into_owned(),
         version: manifest.package.version.clone(),
     });
     let workspace_members = manifest.as_ref().map(workspace_members).unwrap_or_default();

@@ -12,7 +12,7 @@
 //! would pack that tag.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Read as _;
 use std::path::{Component, Path};
@@ -24,7 +24,7 @@ use flate2::read::GzDecoder;
 use serde::Deserialize;
 use zed_interfaces::artifact::ArtifactFormat;
 use zed_interfaces::lockfile::LockedPackage;
-use zed_interfaces::manifest::{Manifest, is_slug};
+use zed_interfaces::manifest::Manifest;
 use zed_interfaces::mirror::MirrorDescriptorV1;
 use zed_interfaces::paths::MANIFEST_FILE;
 use zed_interfaces::registry::{
@@ -39,6 +39,7 @@ use zed_interfaces::source::{
 };
 use zed_interfaces::vcs::Vcs;
 
+use crate::names::Named;
 use crate::registry::{HttpRegistry, Registry, is_outage};
 
 const DEFAULT_MAX_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024;
@@ -55,6 +56,34 @@ const ORG_PACKAGE_INDEX_SCHEMA: &str = "zed.org-package-index/v1";
 
 thread_local! {
     static CLI_OVERRIDES: RefCell<Option<CliFallbackOverrides>> = const { RefCell::new(None) };
+}
+
+/// Hashes this process took from GitHub with no registry to confirm them.
+/// Shared by all threads, because downloads run on workers.
+static UNVERIFIED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn note_unverified(sha256: &str) {
+    if let Ok(mut hashes) = UNVERIFIED.lock() {
+        hashes.insert(sha256.to_ascii_lowercase());
+    }
+}
+
+/// Whether the lockfile should say that no registry vouched for `version`.
+///
+/// `previous` is the entry it replaces. Metadata read back from a lockfile has
+/// no download address and proves nothing new, so the mark stays until a
+/// registry answers.
+pub fn is_unverified(version: &VersionMetadata, previous: Option<&LockedPackage>) -> bool {
+    let noted = UNVERIFIED
+        .lock()
+        .is_ok_and(|hashes| hashes.contains(&version.sha256.to_ascii_lowercase()));
+    noted
+        || version.download_url.is_empty()
+            && previous.is_some_and(|locked| {
+                locked.unverified
+                    && locked.version == version.version
+                    && locked.sha256.eq_ignore_ascii_case(&version.sha256)
+            })
 }
 
 #[derive(Clone)]
@@ -198,7 +227,7 @@ impl FallbackRegistry {
             raw.path(),
             Some(identity),
             &version.org,
-            &version.name,
+            &version.wire_name(),
             &version.version,
             dest,
         )
@@ -248,7 +277,7 @@ impl FallbackRegistry {
     fn remember(&self, metadata: VersionMetadata) {
         if let Ok(mut guard) = self.cache.lock() {
             guard.insert(
-                cache_key(&metadata.org, &metadata.name, &metadata.version),
+                cache_key(&metadata.org, &metadata.wire_name(), &metadata.version),
                 metadata,
             );
         }
@@ -293,13 +322,16 @@ impl FallbackRegistry {
 
     fn resolve_github_identity(&self, org: &str, name: &str) -> Result<GithubIdentity> {
         if !github_guess_is_safe(org, name) {
-            bail!("refusing unsafe GitHub fallback identity `{org}/{name}`");
+            bail!(
+                "refusing unsafe GitHub fallback identity `{package}`",
+                package = crate::names::join(org, name)
+            );
         }
         if let Some(identity) = self.cached_github_identity(org, name) {
             return Ok(identity);
         }
 
-        let guessed = GithubIdentity::guessed_from_package(org, name);
+        let guessed = guessed_github_identity(org, name);
         let guessed_failure = match self.github_repo(&guessed) {
             Ok(repo) => match self.github_manifest(&guessed, &repo.default_branch) {
                 Ok(manifest)
@@ -309,8 +341,9 @@ impl FallbackRegistry {
                     return Ok(guessed);
                 }
                 Ok(_) => format!(
-                    "{} exists but its committed {MANIFEST_FILE} does not self-claim package {org}/{name}",
-                    guessed.web_url()
+                    "{} exists but its committed {MANIFEST_FILE} does not self-claim package {package}",
+                    guessed.web_url(),
+                    package = crate::names::join(org, name)
                 ),
                 Err(error) => format!(
                     "{} exists but has no admissible {MANIFEST_FILE}: {error:#}",
@@ -379,8 +412,9 @@ impl FallbackRegistry {
         })?;
         if !indexed_claim(&manifest, org, name, &identity) {
             bail!(
-                "org package index names {}, whose committed {MANIFEST_FILE} does not self-claim package {org}/{name}",
-                identity.web_url()
+                "org package index names {}, whose committed {MANIFEST_FILE} does not self-claim package {package}",
+                identity.web_url(),
+                package = crate::names::join(org, name)
             );
         }
         Ok(identity)
@@ -395,22 +429,32 @@ impl FallbackRegistry {
                     .query(&[("q", query.as_str()), ("per_page", "20")]),
             )
             .send()
-            .with_context(|| format!("search GitHub repositories for {org}/{name}"))?;
+            .with_context(|| {
+                format!(
+                    "search GitHub repositories for {package}",
+                    package = crate::names::join(org, name)
+                )
+            })?;
         if !response.status().is_success() {
             bail!(
-                "GitHub repository search for {org}/{name} returned {}",
-                response.status()
+                "GitHub repository search for {package} returned {}",
+                response.status(),
+                package = crate::names::join(org, name)
             );
         }
-        let search: GithubRepositorySearch = response
-            .json()
-            .with_context(|| format!("decode GitHub repository search for {org}/{name}"))?;
+        let search: GithubRepositorySearch = response.json().with_context(|| {
+            format!(
+                "decode GitHub repository search for {package}",
+                package = crate::names::join(org, name)
+            )
+        })?;
         if !github_search_result_is_complete(&search) {
             bail!(
-                "GitHub repository search for {org}/{name} returned total_count={} with {} item(s); bounded admission requires a complete result set of at most {} candidates",
+                "GitHub repository search for {package} returned total_count={} with {} item(s); bounded admission requires a complete result set of at most {} candidates",
                 search.total_count,
                 search.items.len(),
-                MAX_GITHUB_REPO_CANDIDATES
+                MAX_GITHUB_REPO_CANDIDATES,
+                package = crate::names::join(org, name)
             );
         }
 
@@ -449,15 +493,19 @@ impl FallbackRegistry {
                 } else {
                     ""
                 };
-                bail!("no manifest-validated GitHub repository was found for {org}/{name}{hint}")
+                bail!(
+                    "no manifest-validated GitHub repository was found for {package}{hint}",
+                    package = crate::names::join(org, name)
+                )
             }
             _ => bail!(
-                "multiple GitHub repositories claim package identity {org}/{name}: {}; refusing ambiguous fallback",
+                "multiple GitHub repositories claim package identity {package}: {}; refusing ambiguous fallback",
                 matches
                     .iter()
                     .map(GithubIdentity::web_url)
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", "),
+                package = crate::names::join(org, name)
             ),
         }
     }
@@ -486,7 +534,8 @@ impl FallbackRegistry {
         };
         Ok(PackageMetadata {
             org: org.to_string(),
-            name: name.to_string(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             description,
             vcs,
             repo_url,
@@ -551,7 +600,8 @@ impl FallbackRegistry {
             .context("no fallback locator")?;
         let mut metadata = VersionMetadata {
             org: org.to_string(),
-            name: name.to_string(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             version: version.to_string(),
             sha256: String::new(),
             size: 0,
@@ -563,6 +613,7 @@ impl FallbackRegistry {
             yanked: false,
             mirrors: fallback_mirrors(&locators, &self.r2_base()),
             signatures: Vec::new(),
+            registry_received_at: None,
         };
         self.fill_tag_commit(&identity, &mut metadata);
         self.fill_digest(&mut metadata)?;
@@ -648,7 +699,7 @@ impl FallbackRegistry {
                     metadata.org = org.to_string();
                 }
                 if metadata.name.is_empty() {
-                    metadata.name = name.to_string();
+                    (metadata.project, metadata.name) = crate::names::levels(name);
                 }
                 if metadata.version.is_empty() {
                     metadata.version = version.to_string();
@@ -709,7 +760,8 @@ impl FallbackRegistry {
         });
         Some(VersionMetadata {
             org: org.to_string(),
-            name: name.to_string(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             version: version.to_string(),
             sha256,
             size,
@@ -724,6 +776,7 @@ impl FallbackRegistry {
                 .map(zed_interfaces::mirror::MirrorDescriptorV1::from_locator)
                 .collect(),
             signatures: Vec::new(),
+            registry_received_at: None,
         })
     }
 
@@ -739,17 +792,17 @@ impl FallbackRegistry {
         // carry suffixes such as `.rs`.
         // With a hash to check, GitHub being unreachable must not stop R2 from
         // serving the bytes, so an unresolved identity becomes the plain guess.
-        let identity = match self.resolve_github_identity(&version.org, &version.name) {
+        let identity = match self.resolve_github_identity(&version.org, &version.wire_name()) {
             Ok(identity) => identity,
-            Err(_) if packed_digest && github_guess_is_safe(&version.org, &version.name) => {
-                GithubIdentity::guessed_from_package(&version.org, &version.name)
+            Err(_) if packed_digest && github_guess_is_safe(&version.org, &version.wire_name()) => {
+                guessed_github_identity(&version.org, &version.wire_name())
             }
             Err(error) => return Err(error),
         };
         let repo_url = identity.web_url();
         let locators = artifact_locators(&ArtifactQuery {
             org: &version.org,
-            name: &version.name,
+            name: &version.wire_name(),
             version: &version.version,
             vcs_tag: &version.vcs_tag,
             sha256: packed_digest.then_some(version.sha256.as_str()),
@@ -799,9 +852,8 @@ impl FallbackRegistry {
             }
         }
         bail!(
-            "no GitHub/R2/GHCR fallback succeeded for {}/{}@{} ({})",
-            version.org,
-            version.name,
+            "no GitHub/R2/GHCR fallback succeeded for {}@{} ({})",
+            version.key(),
             version.version,
             errors.join("; ")
         )
@@ -814,12 +866,13 @@ impl Registry for FallbackRegistry {
             Ok(package) => Ok(package),
             Err(error) if !is_outage(&error) => Err(error),
             Err(error) if !self.config.allow_unverified => {
-                Err(error.context(needs_registry(&format!("{org}/{name}"))))
+                Err(error.context(needs_registry(&crate::names::join(org, name))))
             }
             Err(error) => match self.github_get_package(org, name) {
                 Ok(package) => {
                     eprintln!(
-                        "warning: {org}/{name}: the registry is down, so its versions come from GitHub and nobody has verified them ({error})"
+                        "warning: {package}: the registry is down, so its versions come from GitHub and nobody has verified them ({error})",
+                        package = crate::names::join(org, name)
                     );
                     Ok(package)
                 }
@@ -835,13 +888,18 @@ impl Registry for FallbackRegistry {
             Ok(metadata) => Ok(metadata),
             Err(error) if !is_outage(&error) => Err(error),
             Err(error) if !self.config.allow_unverified => {
-                Err(error.context(needs_registry(&format!("{org}/{name}@{version}"))))
+                Err(error.context(needs_registry(&format!(
+                    "{package}@{version}",
+                    package = crate::names::join(org, name)
+                ))))
             }
             Err(error) => match self.github_get_version(org, name, version) {
                 Ok(metadata) => {
                     eprintln!(
-                        "warning: {org}/{name}@{version}: the registry is down, so its hash comes from GitHub and nobody has verified it ({error})"
+                        "warning: {package}@{version}: the registry is down, so its hash comes from GitHub and nobody has verified it ({error})",
+                        package = crate::names::join(org, name)
                     );
+                    note_unverified(&metadata.sha256);
                     Ok(metadata)
                 }
                 Err(fallback) => Err(error.context(format!(
@@ -1001,7 +1059,8 @@ fn release_asset_metadata(
             });
             return Some(VersionMetadata {
                 org: org.to_string(),
-                name: name.to_string(),
+                project: crate::names::levels(name).0,
+                name: crate::names::levels(name).1,
                 version: version.to_string(),
                 sha256: sha256.to_string(),
                 size: asset.size,
@@ -1019,6 +1078,7 @@ fn release_asset_metadata(
                     .map(zed_interfaces::mirror::MirrorDescriptorV1::from_locator)
                     .collect(),
                 signatures: Vec::new(),
+                registry_received_at: None,
             });
         }
     }
@@ -1074,14 +1134,15 @@ fn repack_tag_archive(
     let manifest = crate::config::read_manifest(&tree)
         .context("GitHub tag archive has no valid package manifest")?;
     let declared = &manifest.package;
-    let claimed =
-        declared.name == name || identity.is_some_and(|id| indexed_claim(&manifest, org, name, id));
-    if declared.org != org || !claimed || declared.version != version {
+    let claimed = declared.is(org, name)
+        || declared.org == org
+            && identity.is_some_and(|id| indexed_claim(&manifest, org, name, id));
+    if !claimed || declared.version != version {
         bail!(
-            "GitHub tag archive declares {}/{}@{}, expected {org}/{name}@{version}",
-            declared.org,
-            declared.name,
-            declared.version
+            "GitHub tag archive declares {}@{}, expected {package}@{version}",
+            declared.key(),
+            declared.version,
+            package = crate::names::join(org, name)
         );
     }
     // The same manifest hardening `zed pack` / `zed publish` apply before
@@ -1107,13 +1168,18 @@ fn repack_tag_archive(
             } else {
                 target_package
             };
+            let provided =
+                zed_interfaces::package_wire_name(manifest.package.project.as_deref(), &provided);
             if provided == name {
                 selected = Some(target);
                 break;
             }
         }
         let target = selected.with_context(|| {
-            format!("GitHub tag archive for {org}/{name}@{version} publishes no such package")
+            format!(
+                "GitHub tag archive for {package}@{version} publishes no such package",
+                package = crate::names::join(org, name)
+            )
         })?;
         crate::pack::pack_target(&tree, &manifest, &target, Some(&out))
             .context("repack GitHub tag archive")?
@@ -1121,9 +1187,12 @@ fn repack_tag_archive(
         crate::pack::pack_all(&tree, &manifest, Some(&out))
             .context("repack GitHub tag archive")?
             .into_iter()
-            .find(|package| package.manifest.package.name == name)
+            .find(|package| package.manifest.package.wire_name() == name)
             .with_context(|| {
-                format!("GitHub tag archive for {org}/{name}@{version} publishes no root package")
+                format!(
+                    "GitHub tag archive for {package}@{version} publishes no root package",
+                    package = crate::names::join(org, name)
+                )
             })?
     };
     // Callers hand over a store cache path whose directory may not exist yet
@@ -1280,7 +1349,10 @@ fn index_repository_for(index: &OrgPackageIndex, org: &str, name: &str) -> Resul
         .get(name)
         .with_context(|| format!("org package index for {org} does not declare `{name}`"))?;
     let identity = parse_github_identity(&entry.repository).with_context(|| {
-        format!("org package index entry for {org}/{name} is not a GitHub repository URL")
+        format!(
+            "org package index entry for {package} is not a GitHub repository URL",
+            package = crate::names::join(org, name)
+        )
     })?;
     Ok(identity)
 }
@@ -1378,11 +1450,14 @@ fn sha256_and_size(path: &Path) -> Result<(String, u64)> {
 }
 
 fn cache_key(org: &str, name: &str, version: &str) -> String {
-    format!("{org}/{name}@{version}")
+    format!(
+        "{package}@{version}",
+        package = crate::names::join(org, name)
+    )
 }
 
 fn package_key(org: &str, name: &str) -> String {
-    format!("{org}/{name}")
+    crate::names::join(org, name)
 }
 
 fn github_repository_search_query(org: &str, name: &str) -> String {
@@ -1402,7 +1477,7 @@ fn manifest_github_identity_for_package(
     org: &str,
     name: &str,
 ) -> Option<GithubIdentity> {
-    if manifest.package.org != org || manifest.package.name != name {
+    if !manifest.package.is(org, name) {
         return None;
     }
     parse_github_identity(&manifest.package.repository.url)
@@ -1471,9 +1546,17 @@ fn env_bool(key: &str, default: bool) -> bool {
     }
 }
 
-/// True when `org`/`name` can be used as a GitHub guess (`github.com/{org}/{name}`).
+/// True when the names can be used in a GitHub guess.
 pub fn github_guess_is_safe(org: &str, name: &str) -> bool {
-    is_slug(org) && is_slug(name)
+    crate::names::is_pair(org, name)
+}
+
+/// Where a package probably lives: `github.com/org/name`, or
+/// `github.com/org/project` for one with three levels. Only a guess, so the
+/// repository's own manifest or the locked hash must confirm it.
+fn guessed_github_identity(org: &str, name: &str) -> GithubIdentity {
+    let (project, name) = crate::names::levels(name);
+    GithubIdentity::guessed_from_package(org, project.as_deref().unwrap_or(&name))
 }
 
 #[cfg(test)]
@@ -1538,6 +1621,7 @@ mod tests {
     fn locked(sha256: &str) -> LockedPackage {
         LockedPackage {
             org: "acme".into(),
+            project: None,
             name: "tool".into(),
             version: "1.0.0".into(),
             sha256: sha256.into(),
@@ -1549,7 +1633,25 @@ mod tests {
             mirrors: Vec::new(),
             signed_by: None,
             signing_key: None,
+            unverified: false,
         }
+    }
+
+    #[test]
+    fn the_unverified_mark_stays_until_a_registry_answers() {
+        let mut entry = locked(&"c".repeat(64));
+        let from_lock = crate::mirrored_registry::metadata_from_lock(&entry);
+        assert!(!is_unverified(&from_lock, Some(&entry)));
+        entry.unverified = true;
+        assert!(is_unverified(&from_lock, Some(&entry)));
+
+        let mut answered = from_lock.clone();
+        answered.download_url = "https://registry.example.test/artifact".into();
+        assert!(!is_unverified(&answered, Some(&entry)));
+
+        answered.sha256 = "d".repeat(64);
+        note_unverified(&answered.sha256);
+        assert!(is_unverified(&answered, None));
     }
 
     #[test]

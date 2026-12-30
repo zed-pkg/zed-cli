@@ -27,6 +27,7 @@ use zed_interfaces::{
 };
 
 use crate::cli::Globals;
+use crate::names::Named;
 use crate::pack::{PackResult, pack, pack_all};
 
 const INTEROP_CONTRACT: &str = include_str!("../.nix-interop-cli-flags.toml");
@@ -356,6 +357,10 @@ pub fn build_plan(requested_root: &Path, options: &NixExportPlanArgs) -> Result<
         .intent
         .resolved_attribute(&selected.manifest.package.name);
 
+    selected
+        .manifest
+        .package
+        .require_two_levels("the Nix export")?;
     let package = NixPackageIdentity {
         org: selected.manifest.package.org.clone(),
         name: selected.manifest.package.name.clone(),

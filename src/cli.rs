@@ -389,7 +389,7 @@ pub enum Cmd {
         #[arg(long, env = "ZED_PKG_NAME")]
         name: Option<String>,
     },
-    /// Add a dependency (org/name[@semver-req]) and install it
+    /// Add a dependency (@org.project.name or org/name, then an optional @semver-req) and install it
     Add { spec: String },
     /// Inspect and exercise the fallback sources for this project's packages
     Mirror {
@@ -419,7 +419,7 @@ pub enum Cmd {
         /// Use only verified cached Go archives.
         #[arg(long, env = "ZED_PKG_GO_OFFLINE", requires = "ecosystem")]
         go_offline: bool,
-        /// Package specs (`org/name[@requirement]`). When no manifest exists,
+        /// Package specs (`@org.project.name` or `org/name`, then an optional `@requirement`). When no manifest exists,
         /// these become direct dependencies in a generated consumer manifest
         /// by default. A human-authored manifest is never edited here; use
         /// `zed add` to persist dependencies in an authored project.
@@ -526,7 +526,7 @@ pub enum Cmd {
     /// .zpkg.lock so `zed install --frozen` can restore them exactly.
     #[command(alias = "un")]
     Uninstall {
-        /// Packages to unmaterialize (`org/name`). Omit to uninstall all
+        /// Packages to unmaterialize (`@org.project.name` or `org/name`). Omit to uninstall all
         /// packages currently pinned by the lockfile.
         #[arg(value_name = "PACKAGE")]
         specs: Vec<String>,
@@ -627,7 +627,7 @@ pub enum Cmd {
     /// Explain why a package is installed: every path that reaches it
     /// (`npm explain`, `cargo tree --invert`)
     Why {
-        /// Package to explain (`org/name`)
+        /// Package to explain (`@org.project.name` or `org/name`)
         #[arg(value_name = "PACKAGE")]
         package: String,
         /// Emit deterministic machine-readable output
@@ -659,7 +659,7 @@ pub enum Cmd {
     /// Mark a published version as yanked: hidden from fresh resolution,
     /// still downloadable for existing lockfiles. --undo restores it.
     Yank {
-        /// org/name@version
+        /// @org.project.name@version or org/name@version
         spec: String,
         #[arg(long, env = "ZED_PKG_YANK_UNDO")]
         undo: bool,
@@ -1039,7 +1039,7 @@ pub enum MirrorCmd {
     /// exercised is a fallback that does not work, and the moment you find
     /// out is the moment you needed it.
     Check {
-        /// Check only this package (`org/name`)
+        /// Check only this package (`@org.project.name` or `org/name`)
         #[arg(long, value_name = "PACKAGE", env = "ZED_PKG_MIRROR_PACKAGE")]
         package: Option<String>,
         #[arg(

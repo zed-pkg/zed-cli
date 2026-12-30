@@ -105,6 +105,7 @@ fn publish(registry: &Path, source: &Path, staging: &Path) {
     fs::create_dir_all(package_dir.join("versions")).unwrap();
     let version = VersionMetadata {
         org: manifest.package.org.clone(),
+        project: manifest.package.project.clone(),
         name: manifest.package.name.clone(),
         version: manifest.package.version.clone(),
         sha256: packed.sha256.clone(),
@@ -117,6 +118,7 @@ fn publish(registry: &Path, source: &Path, staging: &Path) {
         yanked: false,
         mirrors: Vec::new(),
         signatures: Vec::new(),
+        registry_received_at: None,
     };
     fs::write(
         package_dir
@@ -127,6 +129,7 @@ fn publish(registry: &Path, source: &Path, staging: &Path) {
     .unwrap();
     let metadata = PackageMetadata {
         org: manifest.package.org.clone(),
+        project: manifest.package.project.clone(),
         name: manifest.package.name.clone(),
         description: manifest.package.description.clone(),
         vcs: manifest.package.repository.vcs,

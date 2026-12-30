@@ -430,13 +430,7 @@ fn validate_lock_entries(entries: &[GitSubmoduleLock]) -> Result<()> {
             bail!("Git submodule lock entry has an empty name");
         }
         validate_relative_path(&entry.path)?;
-        let (org, name) = crate::ops::split_key(&entry.package)?;
-        if !zed_interfaces::manifest::is_slug(&org)
-            || !zed_interfaces::manifest::is_slug(&name)
-            || format!("{org}/{name}") != entry.package
-        {
-            bail!("non-canonical Git submodule package `{}`", entry.package);
-        }
+        crate::names::parse(&entry.package)?;
         if entry.version.trim().is_empty() {
             bail!("Git submodule `{}` has an empty version", entry.package);
         }

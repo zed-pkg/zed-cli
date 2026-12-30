@@ -26,6 +26,7 @@ use zed_interfaces::registry::VersionMetadata;
 use crate::cli::Globals;
 use crate::config::Config;
 use crate::mirrored_registry::{TrustAnchors, metadata_from_lock};
+use crate::names::Named;
 use crate::registry::Registry;
 use crate::store::{Store, require_sha256};
 
@@ -318,7 +319,7 @@ pub fn run(requested_root: &Path, cfg: &Config, options: FetchArgs) -> Result<Fe
 
         fetched.push(FetchedPackage {
             org: locked.org.clone(),
-            name: locked.name.clone(),
+            name: locked.wire_name().into_owned(),
             version: locked.version.clone(),
             sha256: locked.sha256.clone(),
             size: locked.size,
@@ -380,9 +381,9 @@ fn validate_locked_packages(
 ) -> Result<Vec<LockedPackage>> {
     let mut packages = lock.packages.clone();
     packages.sort_by(|left, right| {
-        (&left.org, &left.name, &left.version, &left.sha256).cmp(&(
+        (&left.org, &left.wire_name(), &left.version, &left.sha256).cmp(&(
             &right.org,
-            &right.name,
+            &right.wire_name(),
             &right.version,
             &right.sha256,
         ))
@@ -390,11 +391,10 @@ fn validate_locked_packages(
 
     let mut identities = BTreeSet::new();
     for package in &packages {
-        if !is_slug(&package.org) || !is_slug(&package.name) {
+        if !package.has_valid_name() {
             bail!(
-                "lockfile entry `{}/{}` has an invalid package identity",
-                package.org,
-                package.name
+                "lockfile entry `{}` has an invalid package identity",
+                package.key()
             );
         }
         require_sha256(&package.sha256)?;
@@ -404,7 +404,7 @@ fn validate_locked_packages(
                 package.full_name()
             );
         }
-        if !identities.insert((package.org.clone(), package.name.clone())) {
+        if !identities.insert((package.org.clone(), package.wire_name().into_owned())) {
             bail!(
                 "lockfile contains duplicate package identity `{}`; refusing an ambiguous frozen graph",
                 package.full_name()
@@ -520,7 +520,7 @@ fn source_kind(source: &str) -> &'static str {
 
 fn verify_registry_metadata(locked: &LockedPackage, metadata: &VersionMetadata) -> Result<()> {
     if metadata.org != locked.org
-        || metadata.name != locked.name
+        || metadata.wire_name() != locked.wire_name()
         || metadata.version != locked.version
     {
         bail!(
@@ -573,7 +573,7 @@ fn ensure_artifact(
     metadata: &VersionMetadata,
 ) -> Result<PathBuf> {
     require_sha256(&metadata.sha256)?;
-    if !is_slug(&metadata.org) || !is_slug(&metadata.name) {
+    if !metadata.has_valid_name() {
         bail!("registry returned an invalid package identity");
     }
     if store.has(&metadata.sha256) {
@@ -933,7 +933,8 @@ mod tests {
         let (sha256, size) = create_artifact(registry, files);
         let metadata = VersionMetadata {
             org: org.to_string(),
-            name: name.to_string(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             version: version.to_string(),
             sha256: sha256.clone(),
             size,
@@ -945,6 +946,7 @@ mod tests {
             yanked: false,
             mirrors: Vec::new(),
             signatures: Vec::new(),
+            registry_received_at: None,
         };
         let version_path = registry
             .join("packages")
@@ -961,7 +963,8 @@ mod tests {
 
         LockedPackage {
             org: org.to_string(),
-            name: name.to_string(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             version: version.to_string(),
             sha256,
             size,
@@ -972,6 +975,7 @@ mod tests {
             mirrors: Vec::new(),
             signed_by: None,
             signing_key: None,
+            unverified: false,
         }
     }
 
@@ -981,6 +985,7 @@ mod tests {
             packages,
             native_dependencies: Vec::new(),
             nix_adapters: Vec::new(),
+            tools: Vec::new(),
         };
         let bytes = lock.to_toml_string().unwrap().into_bytes();
         fs::write(project.join(LOCKFILE_FILE), &bytes).unwrap();
@@ -996,6 +1001,7 @@ mod tests {
             packages,
             native_dependencies: Vec::new(),
             nix_adapters: Vec::new(),
+            tools: Vec::new(),
         };
         let bytes = toml::to_string(&lock).unwrap().into_bytes();
         fs::write(project.join(LOCKFILE_FILE), &bytes).unwrap();
@@ -1334,6 +1340,7 @@ mod tests {
         let outputs = tempfile::tempdir().unwrap();
         let package = LockedPackage {
             org: "acme".to_string(),
+            project: None,
             name: "duplicate".to_string(),
             version: "1.0.0".to_string(),
             sha256: "a".repeat(64),
@@ -1345,6 +1352,7 @@ mod tests {
             mirrors: Vec::new(),
             signed_by: None,
             signing_key: None,
+            unverified: false,
         };
         write_unchecked_lock(project.path(), vec![package.clone(), package]);
         let error = run(
@@ -1365,6 +1373,7 @@ mod tests {
 
         let mut credentialed = LockedPackage {
             org: "acme".to_string(),
+            project: None,
             name: "credentialed".to_string(),
             version: "1.0.0".to_string(),
             sha256: "b".repeat(64),
@@ -1376,6 +1385,7 @@ mod tests {
             mirrors: Vec::new(),
             signed_by: None,
             signing_key: None,
+            unverified: false,
         };
         write_unchecked_lock(project.path(), vec![credentialed.clone()]);
         let error = run(

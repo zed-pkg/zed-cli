@@ -23,6 +23,7 @@ use crate::cli::{Adapter, InstallMode};
 use crate::config::{Config, Credentials, read_manifest, write_manifest};
 use crate::interactive;
 use crate::local_registry::{self, LinkDecision, LocalIndex, LocalRegistryMode};
+use crate::names::Named;
 use crate::native::{self, NativeInstallOutcome, NativeRequirement};
 use crate::pack::{self, PackResult};
 use crate::registry::Registry;
@@ -31,13 +32,8 @@ use crate::transaction::ProjectTransaction;
 use crate::vcs::verify_publish_provenance;
 
 pub fn split_key(key: &str) -> Result<(String, String)> {
-    let mut parts = key.splitn(2, '/');
-    match (parts.next(), parts.next()) {
-        (Some(org), Some(name)) if !org.is_empty() && !name.is_empty() => {
-            Ok((org.to_string(), name.to_string()))
-        }
-        _ => bail!("invalid package spec `{key}` (expected org/name)"),
-    }
+    let (org, name) = crate::names::parse(key)?;
+    Ok((org.to_string(), name.to_string()))
 }
 
 /// Registry responses feed org/name/sha into filesystem paths (store
@@ -46,11 +42,10 @@ pub fn split_key(key: &str) -> Result<(String, String)> {
 /// intended directories, so every `VersionMetadata` is validated at the
 /// trust boundary before any disk operation uses it.
 fn validate_version_metadata(vm: &VersionMetadata) -> Result<()> {
-    if !is_slug(&vm.org) || !is_slug(&vm.name) {
+    if !vm.has_valid_name() {
         bail!(
-            "registry returned invalid package identity `{}/{}`; refusing",
-            vm.org,
-            vm.name
+            "registry returned invalid package identity `{}`; refusing",
+            vm.key()
         );
     }
     require_sha256(&vm.sha256)?;
@@ -79,8 +74,9 @@ pub(crate) fn init(
     interactive::confirm(
         interactive_mode,
         &format!(
-            "create {MANIFEST_FILE} for {org}/{name} in {}",
-            dir.display()
+            "create {MANIFEST_FILE} for {package} in {}",
+            dir.display(),
+            package = crate::names::join(&org, &name)
         ),
     )?;
     let repo_url = Command::new("git")
@@ -145,7 +141,10 @@ exclude = []
     } else {
         fs::write(&gitignore, ignore_lines.join("\n") + "\n")?;
     }
-    println!("wrote {MANIFEST_FILE} for {org}/{name}");
+    println!(
+        "wrote {MANIFEST_FILE} for {package}",
+        package = crate::names::join(&org, &name)
+    );
     Ok(())
 }
 
@@ -280,7 +279,7 @@ fn collect_source_links_for_frozen(
 
     while let Some((raw_key, requirement_text)) = pending.pop_front() {
         let (org, name) = split_key(&raw_key)?;
-        let key = format!("{org}/{name}");
+        let key = crate::names::join(&org, &name);
         let requirement = Requirement::parse(&requirement_text);
 
         if let Some(member_dir) = workspace_member_for_dependency(manifest, workspace, &key) {
@@ -968,21 +967,23 @@ fn zed_git_provenance(project: &Path, root: &Path) -> Result<Option<ZedGitProven
         }));
     }
 
-    let identity = match (
-        package.get("org").and_then(toml::Value::as_str),
-        package.get("name").and_then(toml::Value::as_str),
-    ) {
-        (Some(org), Some(name)) => Some((org, name)),
+    let level = |key: &str| package.get(key).and_then(toml::Value::as_str);
+    let identity = match (level("org"), level("name")) {
+        (Some(org), Some(name)) => Some(zed_interfaces::package_identity(
+            org,
+            level("project"),
+            name,
+        )),
         _ => None,
     };
-    if let Some((org, name)) = identity {
+    if let Some(full_name) = identity {
         let lock_path = project.join(LOCKFILE_FILE);
         if lock_path.is_file() {
             let text = fs::read_to_string(&lock_path)
                 .with_context(|| format!("reading {}", lock_path.display()))?;
             let lock = Lockfile::parse(&text)
                 .with_context(|| format!("parsing {}", lock_path.display()))?;
-            if let Some(locked) = lock.find(org, name) {
+            if let Some(locked) = lock.find_by_name(&full_name) {
                 let tags = std::iter::once(locked.vcs_tag.clone())
                     .filter(|tag| !tag.is_empty())
                     .collect();
@@ -1559,10 +1560,10 @@ fn ecosystem_mismatch(
     );
     let suggestions = sibling_suggestions(dep_name, dep_language, project);
     if !suggestions.is_empty() {
-        let (org, _) = dep_key.split_once('/').unwrap_or(("", dep_key));
+        let (org, _) = crate::names::split(dep_key).unwrap_or(("", dep_key));
         let listed: Vec<String> = suggestions
             .iter()
-            .map(|name| format!("{org}/{name}"))
+            .map(|name| crate::names::join(org, name))
             .collect();
         message.push_str(&format!("\n  try instead: {}", listed.join(" or ")));
     }
@@ -1697,7 +1698,7 @@ fn validate_frozen_manifest_requirements(
             continue;
         }
         let entry = lock
-            .find(&org, &name)
+            .find_by_name(key)
             .with_context(|| format!("--frozen: `{key}` is not in {LOCKFILE_FILE}"))?;
         let req = Requirement::parse(req_str);
         if !req.matches(&entry.version) {
@@ -1743,6 +1744,10 @@ fn write_resolved_lockfile(
     if frozen {
         return Ok(());
     }
+    let previous = fs::read_to_string(lock_path)
+        .ok()
+        .and_then(|text| Lockfile::parse(&text).ok())
+        .unwrap_or_default();
     let mut lock = Lockfile::default();
     for vm in resolved.values() {
         // Capture where else these bytes live, and who signed for them, at
@@ -1762,6 +1767,7 @@ fn write_resolved_lockfile(
             .cloned();
         lock.upsert(LockedPackage {
             org: vm.org.clone(),
+            project: vm.project.clone(),
             name: vm.name.clone(),
             version: vm.version.clone(),
             sha256: vm.sha256.clone(),
@@ -1773,6 +1779,7 @@ fn write_resolved_lockfile(
             mirrors: vm.mirrors.clone(),
             signed_by: pinned.as_ref().map(|key| key.key_id.clone()),
             signing_key: pinned.map(|key| key.public_key_multibase),
+            unverified: crate::source_fallback::is_unverified(vm, previous.find_by_name(&vm.key())),
         });
     }
     fs::write(lock_path, lock.to_toml_string()?)?;
@@ -1804,6 +1811,7 @@ version = 1
 fn locked_version_metadata(locked: &LockedPackage) -> VersionMetadata {
     VersionMetadata {
         org: locked.org.clone(),
+        project: locked.project.clone(),
         name: locked.name.clone(),
         version: locked.version.clone(),
         sha256: locked.sha256.clone(),
@@ -1819,6 +1827,7 @@ fn locked_version_metadata(locked: &LockedPackage) -> VersionMetadata {
         yanked: false,
         mirrors: locked.mirrors.clone(),
         signatures: Vec::new(),
+        registry_received_at: None,
     }
 }
 
@@ -1827,6 +1836,7 @@ fn locked_version_metadata(locked: &LockedPackage) -> VersionMetadata {
 fn frozen_local_metadata_preserves_lock_identity_and_provenance() {
     let locked = LockedPackage {
         org: "acme".to_string(),
+        project: None,
         name: "tool".to_string(),
         version: "1.2.3".to_string(),
         sha256: "a".repeat(64),
@@ -1838,6 +1848,7 @@ fn frozen_local_metadata_preserves_lock_identity_and_provenance() {
         mirrors: Vec::new(),
         signed_by: None,
         signing_key: None,
+        unverified: false,
     };
     let metadata = locked_version_metadata(&locked);
     assert_eq!(metadata.org, locked.org);
@@ -1936,11 +1947,10 @@ fn install_locked(
             validate_manifest_requirements,
         )?;
         for locked in &lock.packages {
-            if !is_slug(&locked.org) || !is_slug(&locked.name) {
+            if !locked.has_valid_name() {
                 bail!(
-                    "lockfile entry `{}/{}` has an invalid identity; refusing",
-                    locked.org,
-                    locked.name
+                    "lockfile entry `{}` has an invalid identity; refusing",
+                    locked.key()
                 );
             }
             require_sha256(&locked.sha256)?;
@@ -1973,7 +1983,7 @@ fn install_locked(
             queue.push_back((org, name, req.clone()));
         }
         while let Some((org, name, req_str)) = queue.pop_front() {
-            let key = format!("{org}/{name}");
+            let key = crate::names::join(&org, &name);
 
             if let Some(local_dir) = local_overrides.get(&key) {
                 if workspace_member_for_dependency(&manifest, workspace.as_ref(), &key).is_some() {
@@ -2268,7 +2278,7 @@ fn install_locked(
                 &project
                     .join("node_modules")
                     .join(format!("@{}", locked.org))
-                    .join(&locked.name),
+                    .join(&*locked.wire_name()),
             )?;
         }
     }
@@ -2287,9 +2297,9 @@ fn install_locked(
     for vm in resolved.values() {
         interactive::confirm(
             cfg.interactive,
-            &format!("install {}/{}@{}", vm.org, vm.name, vm.version),
+            &format!("install {}@{}", vm.key(), vm.version),
         )?;
-        let key = format!("{}/{}", vm.org, vm.name);
+        let key = vm.key();
         let source = package_sources
             .get(&key)
             .with_context(|| format!("resolved package `{key}` has no prepared source"))?;
@@ -2324,7 +2334,7 @@ fn install_locked(
             && let Some(pm) = pkg_manifest
             && let Some(problem) = ecosystem_mismatch(
                 key.as_str(),
-                &vm.name,
+                &vm.wire_name(),
                 pm.package.language,
                 pm.package.ecosystem(),
                 &project_ecos,
@@ -2357,7 +2367,7 @@ fn install_locked(
             },
             None => link_src,
         };
-        let dest = modules.join(&vm.org).join(&vm.name);
+        let dest = modules.join(&vm.org).join(&*vm.wire_name());
         link_or_copy(&link_src, &dest, mode)?;
         if let Some(pm) = &pkg_manifest {
             for (bin_name, rel_target) in &pm.bin {
@@ -2380,7 +2390,7 @@ fn install_locked(
                 let node_dest = project
                     .join("node_modules")
                     .join(format!("@{}", vm.org))
-                    .join(&vm.name);
+                    .join(&*vm.wire_name());
                 transaction.backup(&node_dest)?;
                 link_or_copy(&link_src, &node_dest, mode)?;
             }
@@ -2420,7 +2430,7 @@ fn install_locked(
             Adapter::Auto | Adapter::None => {}
         }
         wired_packages.push(WiredPackage {
-            key: format!("{}/{}", vm.org, vm.name),
+            key: vm.key(),
             version: vm.version.clone(),
             language: pkg_manifest
                 .map(|pm| pm.package.language)
@@ -2430,7 +2440,7 @@ fn install_locked(
                 .unwrap_or_default(),
             path: dest.clone(),
         });
-        installed.push((format!("{}/{}", vm.org, vm.name), vm.version.clone()));
+        installed.push((vm.key(), vm.version.clone()));
         shas.push(vm.sha256.clone());
     }
     for (key, member_dir) in &workspace_links {
@@ -2695,17 +2705,17 @@ pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Resul
         targets.extend(workspace_links.keys().cloned());
     } else {
         for spec in specs {
-            if spec.contains('@') {
-                bail!("uninstall accepts package identities without versions (expected org/name)");
+            let (key, version) = crate::names::parse_spec(spec)?;
+            if version.is_some() {
+                bail!("uninstall accepts package names without versions");
             }
-            let (org, name) = split_key(spec)?;
-            let key = format!("{org}/{name}");
+            let key = key.to_string();
             if workspace_links.contains_key(&key) {
                 bail!(
                     "selective uninstall of workspace package `{key}` is not supported; run `zed uninstall` without package arguments to remove the complete materialized graph while retaining {LOCKFILE_FILE}"
                 );
             }
-            if lock.find(&org, &name).is_none() {
+            if lock.find_by_name(&key).is_none() {
                 bail!("{key} is neither pinned by {LOCKFILE_FILE} nor an active workspace package");
             }
             targets.insert(key);
@@ -2790,7 +2800,7 @@ pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Resul
         let mut mode = InstallMode::Copy;
         let mut jars = Vec::new();
         for package in &remaining {
-            let installed = modules.join(&package.org).join(&package.name);
+            let installed = modules.join(&package.org).join(&*package.wire_name());
             if fs::symlink_metadata(&installed)
                 .is_ok_and(|metadata| metadata.file_type().is_symlink())
             {
@@ -2986,6 +2996,7 @@ fn staging_manifest(build_dependencies: BTreeMap<String, String>) -> Manifest {
     Manifest {
         package: PackageSection {
             org: "zed-build".to_string(),
+            project: None,
             name: "staging".to_string(),
             version: "0.0.0".to_string(),
             version_scheme: version::VersionScheme::Semver,
@@ -2999,6 +3010,7 @@ fn staging_manifest(build_dependencies: BTreeMap<String, String>) -> Manifest {
             language: Default::default(),
             ecosystem: Default::default(),
             artifacts: Default::default(),
+            kind: None,
         },
         dependencies: build_dependencies,
         build_dependencies: BTreeMap::new(),
@@ -3016,6 +3028,7 @@ fn staging_manifest(build_dependencies: BTreeMap<String, String>) -> Manifest {
         targets: Default::default(),
         signing: Default::default(),
         mirrors: Vec::new(),
+        tool_dependencies: BTreeMap::new(),
     }
 }
 
@@ -3293,7 +3306,7 @@ fn prepare_artifact(
     target: Option<&str>,
     force: bool,
 ) -> Result<PathBuf> {
-    let key = format!("{}/{}", vm.org, vm.name);
+    let key = vm.key();
     if !validate_lifecycle_permissions(&key, build, hooks, permissions)? {
         return Ok(pkg_dir.to_path_buf());
     }
@@ -3462,11 +3475,8 @@ pub(crate) fn build_cmd(
             );
         }
         let source = ensure_artifact(reg.as_ref(), &store, &vm)?;
-        let package_manifest = Some(read_artifact_manifest(
-            &source,
-            &format!("{}/{}", locked.org, locked.name),
-        )?);
-        let key = format!("{}/{}", locked.org, locked.name);
+        let package_manifest = Some(read_artifact_manifest(&source, &locked.key())?);
+        let key = locked.key();
         let (native_dependencies, hooks) =
             package_install_metadata(package_manifest.as_ref(), resolved_target.as_deref())?;
         let dep_build = package_manifest
@@ -3493,7 +3503,7 @@ pub(crate) fn build_cmd(
 
     let mut prepared_count = 0usize;
     for (vm, source, package_manifest) in packages {
-        let key = format!("{}/{}", vm.org, vm.name);
+        let key = vm.key();
         let dep_build = package_manifest
             .as_ref()
             .and_then(|item| item.build.as_ref());
@@ -3791,7 +3801,8 @@ pub(crate) fn run(project: &Path, command: &str, args: &[String]) -> Result<i32>
 
 /// `zed yank org/name@version [--undo]`.
 pub fn yank(cfg: &Config, spec: &str, undo: bool) -> Result<()> {
-    let (key, version) = spec.split_once('@').context("expected org/name@version")?;
+    let (key, version) = crate::names::parse_spec(spec)?;
+    let version = version.context("expected @org.project.name@version or org/name@version")?;
     let (org, name) = split_key(key)?;
     let reg = cfg.open_registry()?;
     let token = cfg.resolve_token()?;
@@ -3804,7 +3815,7 @@ pub fn yank(cfg: &Config, spec: &str, undo: bool) -> Result<()> {
             "restored"
         },
         response.org,
-        response.name,
+        response.wire_name(),
         response.version
     );
     Ok(())
@@ -3932,19 +3943,11 @@ const KNOWN_LANGUAGE_TOKENS: &[(&str, Language)] = &[
 ];
 
 pub(crate) fn add(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
-    let (rest, req) = match spec.split_once('@') {
-        Some((rest, req)) => (rest.to_string(), Some(req.to_string())),
-        None => (spec.to_string(), None),
-    };
-    let (org, mut name) = split_key(&rest)?;
+    let (key, req) = crate::names::parse_spec(spec)?;
+    let (org, mut name) = split_key(key)?;
     let req = match req {
-        Some(req) => {
-            if req.trim().is_empty() {
-                bail!("empty requirement for {org}/{name}");
-            }
-            // Any non-empty spec is valid: a semver range or an opaque tag.
-            req
-        }
+        // Any non-empty spec is valid: a semver range or an opaque tag.
+        Some(req) => req.to_string(),
         None => {
             let reg = cfg.open_registry()?;
             // Exact name first: an existing package always beats inference.
@@ -3968,30 +3971,35 @@ pub(crate) fn add(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
                                 original
                             } else {
                                 anyhow::anyhow!(
-                                    "no package `{org}/{name}`; also tried {} for this project",
+                                    "no package `{package}`; also tried {} for this project",
                                     candidates
                                         .iter()
-                                        .map(|c| format!("`{org}/{c}`"))
+                                        .map(|c| format!("`{}`", crate::names::join(&org, c)))
                                         .collect::<Vec<_>>()
-                                        .join(", ")
+                                        .join(", "),
+                                    package = crate::names::join(&org, &name)
                                 )
                             }
                         })?;
                     println!(
-                        "{org}/{name} is not published; using {org}/{} for this project{}",
-                        routed.0,
+                        "{package} is not published; using {} for this project{}",
+                        crate::names::join(&org, &routed.0),
                         detected
                             .as_deref()
                             .map(|d| format!(" ({d})"))
-                            .unwrap_or_default()
+                            .unwrap_or_default(),
+                        package = crate::names::join(&org, &name)
                     );
                     name = routed.0;
                     routed.1
                 }
             };
-            let latest = pkg
-                .latest
-                .with_context(|| format!("{org}/{name} has no published versions"))?;
+            let latest = pkg.latest.with_context(|| {
+                format!(
+                    "{package} has no published versions",
+                    package = crate::names::join(&org, &name)
+                )
+            })?;
             // Caret-range a semver-ish latest; pin an opaque tag exactly.
             match version::parse_version(&latest) {
                 Some(_) => format!("^{latest}"),
@@ -4002,10 +4010,13 @@ pub(crate) fn add(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
     let mut manifest = read_manifest(project)?;
     manifest
         .dependencies
-        .insert(format!("{org}/{name}"), req.clone());
+        .insert(crate::names::join(&org, &name), req.clone());
     interactive::confirm(
         cfg.interactive,
-        &format!("add {org}/{name} = \"{req}\" to {MANIFEST_FILE}"),
+        &format!(
+            "add {package} = \"{req}\" to {MANIFEST_FILE}",
+            package = crate::names::join(&org, &name)
+        ),
     )?;
     let manifest_text = manifest.to_toml_string()?;
     // Install against the proposed manifest in memory. The persistent
@@ -4029,7 +4040,10 @@ pub(crate) fn add(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
     manifest_transaction.backup(&project.join(MANIFEST_FILE))?;
     write_manifest(project, &manifest)?;
     manifest_transaction.commit()?;
-    println!("added {org}/{name} = \"{req}\"");
+    println!(
+        "added {package} = \"{req}\"",
+        package = crate::names::join(&org, &name)
+    );
     Ok(())
 }
 
@@ -4038,14 +4052,20 @@ pub(crate) fn remove(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
     let mut manifest = read_manifest(project)?;
     if manifest
         .dependencies
-        .remove(&format!("{org}/{name}"))
+        .remove(&crate::names::join(&org, &name))
         .is_none()
     {
-        bail!("{org}/{name} is not a dependency");
+        bail!(
+            "{package} is not a dependency",
+            package = crate::names::join(&org, &name)
+        );
     }
     interactive::confirm(
         cfg.interactive,
-        &format!("remove {org}/{name} from {MANIFEST_FILE} and reinstall"),
+        &format!(
+            "remove {package} from {MANIFEST_FILE} and reinstall",
+            package = crate::names::join(&org, &name)
+        ),
     )?;
     let manifest_text = manifest.to_toml_string()?;
     crate::config::with_manifest_override(project, manifest_text, || {
@@ -4071,7 +4091,10 @@ pub(crate) fn remove(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
     // otherwise a relocated tree keeps a stale copy of a removed dependency.
     let dest = project.join(manifest.modules_dir()).join(&org).join(&name);
     replace_dest(&dest)?;
-    println!("removed {org}/{name}");
+    println!(
+        "removed {package}",
+        package = crate::names::join(&org, &name)
+    );
     Ok(())
 }
 
@@ -4162,6 +4185,7 @@ pub(crate) fn build_signed_publish_meta(
         };
         let attestation = zed_interfaces::signing::VersionAttestationV1 {
             org: manifest.package.org.clone(),
+            project: manifest.package.project.clone(),
             name: manifest.package.name.clone(),
             version: manifest.package.version.clone(),
             sha256: packed.sha256.clone(),
@@ -4267,19 +4291,19 @@ pub(crate) fn publish(
         // accepted, while a same-version/different-hash target remains an
         // immutable-version error.
         let mut published_registry = false;
-        match reg.get_version(&identity.org, &identity.name, &identity.version) {
+        match reg.get_version(&identity.org, &identity.wire_name(), &identity.version) {
             Ok(existing) if existing.sha256 == meta.sha256 => {
                 println!(
-                    "already published {}/{}@{} with identical sha256; skipping",
-                    identity.org, identity.name, identity.version
+                    "already published {}@{} with identical sha256; skipping",
+                    identity.key(),
+                    identity.version
                 );
                 published_registry = true;
             }
             Ok(existing) => {
                 bail!(
-                    "{}/{}@{} already exists with sha256 {}; refusing to replace it with {}",
-                    identity.org,
-                    identity.name,
+                    "{}@{} already exists with sha256 {}; refusing to replace it with {}",
+                    identity.key(),
                     identity.version,
                     existing.sha256,
                     meta.sha256
@@ -4289,22 +4313,28 @@ pub(crate) fn publish(
                 interactive::confirm(
                     cfg.interactive,
                     &format!(
-                        "publish {}/{}@{} (sha256 {}) to {}",
-                        identity.org, identity.name, identity.version, meta.sha256, cfg.registry
+                        "publish {}@{} (sha256 {}) to {}",
+                        identity.key(),
+                        identity.version,
+                        meta.sha256,
+                        cfg.registry
                     ),
                 )?;
                 match reg.publish(&meta, &package.packed.path, token.as_deref()) {
                     Ok(response) => {
                         println!(
-                            "published {}/{}@{} to {}",
-                            response.org, response.name, response.version, cfg.registry
+                            "published {}@{} to {}",
+                            response.key(),
+                            response.version,
+                            cfg.registry
                         );
                         published_registry = true;
                     }
                     Err(error) => {
                         eprintln!(
-                            "warning: registry publish failed for {}/{}@{} ({error}); trying GitHub Release",
-                            identity.org, identity.name, identity.version
+                            "warning: registry publish failed for {}@{} ({error}); trying GitHub Release",
+                            identity.key(),
+                            identity.version
                         );
                         if hermetic_registry {
                             return Err(error);
@@ -4340,15 +4370,18 @@ pub(crate) fn publish(
                     }
                 }
                 Err(error) => eprintln!(
-                    "warning: {}/{}@{} published, but the forge mirror was not written: {error:#}",
-                    identity.org, identity.name, identity.version
+                    "warning: {}@{} published, but the forge mirror was not written: {error:#}",
+                    identity.key(),
+                    identity.version
                 ),
             }
         } else if forge.is_some() && signed.is_none() {
             eprintln!(
-                "note: {}/{}@{} was published unsigned, so no forge mirror was written; \
+                "note: {}@{} was published unsigned, so no forge mirror was written; \
                  run `zed key generate --org {} --key-id <id>` to enable signed mirrors",
-                identity.org, identity.name, identity.version, identity.org
+                identity.key(),
+                identity.version,
+                identity.org
             );
         }
 
@@ -4368,28 +4401,32 @@ pub(crate) fn publish(
             }) => {
                 published_github = true;
                 println!(
-                    "mirrored {}/{}@{} to github.com/{owner}/{repo} release {tag} ({asset})",
-                    identity.org, identity.name, identity.version
+                    "mirrored {}@{} to github.com/{owner}/{repo} release {tag} ({asset})",
+                    identity.key(),
+                    identity.version
                 );
             }
             Ok(crate::github_mirror::MirrorOutcome::Skipped(reason)) => {
                 if !published_registry {
                     eprintln!(
-                        "warning: GitHub release mirror skipped ({reason}) for {}/{}@{}",
-                        identity.org, identity.name, identity.version
+                        "warning: GitHub release mirror skipped ({reason}) for {}@{}",
+                        identity.key(),
+                        identity.version
                     );
                 }
             }
             Err(error) => {
                 if published_registry {
                     eprintln!(
-                        "warning: GitHub release mirror failed for {}/{}@{} ({error})",
-                        identity.org, identity.name, identity.version
+                        "warning: GitHub release mirror failed for {}@{} ({error})",
+                        identity.key(),
+                        identity.version
                     );
                 } else {
                     eprintln!(
-                        "warning: GitHub release mirror failed for {}/{}@{} ({error}); trying GitHub Packages",
-                        identity.org, identity.name, identity.version
+                        "warning: GitHub release mirror failed for {}@{} ({error}); trying GitHub Packages",
+                        identity.key(),
+                        identity.version
                     );
                 }
             }
@@ -4408,16 +4445,16 @@ pub(crate) fn publish(
                 web_url,
             }) => {
                 println!(
-                    "mirrored {}/{}@{} to GitHub Packages {reference} ({digest})\n  {web_url}",
-                    identity.org, identity.name, identity.version
+                    "mirrored {}@{} to GitHub Packages {reference} ({digest})\n  {web_url}",
+                    identity.key(),
+                    identity.version
                 );
             }
             Ok(crate::github_packages::GhcrOutcome::Skipped(reason)) => {
                 if !hosted {
                     bail!(
-                        "registry unreachable and GitHub mirrors skipped (release + packages: {reason}) for {}/{}@{}",
-                        identity.org,
-                        identity.name,
+                        "registry unreachable and GitHub mirrors skipped (release + packages: {reason}) for {}@{}",
+                        identity.key(),
                         identity.version
                     );
                 }
@@ -4425,8 +4462,9 @@ pub(crate) fn publish(
             Err(error) => {
                 if hosted {
                     eprintln!(
-                        "warning: GitHub Packages (GHCR) mirror failed for {}/{}@{} ({error})",
-                        identity.org, identity.name, identity.version
+                        "warning: GitHub Packages (GHCR) mirror failed for {}@{} ({error})",
+                        identity.key(),
+                        identity.version
                     );
                 } else {
                     return Err(error).context(
@@ -4483,11 +4521,11 @@ pub fn find(cfg: &Config, query: &str) -> Result<()> {
     let width = results
         .items
         .iter()
-        .map(|i| i.org.len() + i.name.len() + 1)
+        .map(|i| i.org.len() + i.wire_name().len() + 1)
         .max()
         .unwrap_or(0);
     for item in results.items {
-        let full = format!("{}/{}", item.org, item.name);
+        let full = item.key();
         println!(
             "{full:<width$}  {:<10}  {}",
             item.latest.as_deref().unwrap_or("-"),
@@ -5552,21 +5590,20 @@ url = "https://localhost/consumer/app"
     }
 
     #[test]
-    fn split_key_accepts_org_name_and_keeps_nested_slashes_in_name() {
+    fn split_key_accepts_both_kinds_of_name() {
         assert_eq!(
             split_key("acme/http-kit").unwrap(),
             ("acme".to_string(), "http-kit".to_string())
         );
-        // splitn(2): only the FIRST slash separates org from name.
         assert_eq!(
-            split_key("acme/scoped/name").unwrap(),
-            ("acme".to_string(), "scoped/name".to_string())
+            split_key("@acme.net.http").unwrap(),
+            ("acme".to_string(), "net.http".to_string())
         );
     }
 
     #[test]
     fn split_key_rejects_missing_or_empty_halves() {
-        for bad in ["noslash", "/name", "org/", "/"] {
+        for bad in ["noslash", "/name", "org/", "/", "acme/scoped/name"] {
             assert!(split_key(bad).is_err(), "`{bad}` must not split");
         }
     }

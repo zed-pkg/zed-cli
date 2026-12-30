@@ -156,7 +156,11 @@ pub fn build_plan(
                     .expect("target_package_names only returns declared targets");
                 ZedReleaseArtifact {
                     target: Some(target),
-                    package: format!("{}/{}", manifest.package.org, package_name),
+                    package: zed_interfaces::package_identity(
+                        &manifest.package.org,
+                        manifest.package.project.as_deref(),
+                        &package_name,
+                    ),
                     version: version.clone(),
                     dir: section.dir.clone(),
                 }

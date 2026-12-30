@@ -16,6 +16,7 @@ fn write_lock(project: &Path, source: Option<String>) {
         .map(|source| {
             vec![LockedPackage {
                 org: "acme".to_string(),
+                project: None,
                 name: "boundary".to_string(),
                 version: "1.0.0".to_string(),
                 sha256: "a".repeat(64),
@@ -27,6 +28,7 @@ fn write_lock(project: &Path, source: Option<String>) {
                 mirrors: Vec::new(),
                 signed_by: None,
                 signing_key: None,
+                unverified: false,
             }]
         })
         .unwrap_or_default();
@@ -35,6 +37,7 @@ fn write_lock(project: &Path, source: Option<String>) {
         packages,
         native_dependencies: Vec::new(),
         nix_adapters: Vec::new(),
+        tools: Vec::new(),
     };
     fs::write(project.join(LOCKFILE_FILE), lock.to_toml_string().unwrap()).unwrap();
 }

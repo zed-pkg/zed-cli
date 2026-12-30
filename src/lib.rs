@@ -122,6 +122,7 @@ pub mod mise_export {
 pub mod github_mirror;
 pub mod github_packages;
 pub mod mise_lock;
+pub mod names;
 pub mod native;
 pub mod native_add;
 pub mod native_artifact_source;

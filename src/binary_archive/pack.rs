@@ -102,6 +102,7 @@ pub fn pack_binary_zip_with_manifest(
         max_binary_entries()
     );
 
+    manifest.package.require_two_levels("the binary archive format")?;
     let descriptor = BinaryArtifactManifestV1 {
         schema: BINARY_ARTIFACT_SCHEMA_V1.to_owned(),
         package: BinaryPackageIdentityV1 {
@@ -146,7 +147,7 @@ pub fn pack_binary_zip_with_manifest(
     let file_name = format!(
         "{}-{}-{}-{}.zip",
         manifest.package.org,
-        manifest.package.name,
+        manifest.package.wire_name(),
         manifest.package.version,
         descriptor.platform.target
     );

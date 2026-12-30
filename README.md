@@ -95,6 +95,31 @@ intent survives the shell invocation. The explicit
 for throwaway or lock-only workflows. See `zed init` output for the annotated
 authoring template.
 
+## Package names
+
+A package is `@org.project.name`. In the manifest, each level is its own key:
+
+```toml
+[package]
+org = "acme"
+project = "net"
+name = "http"
+
+[dependencies]
+"@acme.net.tls" = "^1"
+```
+
+Older packages have two levels, `org/name`, and leave out `project`. They keep
+working. `@acme.net.http` and `acme/http` are two different packages, and one is
+never used in place of the other.
+
+A three-level package is linked at `zed_modules/acme/net.http`, and for Node at
+`node_modules/@acme/net.http`. Binary archives, OCI and Nix exports and dependency
+graphs have no place for a project yet, so they refuse a three-level package.
+
+A lockfile entry with `unverified = true` got its hash from GitHub while the
+registry was down. The mark goes away when a registry confirms the package.
+
 ## Versioning
 
 Packages declare a `version_scheme` (default `semver`):

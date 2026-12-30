@@ -20,7 +20,6 @@ use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zed_interfaces::lockfile::Lockfile;
-use zed_interfaces::manifest::is_slug;
 use zed_interfaces::paths::{BIN_DIR, LOCKFILE_FILE, MODULES_DIR};
 use zed_lock::{LockClass, LockGuard, LockManager, LockRequest};
 
@@ -403,29 +402,8 @@ fn resolve_bin_dir(cfg: &Config, explicit: Option<&Path>) -> PathBuf {
 }
 
 fn parse_package_spec(spec: &str) -> Result<(String, Option<String>)> {
-    let spec = spec.trim();
-    if spec.is_empty() {
-        bail!("package spec cannot be empty");
-    }
-    let (key, requirement) = match spec.rsplit_once('@') {
-        Some((key, requirement)) if key.contains('/') => {
-            if requirement.trim().is_empty() {
-                bail!("empty requirement in package spec `{spec}`");
-            }
-            (key, Some(requirement.trim().to_string()))
-        }
-        _ => (spec, None),
-    };
-    let (org, name) = key
-        .split_once('/')
-        .filter(|(org, name)| !org.is_empty() && !name.is_empty())
-        .with_context(|| {
-            format!("invalid package spec `{spec}` (expected org/name[@requirement])")
-        })?;
-    if name.contains('/') || !is_slug(org) || !is_slug(name) {
-        bail!("invalid package identity `{key}`; expected lowercase slug org/name");
-    }
-    Ok((format!("{org}/{name}"), requirement))
+    let (key, requirement) = crate::names::parse_spec(spec)?;
+    Ok((key.to_string(), requirement.map(str::to_string)))
 }
 
 fn parse_install_specs(specs: &[String]) -> Result<Vec<(String, String)>> {
@@ -442,12 +420,7 @@ fn parse_install_specs(specs: &[String]) -> Result<Vec<(String, String)>> {
 }
 
 fn profile_root(cfg: &Config, key: &str) -> Result<PathBuf> {
-    let (org, name) = key
-        .split_once('/')
-        .context("validated package identity contains a slash")?;
-    if !is_slug(org) || !is_slug(name) {
-        bail!("invalid global package identity `{key}`");
-    }
+    let (org, name) = crate::names::parse(key)?;
     Ok(profiles_root(cfg).join(org).join(name))
 }
 
@@ -666,16 +639,13 @@ fn discover_profiles(cfg: &Config) -> Result<Vec<Profile>> {
             continue;
         }
         let org_name = org.file_name().to_string_lossy().to_string();
-        if !is_slug(&org_name) {
-            continue;
-        }
         for package in fs::read_dir(org.path())? {
             let package = package?;
             if !package.file_type()?.is_dir() {
                 continue;
             }
             let package_name = package.file_name().to_string_lossy().to_string();
-            if !is_slug(&package_name) {
+            if !crate::names::is_pair(&org_name, &package_name) {
                 continue;
             }
             let metadata_path = package.path().join(PROFILE_FILE);
@@ -684,7 +654,7 @@ fn discover_profiles(cfg: &Config) -> Result<Vec<Profile>> {
             }
             let metadata: ProfileMetadata = serde_json::from_slice(&fs::read(&metadata_path)?)
                 .with_context(|| format!("parsing {}", metadata_path.display()))?;
-            let expected = format!("{org_name}/{package_name}");
+            let expected = crate::names::join(&org_name, &package_name);
             if metadata.package != expected {
                 bail!(
                     "{} claims package `{}` but its managed path requires `{expected}`",
@@ -798,8 +768,8 @@ fn write_metadata(root: &Path, metadata: &ProfileMetadata) -> Result<()> {
 fn locked_root_version(profile: &Profile) -> Option<String> {
     let text = fs::read_to_string(profile.root.join(LOCKFILE_FILE)).ok()?;
     let lock = Lockfile::parse(&text).ok()?;
-    let (org, name) = profile.metadata.package.split_once('/')?;
-    lock.find(org, name).map(|package| package.version.clone())
+    lock.find_by_name(&profile.metadata.package)
+        .map(|package| package.version.clone())
 }
 
 fn profile_bins(root: &Path) -> Result<BTreeMap<String, PathBuf>> {
