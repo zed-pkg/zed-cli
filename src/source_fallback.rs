@@ -56,7 +56,8 @@ const MAX_ORG_INDEX_BYTES: u64 = 256 * 1024;
 const ORG_PACKAGE_INDEX_SCHEMA: &str = "zed.org-package-index/v1";
 
 /// Releases that hold a copy of every published file, filed by hash. Written by
-/// `copy-to-github-releases.mjs` in zed-infra.
+/// `copy-to-github-releases.mjs` in zed-infra. `ZED_PKG_COPIES_URL` names another
+/// place, or none when it is empty.
 const PACKAGE_COPIES_BASE: &str = "https://github.com/zed-pkg/package-files/releases/download";
 
 thread_local! {
@@ -169,7 +170,9 @@ pub struct FallbackRegistry {
     inner: HttpRegistry,
     config: SourceFallbackConfig,
     client: reqwest::blocking::Client,
-    copies_base: String,
+    /// Only for zpkg.net, or where the user asked for it. The hashes of a
+    /// private registry's files are not GitHub's business.
+    copies_base: Option<String>,
     cache: Mutex<HashMap<String, VersionMetadata>>,
     github_identities: Mutex<HashMap<String, GithubIdentity>>,
 }
@@ -192,7 +195,7 @@ impl FallbackRegistry {
                 inner,
                 config,
                 client,
-                copies_base: PACKAGE_COPIES_BASE.to_owned(),
+                copies_base: copies_base(registry_url, std::env::var("ZED_PKG_COPIES_URL").ok()),
                 cache: Mutex::new(HashMap::new()),
                 github_identities: Mutex::new(HashMap::new()),
             }),
@@ -794,13 +797,14 @@ impl FallbackRegistry {
         }
         // First, because it needs only the hash. The others have to find out
         // which repository the package comes from.
-        if packed_digest {
-            let url = package_copy_url(&self.copies_base, &version.sha256, version.format);
-            let copied = download_url(&self.client, &url, dest, version.size, None)
-                .and_then(|()| check_hash(dest, &version.sha256));
-            match copied {
-                Ok(()) => return Ok(()),
-                Err(error) => errors.push(format!("{url}: {error:#}")),
+        if let Some(base) = self.copies_base.as_deref().filter(|_| packed_digest) {
+            for url in package_copy_urls(base, &version.sha256, version.format) {
+                let copied = download_url(&self.client, &url, dest, version.size, None)
+                    .and_then(|()| check_hash(dest, &version.sha256));
+                match copied {
+                    Ok(()) => return Ok(()),
+                    Err(error) => errors.push(format!("{url}: {error:#}")),
+                }
             }
         }
         // Artifact fallback must use the same manifest-validated canonical repository
@@ -1435,11 +1439,31 @@ fn github_api_tarball_url(identity: &GithubIdentity, tag: &str) -> String {
     )
 }
 
-/// Where the copy of a published file is. The tag is the first three digits of
-/// the hash, because one GitHub release takes at most 1000 files.
-fn package_copy_url(base: &str, sha256: &str, format: ArtifactFormat) -> String {
+/// Where the copy of a published file can be. The first tag is the first three
+/// digits of the hash. A GitHub release takes at most 1000 files, so a file
+/// that did not fit there has a release of its own.
+fn package_copy_urls(base: &str, sha256: &str, format: ArtifactFormat) -> [String; 2] {
     let shard: String = sha256.chars().take(3).collect();
-    format!("{base}/files-{shard}/{sha256}.{}", format.extension())
+    let extension = format.extension();
+    [format!("files-{shard}"), format!("file-{sha256}")]
+        .map(|tag| format!("{base}/{tag}/{sha256}.{extension}"))
+}
+
+/// The base address of the copies for this registry, if it has any.
+fn copies_base(registry_url: &str, chosen: Option<String>) -> Option<String> {
+    let base = match chosen {
+        Some(base) => base.trim().trim_end_matches('/').to_owned(),
+        None if is_zpkg_registry(registry_url) => PACKAGE_COPIES_BASE.to_owned(),
+        None => return None,
+    };
+    (!base.is_empty()).then_some(base)
+}
+
+fn is_zpkg_registry(registry_url: &str) -> bool {
+    reqwest::Url::parse(registry_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .is_some_and(|host| host == "zpkg.net" || host.ends_with(".zpkg.net"))
 }
 
 /// Remove the file and fail unless it has this hash.
@@ -1604,7 +1628,7 @@ mod tests {
                 allow_loopback: true,
             },
             client: reqwest::blocking::Client::new(),
-            copies_base: "http://127.0.0.1:1".to_owned(),
+            copies_base: None,
             cache: Mutex::new(HashMap::new()),
             github_identities: Mutex::new(HashMap::new()),
         };
@@ -1724,18 +1748,23 @@ mod tests {
         let good = b"right".to_vec();
         let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&good));
         let copy = format!("/files-{}/{sha256}.tar.gz", &sha256[..3]);
+        let own_copy = format!("/file-{sha256}/{sha256}.tar.gz");
         // The zpkg org name says nothing about a GitHub account here, so only
         // the hash can lead to the file.
         let mut entry = locked(&sha256);
         entry.org = "some_org".into();
         entry.project = Some("net".into());
 
-        for (served, installs) in [(good.clone(), true), (b"wrong".to_vec(), false)] {
+        for (place, served, installs) in [
+            (&copy, good.clone(), true),
+            (&own_copy, good.clone(), true),
+            (&copy, b"wrong".to_vec(), false),
+        ] {
             let mut registry = fallback(&serve(vec![(None, 503, Vec::new())]), None);
-            registry.copies_base = serve(vec![
-                (Some(copy.clone()), 200, served),
+            registry.copies_base = Some(serve(vec![
+                (Some(place.clone()), 200, served),
                 (None, 404, Vec::new()),
-            ]);
+            ]));
             let metadata = registry.get_locked_version(&entry).unwrap();
             let dest = tempfile::NamedTempFile::new().unwrap();
             assert_eq!(registry.download(&metadata, dest.path()).is_ok(), installs);
@@ -1743,6 +1772,27 @@ mod tests {
                 assert_eq!(fs::read(dest.path()).unwrap(), good);
             }
         }
+    }
+
+    #[test]
+    fn only_zpkg_uses_the_github_copies_unless_told_otherwise() {
+        let default = Some(PACKAGE_COPIES_BASE.to_owned());
+        for (registry, expected) in [
+            ("https://zpkg.net", &default),
+            ("https://registry.zpkg.net/", &default),
+            ("https://packages.acme.example", &None),
+            ("https://notzpkg.net", &None),
+            ("https://zpkg.net.evil.example", &None),
+            ("not an address", &None),
+        ] {
+            assert_eq!(&copies_base(registry, None), expected, "{registry}");
+        }
+        let mine = Some("https://files.acme.example/".to_owned());
+        assert_eq!(
+            copies_base("https://packages.acme.example", mine).as_deref(),
+            Some("https://files.acme.example")
+        );
+        assert_eq!(copies_base("https://zpkg.net", Some(String::new())), None);
     }
 
     #[test]

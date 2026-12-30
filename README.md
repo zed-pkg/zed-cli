@@ -600,6 +600,7 @@ actual CLI never drift, so it is always authoritative:
 | `--allow-unverified-github` | `ZED_PKG_ALLOW_UNVERIFIED_GITHUB` | off; while the registry is down, also accept packages that are not locked, with the version and hash GitHub reports |
 | `--allow-project-code` | `ZED_PKG_ALLOW_PROJECT_CODE` | ask once per project, and again when its hooks or conformance checker change; without a terminal, CI included, it must be passed; `false` never runs them |
 | (env only) | `ZED_PKG_SOURCE_FALLBACK_ALLOW_LOOPBACK` | off; test-org canaries that bind mocks to `127.0.0.1` must set this |
+| (env only) | `ZED_PKG_COPIES_URL` | the GitHub copies of zpkg.net packages, tried first in an outage; used only for zpkg.net unless set, and empty turns it off |
 | `--home` | `ZED_PKG_HOME` | `~/.zed-pkg` |
 | `--token` | `ZED_PKG_TOKEN` | saved credentials |
 | `--auth-url` | `ZED_PKG_AUTH_URL` | `<registry>/shared-auth` |
