@@ -95,6 +95,52 @@ if [[ "${1:-}" == --build ]]; then
 fi
 sha256sum -c before
 
+# Two workspace members contribute different direct sys versions.
+mkdir -p work/{app,tools}
+(
+cd work
+cat >go.work <<'WORK'
+go 1.21
+use (
+    ./tools
+    ./app
+)
+WORK
+cp ../go.mod app/go.mod
+echo 'require golang.org/x/sys v0.6.0' >>app/go.mod
+printf 'module example.com/tools\n\ngo 1.21\n\nrequire golang.org/x/sys v0.29.0\n' >tools/go.mod
+grep '^github.com/' ../original >app/go.sum
+grep '^golang.org/x/sys v0.29.0' ../original >tools/go.sum
+grep '^golang.org/x/sys v0.6.0/' ../original >go.work.sum
+sha256sum go.work go.work.sum app/go.* tools/go.* >before
+python3 -I "$tool" --offline >selected
+diff -u ../expected selected
+cp go.work clean
+echo 'replace example.com/x => ./app' >>go.work
+reject 'unsupported go.work directive'
+cp clean go.work
+echo 'use ../outside' >>go.work
+reject 'unsupported workspace path'
+cp clean go.work
+sed 's/h1:TPYl/h1:XPYl/' tools/go.sum >>app/go.sum
+reject 'conflicting workspace checksums'
+grep '^github.com/' ../original >app/go.sum
+mv tools original-tools
+ln -s original-tools tools
+if python3 -I "$tool" --offline >out 2>err; then exit 1; fi
+grep -F 'tools' err
+unlink tools
+mv original-tools tools
+if [[ "${1:-}" == --build && -n "${ZED_TEST_CLI:-}" ]]; then
+    "$ZED_TEST_CLI" install --ecosystem go --go-offline --install-bin "$cmd" >replay
+    diff -u ../expected replay
+    test "$(echo 42 | "$ZED_TEST_CLI" exec colorable)" = 42
+    echo 'PASS workspace offline command returned 42'
+fi
+sha256sum -c before
+test ! -e go.mod && test ! -e go.sum
+)
+
 # Exercise synthetic, pinned pseudo-versions without a proxy or VCS.
 mkdir pseudo
 (
