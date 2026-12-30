@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+zed=$(realpath target/debug/zed)
+lock=$(realpath target/debug/zed-npm-ci)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+mkdir -p packages/{app,lib}
+printf '%s\n' '{"name":"demo","private":true,"workspaces":["packages/app","packages/lib"]}' >package.json
+echo '{"name":"app","version":"1.0.0","dependencies":{"@org/lib":"^1.0.0"}}' >packages/app/package.json
+echo '{"name":"@org/lib","version":"1.0.0"}' >packages/lib/package.json
+echo 'module.exports = require("@org/lib")' >packages/app/index.js
+echo 'module.exports = 42' >packages/lib/index.js
+npm install --package-lock-only --offline --no-audit --ignore-scripts
+ZED_NPM_OFFLINE=1 "$zed" install --ecosystem npm
+node -e 'require("node:assert/strict").equal(require("app"),42)'
+rm -rf node_modules package-lock.json
+echo 'PASS Zed consumed npm workspace lock'
+app() {
+    printf '{"name":"app","version":"1.0.0","dependencies":{"@org/lib":"^1.0.0","ms":"%s"}}\n' "$1" >packages/app/package.json
+}
+app '1.0.0'
+echo '{"name":"@org/lib","version":"1.0.0","dependencies":{"ms":"~2.1.0"}}' >packages/lib/package.json
+echo 'module.exports = require("ms")' >packages/lib/index.js
+if PATH="" "$lock" --lock 2>err; then exit 1; fi
+grep 'incompatible workspace requirements' err
+test ! -e package-lock.json
+app '^2.0.0'
+PATH="" "$lock" --lock
+cp package-lock.json clean
+reject() {
+    if ZED_NPM_OFFLINE=1 "$zed" install --ecosystem npm 2>err; then exit 1; fi
+    grep -F "$1" err || { cat err >&2; exit 1; }
+    test ! -e node_modules
+}
+node -e 'const l=require("./package-lock.json");l.packages["node_modules/app"].resolved="../outside";require("fs").writeFileSync("package-lock.json",JSON.stringify(l))'
+reject 'invalid workspace link'
+cp clean package-lock.json
+app '^2.1.0'
+reject 'workspace member drift'
+app '^2.0.0'
+mv packages/lib original
+ln -s ../original packages/lib
+reject 'workspace directory must be real'
+unlink packages/lib
+mv original packages/lib
+mkdir packages/app/node_modules
+reject 'shadowing workspace node_modules'
+rmdir packages/app/node_modules
+check() {
+    node <<'JS'
+const assert = require('node:assert/strict')
+const lock = require('./package-lock.json')
+assert.deepEqual(Object.keys(lock.packages).filter(x=>x.endsWith('/ms')), ['node_modules/ms'])
+assert.equal(require('app'), require('ms'))
+assert.equal(require('app')('42s'),42000)
+JS
+}
+sha256sum package*.json packages/*/package.json >before
+ZED_NPM_OFFLINE=1 HTTPS_PROXY=http://127.0.0.1:1 "$zed" install --ecosystem npm
+check
+sha256sum -c before
+rm -rf node_modules
+npm ci --ignore-scripts --no-audit --no-fund
+check
+sha256sum -c before
+echo 'PASS shared dependency, offline install and npm ci interoperability'

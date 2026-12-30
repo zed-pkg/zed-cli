@@ -4,6 +4,7 @@ mod archive;
 mod cache;
 mod graph;
 mod resolve;
+mod workspace;
 pub use resolve::generate_lock;
 
 use serde_json::Value;
@@ -85,8 +86,21 @@ pub fn install() -> Result<()> {
         "node_modules already exists"
     );
     let project = manifest(Path::new("package.json"))?;
-    let lock = manifest(Path::new("package-lock.json"))?;
-    let plan = graph::plan(&project, &lock)?
+    let mut lock = manifest(Path::new("package-lock.json"))?;
+    let workspace = workspace::load(&project)?;
+    let shared = workspace
+        .as_ref()
+        .map(|w| w.project(&mut lock))
+        .transpose()?;
+    let registry = if workspace
+        .as_ref()
+        .is_some_and(workspace::Workspace::local_only)
+    {
+        Default::default()
+    } else {
+        graph::plan(shared.as_ref().unwrap_or(&project), &lock)?
+    };
+    let plan = registry
         .into_iter()
         .map(|(slot, pkg)| {
             let source = verified_source(&pkg)?;
@@ -105,6 +119,13 @@ pub fn install() -> Result<()> {
             let path = slot.strip_prefix("node_modules/").context("invalid slot")?;
             stage_package(&client, &stage.path().join(path), remaining, pkg, source)
         })?;
+    if let Some(ws) = &workspace {
+        ensure!(
+            workspace::load(&manifest(Path::new("package.json"))?)?.as_ref() == Some(ws),
+            "workspace changed during install"
+        );
+        ws.links(stage.path())?;
+    }
     ensure!(
         output
             .symlink_metadata()
