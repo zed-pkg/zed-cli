@@ -183,7 +183,7 @@ fn prefetch_locked(project: &Path, cfg: &Config, concurrency: usize) -> Result<P
             let live = registry
                 .as_deref()
                 .context("frozen prefetch registry was not initialized")?
-                .get_version(&locked.org, &locked.name, &locked.version);
+                .get_locked_version(locked);
             match live {
                 Ok(version) => {
                     validate_version_identity(
@@ -209,7 +209,9 @@ fn prefetch_locked(project: &Path, cfg: &Config, concurrency: usize) -> Result<P
                 // to look, proceed from the pin — the store verifies the
                 // bytes against it either way.
                 Err(registry_error)
-                    if !locked.mirrors.is_empty() && context.policy.allows_artifacts() =>
+                    if !locked.mirrors.is_empty()
+                        && context.policy.allows_artifacts()
+                        && !crate::registry::is_final_answer(&registry_error) =>
                 {
                     eprintln!(
                         "warning: {key}@{}: registry unavailable ({}); \

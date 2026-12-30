@@ -1951,7 +1951,7 @@ fn install_locked(
                 // exact frozen replay into a registry availability check.
                 locked_version_metadata(locked)
             } else {
-                let vm = reg.get_version(&locked.org, &locked.name, &locked.version)?;
+                let vm = reg.get_locked_version(locked)?;
                 if vm.sha256 != locked.sha256 {
                     bail!(
                         "registry artifact for {}@{} changed (lock {} vs registry {}); refusing",
@@ -3451,7 +3451,7 @@ pub(crate) fn build_cmd(
         ))?,
     )];
     for locked in &lock.packages {
-        let vm = reg.get_version(&locked.org, &locked.name, &locked.version)?;
+        let vm = reg.get_locked_version(locked)?;
         if vm.sha256 != locked.sha256 {
             bail!(
                 "registry artifact for {}@{} changed (lock {} vs registry {}); refusing",

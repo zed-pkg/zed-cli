@@ -154,6 +154,21 @@ pub struct Globals {
     )]
     pub source_fallback: bool,
 
+    /// While the registry is down, also accept packages that are not locked,
+    /// with the version and hash GitHub reports. Nobody has verified them.
+    #[arg(
+        long,
+        global = true,
+        env = "ZED_PKG_ALLOW_UNVERIFIED_GITHUB",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = clap::builder::BoolishValueParser::new(),
+        action = clap::ArgAction::Set
+    )]
+    pub allow_unverified_github: bool,
+
     /// `host=container` path rewrites applied to local registry entries,
     /// separated by commas. With `-v /Users/me/codes:/work`, pass
     /// `--local-path-map /Users/me/codes=/work` so one shared index serves both

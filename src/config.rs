@@ -120,6 +120,7 @@ impl Config {
             globals.r2_public_base.clone(),
             globals.r2_public_key.clone(),
             globals.source_fallback,
+            globals.allow_unverified_github,
         );
         Ok(cfg)
     }
@@ -673,6 +674,7 @@ url = "https://localhost/manifestless/consumer"
             r2_public_base: None,
             r2_public_key: None,
             source_fallback: true,
+            allow_unverified_github: false,
             local_path_map: None,
             local_link_policy: None,
             local_ephemeral: false,

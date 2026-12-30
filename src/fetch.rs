@@ -276,7 +276,7 @@ pub fn run(requested_root: &Path, cfg: &Config, options: FetchArgs) -> Result<Fe
         let registry = registries
             .get(source)
             .context("registry cache lost a just-inserted source")?;
-        let metadata = match registry.get_version(&locked.org, &locked.name, &locked.version) {
+        let metadata = match registry.get_locked_version(locked) {
             Ok(metadata) => {
                 verify_registry_metadata(locked, &metadata)?;
                 metadata
@@ -286,7 +286,9 @@ pub fn run(requested_root: &Path, cfg: &Config, options: FetchArgs) -> Result<Fe
             // somewhere else to look, a frozen restore proceeds from the pin —
             // which is the authority the store verifies against regardless.
             Err(registry_error)
-                if !locked.mirrors.is_empty() && context.policy.allows_artifacts() =>
+                if !locked.mirrors.is_empty()
+                    && context.policy.allows_artifacts()
+                    && !crate::registry::is_final_answer(&registry_error) =>
             {
                 degraded.push(format!(
                     "{}@{}: registry unavailable ({}); restoring from the pinned mirrors",

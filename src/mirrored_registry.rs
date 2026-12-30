@@ -28,6 +28,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use zed_interfaces::binary_artifact::{
     BinaryArchiveFormatV1, BinaryArtifactMetadataV1, BinaryArtifactPublishMetaV1,
 };
+use zed_interfaces::lockfile::LockedPackage;
 use zed_interfaces::mirror::{MirrorCoordinateV1, MirrorDescriptorV1};
 use zed_interfaces::registry::{
     AuditLogResponse, ClaimOrgResponse, PackageMetadata, PublishMeta, PublishResponse,
@@ -37,7 +38,7 @@ use zed_interfaces::signing::{PublisherKeyV1, SignedVersionV1};
 
 use crate::mirror::{MirrorClient, MirrorHit, merge_mirrors, registry_mirror};
 use crate::publisher_keys::{self, TrustCache};
-use crate::registry::Registry;
+use crate::registry::{Registry, is_final_answer};
 
 /// How a request was actually served. Callers report this so a degraded
 /// install is visible in a build log rather than being discovered later.
@@ -341,7 +342,9 @@ impl Registry for MirroredRegistry {
                 }
                 Ok(metadata)
             }
-            Err(registry_error) if self.policy.allows_metadata() => {
+            Err(registry_error)
+                if self.policy.allows_metadata() && !is_final_answer(&registry_error) =>
+            {
                 let mirrors = self.mirrors_for(org, name, &[]);
                 let (document, hit) = self
                     .client
@@ -398,7 +401,9 @@ impl Registry for MirroredRegistry {
     fn get_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata> {
         match self.inner.get_version(org, name, version) {
             Ok(metadata) => Ok(metadata),
-            Err(registry_error) if self.policy.allows_metadata() => {
+            Err(registry_error)
+                if self.policy.allows_metadata() && !is_final_answer(&registry_error) =>
+            {
                 let mirrors = self.mirrors_for(org, name, &[]);
                 // The coordinate is not fully known yet — the digest is what
                 // we are asking for — so only the coordinate-addressed mirror
@@ -425,10 +430,19 @@ impl Registry for MirroredRegistry {
         }
     }
 
+    fn get_locked_version(&self, locked: &LockedPackage) -> Result<VersionMetadata> {
+        match self.inner.get_locked_version(locked) {
+            Err(error) if self.policy.allows_metadata() && !is_final_answer(&error) => {
+                self.get_version(&locked.org, &locked.name, &locked.version)
+            }
+            answer => answer,
+        }
+    }
+
     fn download(&self, version: &VersionMetadata, dest: &Path) -> Result<()> {
         let registry_error = match self.inner.download(version, dest) {
             Ok(()) => return Ok(()),
-            Err(error) if self.policy.allows_artifacts() => error,
+            Err(error) if self.policy.allows_artifacts() && !is_final_answer(&error) => error,
             Err(error) => return Err(error),
         };
         let mirrors = self.mirrors_for(&version.org, &version.name, &version.mirrors);
