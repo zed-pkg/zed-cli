@@ -83,7 +83,7 @@ assert 'rand_core' not in next(n for n in nodes if n['name'] == 'demo')['depende
 PY
 echo 'fn main(){assert!(std::mem::size_of::<rand_pcg::Pcg32>()>0); assert!(std::mem::size_of::<rand_xorshift::XorShiftRng>()>0); println!("{}",itoa::Buffer::new().format(42));}' > src/main.rs
 sha256sum Cargo.toml Cargo.lock > before
-if PATH="" "$zed" add rust:rand_core@0.5.1 2>err; then exit 1; fi
+if PATH="" "$zed" add rust:rand_core@0.6.3 2>err; then exit 1; fi
 grep 'incompatible Rust requirements' err
 sha256sum -c before
 if "$zed" add rust:itoa@1.0.17 2>err; then exit 1; fi
@@ -91,10 +91,32 @@ grep 'already declared' err
 if PATH="" ZED_CRATE_OFFLINE=1 "$zed" add rust:other@1.0.0 2>err; then exit 1; fi
 grep 'needs index access' err
 sha256sum -c before
+cp Cargo.lock single
+PATH="" "$zed" add rust:rand_core@0.5.1
+python3 - <<'PY'
+import tomllib
+def packages(path):
+    with open(path,'rb') as f:
+        return tomllib.load(f)['package']
+prior = next(p for p in packages('single') if p['name']=='rand_core')
+nodes = packages('Cargo.lock')
+assert [p['version'] for p in nodes if p['name']=='rand_core'] == ['0.5.1',prior['version']]
+assert prior in nodes
+assert 'rand_core 0.5.1' in next(p for p in nodes if p['name']=='demo')['dependencies']
+for parent in ('rand_pcg','rand_xorshift'):
+    assert next(p for p in nodes if p['name']==parent)['dependencies']==['rand_core '+prior['version']]
+PY
+cp Cargo.lock dual
+sed -i 's/rand_core 0.5.1/rand_core 0.6.4/g' Cargo.lock
+sha256sum Cargo.toml Cargo.lock > before
+if PATH="" "$zed" add rust:quote@1.0.40 2>err; then exit 1; fi
+grep 'unsupported or stale lock' err
+sha256sum -c before
+mv dual Cargo.lock
 PATH="" "$zed" add rust:quote@1.0.40
 grep -F 'name = "proc-macro2"' Cargo.lock
 grep -F 'name = "unicode-ident"' Cargo.lock
-sed -i 's/fn main(){/fn main(){assert_eq!(quote::quote!(answer).to_string(),"answer");/' src/main.rs
+sed -i 's/fn main(){/fn main(){assert!(std::mem::size_of::<rand_core::Error>()>0);assert_eq!(quote::quote!(answer).to_string(),"answer");/' src/main.rs
 sha256sum Cargo.toml Cargo.lock > before
 "$zed" build rust:demo
 test "$("$zed" exec demo)" = 42
@@ -121,6 +143,8 @@ ZED_NPM_OFFLINE=1 "$zed" install --ecosystem npm
 node -e 'require("node:assert/strict").equal(require("ms")("42s"),42000)'
 ZED_CRATE_OFFLINE=1 "$zed" install --ecosystem rust
 test -f zed-vendor/itoa-1.0.18/.cargo-checksum.json
+test -f zed-vendor/rand_core-0.5.1/.cargo-checksum.json
+test -f zed-vendor/rand_core-0.6.*/.cargo-checksum.json
 "$zed" install --ecosystem go --go-offline
 for kind in npm cargo go; do
   test -d "$ZED_NATIVE_CACHE/$kind"
