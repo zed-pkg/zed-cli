@@ -22,11 +22,13 @@ def exercise(case):
                    "devDependencies": {"tool": "1.0.0"}}
         packages = {"": project}
 
-        def add(slot, version, code, deps=None):
+        def add(slot, version, code, deps=None, peers=None):
             name = slot.split("/node_modules/")[-1]
             entry = {"version": version}
             if deps:
                 entry["dependencies"] = deps
+            if peers:
+                entry["peerDependencies"] = peers
             data = io.BytesIO()
             with tarfile.open(fileobj=data, mode="w:gz") as tar:
                 for path, content in [("package.json", json.dumps(dict(entry, name=name))),
@@ -49,7 +51,30 @@ def exercise(case):
                 {"b": "^1.0.0", "shared": "~0.1.0"})
         add("b", "2.1.3", "module.exports=2")
         add("shared", "0.1.4", "module.exports=41", {"@org/a": "^1.0.0"})
-        add("tool", "1.0.0", "module.exports=3", {"shared": "^0.1.0"})["dev"] = True
+        spec = {"peer-exact": "2.1.3", "peer-tilde": "~2.1.0"}.get(case, "^2.0.0")
+        tool = add("tool", "1.0.0", "module.exports=require('b')+1",
+                   {"shared": "^0.1.0"}, {"b": spec})
+        tool["dev"] = True
+        if case == "peer-shadow":
+            add("tool/node_modules/b", "2.1.3", "module.exports=99")
+        if case == "peer-version":
+            tool["peerDependencies"]["b"] = "^1.0.0"
+        if case == "peer-unsupported":
+            tool["peerDependencies"]["b"] = ">=2"
+        if case == "peer-meta":
+            tool["peerDependenciesMeta"] = {"b": {"optional": True}}
+        if case == "peer-transitive":
+            a["peerDependencies"] = {"tool": "1.0.0"}
+            del project["devDependencies"]["tool"]
+            packages["node_modules/b"]["dependencies"] = {"tool": "1.0.0"}
+        if case == "peer-overlap":
+            tool["peerDependencies"]["shared"] = "0.1.4"
+        if case == "peer-drift":
+            tool["peerDependencies"]["b"] = "2.1.3"
+        if case == "peer-omitted":
+            del tool["peerDependencies"]
+        if case == "peer-root":
+            project["peerDependencies"] = {"b": "2.1.3"}
         if case != "shadow":
             add("@org/a/node_modules/b", "1.0.1", "module.exports=1")
         if case == "orphan":
@@ -78,7 +103,7 @@ def exercise(case):
             os.mkfifo(root/"package.json")
         result = subprocess.run([binary], cwd=root, env=dict(os.environ, PATH="", ZED_NPM_OFFLINE="1"),
                                 timeout=15, capture_output=True)
-        if case == "nested":
+        if case in ("nested", "peer-exact", "peer-tilde"):
             if result.returncode:
                 raise RuntimeError(result.stderr)
             subprocess.run(["node", "-e", "if(require('@org/a')!==42 || require('b')!==2 || require('tool')!==3) process.exit(1)"],
@@ -87,7 +112,15 @@ def exercise(case):
             raise RuntimeError(case, result.stderr)
         expected = {"shadow": "incompatible locked version", "range": "incompatible locked version",
                     "orphan": "unreachable lock entries", "drift": "artifact dependency drift",
-                    "invalid-path": "invalid package name", "peer": "unsupported peerDependencies",
+                    "invalid-path": "invalid package name", "peer": "explicit root dependency",
+                    "peer-shadow": "shadowed peer", "peer-version": "incompatible peer",
+                    "peer-unsupported": "unsupported peer requirement",
+                    "peer-meta": "unsupported peerDependenciesMeta",
+                    "peer-transitive": "explicit root dependency",
+                    "peer-overlap": "overlapping peer dependency",
+                    "peer-root": "unsupported root peerDependencies",
+                    "peer-drift": "artifact peer dependency drift",
+                    "peer-omitted": "artifact peer dependency drift",
                     "url": "unsupported source", "overlap": "overlapping root requirements",
                     "fifo": "nonregular manifest", "parent-link": "cache directory", "cache-link": "cache file"}
         if case in expected and expected[case] not in result.stderr.decode():
@@ -97,5 +130,7 @@ def exercise(case):
         print("PASS", case)
 
 
-for test in ["nested", "shadow", "orphan", "drift", "peer", "parent-link", "cache-link", "range", "invalid-path", "fifo", "overlap", "url"]:
+for test in ["nested", "shadow", "orphan", "drift", "peer", "parent-link", "cache-link", "range", "invalid-path", "fifo", "overlap", "url",
+             "peer-exact", "peer-tilde", "peer-shadow", "peer-version", "peer-unsupported",
+             "peer-meta", "peer-transitive", "peer-overlap", "peer-drift", "peer-omitted", "peer-root"]:
     exercise(test)

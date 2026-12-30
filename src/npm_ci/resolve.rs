@@ -1,4 +1,4 @@
-use super::{bounded, check_shape, graph, manifest, stage_package, verified_source};
+use super::{bounded, check_root, check_shape, graph, manifest, stage_package, verified_source};
 use anyhow::{Context, Result, ensure};
 use reqwest::blocking::Client;
 use semver::Version;
@@ -8,7 +8,7 @@ use std::{collections::VecDeque, io::Write, path::Path, time::Duration};
 // Reserve all direct slots before visiting transitive requirements. Reuse the
 // nearest visible match, hoist new names and nest incompatible versions.
 fn resolve(project: &Value, mut fetch: impl FnMut(&str) -> Result<Value>) -> Result<Value> {
-    check_shape(project)?;
+    check_root(project)?;
     if let (Some(prod), Some(dev)) = (
         project["dependencies"].as_object(),
         project["devDependencies"].as_object(),
@@ -85,6 +85,9 @@ fn resolve(project: &Value, mut fetch: impl FnMut(&str) -> Result<Value>) -> Res
                 queue.push_back((slot.clone(), next.clone()));
                 entry["dependencies"] = next.clone();
             }
+            if let Some(peers) = item.get("peerDependencies") {
+                entry["peerDependencies"] = peers.clone();
+            }
             packages.insert(slot, entry);
         }
     }
@@ -95,7 +98,10 @@ fn resolve(project: &Value, mut fetch: impl FnMut(&str) -> Result<Value>) -> Res
     let mut runtime = std::collections::BTreeSet::new();
     let mut pending = vec![String::new()];
     while let Some(parent) = pending.pop() {
-        if let Some(group) = packages[&parent]["dependencies"].as_object() {
+        for field in ["dependencies", "peerDependencies"] {
+            let Some(group) = packages[&parent][field].as_object() else {
+                continue;
+            };
             for name in group.keys() {
                 let (slot, _) = graph::lookup(packages, &parent, name)?;
                 if runtime.insert(slot.to_owned()) {
@@ -238,6 +244,33 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn explicit_peer_is_preserved_and_joins_runtime_closure() {
+        let p = json!({"dependencies":{"a":"1.9.0"},"devDependencies":{"b":"1.9.0"}});
+        let fetch = |name: &str| {
+            let mut doc = registry(name)?;
+            let item = &mut doc["versions"]["1.9.0"];
+            item.as_object_mut().unwrap().remove("dependencies");
+            if name == "a" {
+                item["peerDependencies"] = json!({"b":"^1.8.0"});
+            }
+            Ok(doc)
+        };
+        let l = resolve(&p, fetch).unwrap();
+        assert_eq!(
+            l["packages"]["node_modules/a"]["peerDependencies"]["b"],
+            "^1.8.0"
+        );
+        assert!(l["packages"]["node_modules/b"].get("dev").is_none());
+        for invalid in [
+            json!({"dependencies":{"a":"1.9.0"}}),
+            json!({"dependencies":{"a":"1.9.0","b":"2.0.0"}}),
+            json!({"peerDependencies":{"a":"1.9.0"}}),
+        ] {
+            assert!(resolve(&invalid, fetch).is_err());
+        }
+    }
+
     #[test]
     fn reject_metadata_drift() {
         for field in ["name", "version", "bin", "dist"] {

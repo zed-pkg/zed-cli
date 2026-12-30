@@ -1,4 +1,4 @@
-use super::{check_shape, component};
+use super::{check_root, check_shape, component};
 use anyhow::{Context, Result, ensure};
 use semver::{Version, VersionReq};
 use serde_json::{Map, Value};
@@ -56,6 +56,49 @@ pub(super) fn lookup<'a>(
     }
 }
 
+// Peer edges constrain existing root providers only. Never make an otherwise
+// unreachable package reachable or silently bind to a nested copy.
+fn check_peers(
+    packages: &Map<String, Value>,
+    slot: &str,
+    consumer: &str,
+    item: &Value,
+    budget: &mut usize,
+) -> Result<()> {
+    let Some(peers) = item.get("peerDependencies") else {
+        return Ok(());
+    };
+    let peers = peers.as_object().context("invalid peerDependencies")?;
+    ensure!(peers.len() <= 256, "too many peers");
+    *budget = budget
+        .checked_sub(peers.len())
+        .context("too many graph edges")?;
+    let root = &packages[""];
+    for (name, spec) in peers {
+        ensure!(valid(name) && name != consumer, "invalid peer name");
+        ensure!(
+            item["dependencies"].get(name).is_none(),
+            "overlapping peer dependency {name}"
+        );
+        ensure!(
+            root["dependencies"].get(name).is_some() || root["devDependencies"].get(name).is_some(),
+            "peer {name} of {consumer} requires an explicit root dependency"
+        );
+        let (provider, entry) = lookup(packages, slot, name)?;
+        ensure!(
+            provider == format!("node_modules/{name}"),
+            "shadowed peer {name} of {consumer}"
+        );
+        let version = entry["version"].as_str().context("missing peer version")?;
+        ensure!(
+            satisfies(spec.as_str().context("invalid peer requirement")?, version)
+                .with_context(|| format!("unsupported peer requirement for {name}"))?,
+            "incompatible peer {name} of {consumer}"
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn plan<'a>(project: &Value, lock: &'a Value) -> Result<BTreeMap<&'a str, Package<'a>>> {
     ensure!(lock["lockfileVersion"] == 3, "requires npm lock v3");
     let packages = lock["packages"].as_object().context("missing packages")?;
@@ -64,8 +107,8 @@ pub(super) fn plan<'a>(project: &Value, lock: &'a Value) -> Result<BTreeMap<&'a 
         "unsupported graph size"
     );
     let root = packages.get("").context("missing lock root")?;
-    check_shape(project)?;
-    check_shape(root)?;
+    check_root(project)?;
+    check_root(root)?;
     if let (Some(prod), Some(dev)) = (
         root["dependencies"].as_object(),
         root["devDependencies"].as_object(),
@@ -103,6 +146,7 @@ pub(super) fn plan<'a>(project: &Value, lock: &'a Value) -> Result<BTreeMap<&'a 
                 continue;
             }
             check_shape(item)?;
+            check_peers(packages, slot, name, item, &mut edge_budget)?;
             ensure!(
                 item.get("name").is_none_or(|n| n == name.as_str()),
                 "lock identity mismatch"
