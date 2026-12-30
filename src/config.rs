@@ -28,7 +28,7 @@ fn select_default_zed_home(user_home: &Path) -> PathBuf {
     }
 }
 
-fn default_zed_home() -> Result<PathBuf> {
+pub(crate) fn default_zed_home() -> Result<PathBuf> {
     let user_home =
         dirs::home_dir().context("could not determine home directory; set ZED_PKG_HOME")?;
     Ok(select_default_zed_home(&user_home))
@@ -116,6 +116,7 @@ impl Config {
                 FallbackPolicy::ArtifactsOnly
             },
         };
+        crate::project_code::configure(&cfg.home, globals.allow_project_code);
         crate::source_fallback::apply_cli_overrides(
             globals.r2_public_base.clone(),
             globals.r2_public_key.clone(),
@@ -675,6 +676,7 @@ url = "https://localhost/manifestless/consumer"
             r2_public_key: None,
             source_fallback: true,
             allow_unverified_github: false,
+            allow_project_code: None,
             local_path_map: None,
             local_link_policy: None,
             local_ephemeral: false,

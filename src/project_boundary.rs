@@ -16,6 +16,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use walkdir::WalkDir;
 
+use crate::project_code::ProjectCode;
+
 const CONTRACTS_ROOT: &str = "contracts";
 const CONFORMANCE_ROOT: &str = "conformance";
 const EXECUTION_STACK_ENV: &str = "ZED_PKG_BOUNDARY_STACK";
@@ -190,6 +192,28 @@ fn discover_checker(project: &Path) -> Result<Option<PathBuf>> {
         }
     }
     Ok(None)
+}
+
+/// Add the checker, and every other file under `conformance/` it may load.
+pub(crate) fn add_checker(project: &Path, code: &mut ProjectCode) -> Result<()> {
+    let Some(checker) = discover_checker(project)? else {
+        return Ok(());
+    };
+    for entry in WalkDir::new(project.join(CONFORMANCE_ROOT)).sort_by_file_name() {
+        let entry = entry.with_context(|| format!("walking `{CONFORMANCE_ROOT}/`"))?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let relative = entry.path().strip_prefix(project)?;
+        let contents = fs::read(entry.path())
+            .with_context(|| format!("reading {}", entry.path().display()))?;
+        if relative == checker {
+            code.add(render_relative(relative), &[&contents]);
+        } else {
+            code.add_hidden(&render_relative(relative), &contents);
+        }
+    }
+    Ok(())
 }
 
 fn execute_checker(project: &Path, checker: &Path) -> Result<()> {

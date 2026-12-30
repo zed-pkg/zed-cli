@@ -216,6 +216,12 @@ type = "bool"
 default = "false"
 help = "While the registry is down, also accept unlocked packages with the version and hash GitHub reports."
 
+[flags.allow_project_code]
+env = "ZED_PKG_ALLOW_PROJECT_CODE"
+aliases = ["allow-project-code"]
+type = "bool"
+help = "Run the project's own hooks and conformance checker without asking; false never runs them."
+
 [flags.allow_ecosystem_mismatch]
 env = "ZED_PKG_ALLOW_ECOSYSTEM_MISMATCH"
 aliases = ["allow-ecosystem-mismatch"]
