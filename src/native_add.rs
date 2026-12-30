@@ -9,7 +9,11 @@ use std::process::Command;
 
 const LIMIT: u64 = 4 << 20;
 
-fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+pub fn edit_atto(spec: &str, add: bool) -> Result<()> {
+    crate::atto_manifest::edit(spec, add)
+}
+
+pub(crate) fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     let meta = match path.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         result => result?,
@@ -23,7 +27,7 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-fn prepare(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+pub(crate) fn prepare(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
     let mut file = tempfile::NamedTempFile::new_in(".")?;
     file.write_all(bytes)?;
     if let Ok(meta) = path.symlink_metadata() {
