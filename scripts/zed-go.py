@@ -3,12 +3,14 @@
 
 import argparse
 import base64
+from contextlib import contextmanager
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import subprocess
 import sys
@@ -28,8 +30,8 @@ def require(ok, msg):
         raise ValueError(msg)
 
 
-def read(path, limit=MIB):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+def read(path, limit=MIB, *, directory=None):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory), "rb") as stream:
         require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "regular file required")
         return bounded(stream, limit)
 
@@ -125,13 +127,75 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("proxy redirect unsupported")
 
 
-def materialize(root, deps, sums, offline):
+def require_private(fd):
+    info = os.fstat(fd)
+    require(info.st_uid == os.geteuid() and info.st_mode & 0o077 == 0,
+            "shared cache must be owned by the current user and private")
+
+
+@contextmanager
+def cache_directory(offline):
+    value = os.environ.get("ZED_NATIVE_CACHE")
+    flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+    if value is None:
+        local = Path(".zed-go-cache")
+        if not offline:
+            local.mkdir(mode=0o700, exist_ok=True)
+        require(not local.is_symlink() and local.is_dir(), "missing or invalid cache")
+        fd = os.open(local, flags)
+    else:
+        path = Path(value)
+        require(path.is_absolute() and ".." not in path.parts and len(path.parts) > 1,
+                "ZED_NATIVE_CACHE requires an absolute non-root directory")
+        # Walk from / using directory descriptors. Never resolve a user-supplied
+        # ancestor symlink, even if the destination is itself private.
+        fd = os.open("/", flags)
+    try:
+        if value is not None:
+            for component in path.parts[1:]:
+                child = os.open(component, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            require_private(fd)
+            if not offline:
+                try:
+                    os.mkdir("go", 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = os.open("go", flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            require_private(fd)
+        yield fd, value is not None
+    finally:
+        os.close(fd)
+
+
+def publish(directory, key, data, shared):
+    tmp = ".pending-" + secrets.token_hex(16)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        if shared:
+            try:
+                os.link(tmp, key, src_dir_fd=directory, dst_dir_fd=directory)
+            except FileExistsError:
+                require(read(key, len(data), directory=directory) == data, "cache publication conflict")
+        else:
+            os.replace(tmp, key, src_dir_fd=directory, dst_dir_fd=directory)
+    finally:
+        try:
+            os.unlink(tmp, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+
+
+def materialize(root, deps, sums, offline, cache, shared):
     proxy = root / "proxy"
     proxy.mkdir()
-    cache = Path(".zed-go-cache")
-    if not offline:
-        cache.mkdir(mode=0o700, exist_ok=True)
-    require(not cache.is_symlink() and cache.is_dir(), "missing or invalid cache")
     remaining = 64*MIB
     for path, pin in sorted(deps.items()):
         escaped = re.sub("[A-Z]", lambda m: "!" + m[0].lower(), path)
@@ -139,24 +203,27 @@ def materialize(root, deps, sums, offline):
         files = {}
         for ext, cap in ((".mod", MIB), (".zip", 16*MIB)):
             url = "https://proxy.golang.org/" + stem + ext
-            key = cache / hashlib.sha256(url.encode()).hexdigest()
+            key = hashlib.sha256(url.encode()).hexdigest()
             limit = min(remaining, cap)
-            if offline:
-                data = read(key, limit)
-            else:
+            data = None
+            if offline or shared:
+                try:
+                    data = read(key, limit, directory=cache)
+                except FileNotFoundError:
+                    require(not offline, "offline cache miss")
+            missed = data is None
+            if missed:
                 with urllib.request.build_opener(NoRedirect).open(url, timeout=30) as stream:
                     require(stream.status == 200, "proxy error")
                     data = bounded(stream, limit)
             remaining -= len(data)
-            files[ext] = (key, data)
+            files[ext] = (key, data, missed)
         verify(path, pin, files[".mod"][1], files[".zip"][1], sums)
         base = proxy / stem
         base.parent.mkdir(parents=True, exist_ok=True)
-        for ext, (key, data) in files.items():
-            if not offline:
-                with tempfile.NamedTemporaryFile(dir=cache, delete=False) as out:
-                    out.write(data)
-                os.replace(out.name, key)
+        for ext, (key, data, missed) in files.items():
+            if missed:
+                publish(cache, key, data, shared)
             Path(str(base) + ext).write_bytes(data)
         Path(str(base) + ".info").write_text(json.dumps({"Version": pin}))
         print("verified", path + "@" + pin)
@@ -179,7 +246,8 @@ def main():
                 sum(cmd == p or cmd.startswith(p + "/") for p in deps) == 1, "unpinned command")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
-        proxy = materialize(root, deps, sums, args.offline)
+        with cache_directory(args.offline) as (cache, shared):
+            proxy = materialize(root, deps, sums, args.offline, cache, shared)
         if cmd is None:
             return
         (root / "go.mod").write_bytes(mod)
