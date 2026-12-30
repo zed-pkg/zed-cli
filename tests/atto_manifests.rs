@@ -141,6 +141,13 @@ fn an_atto_project_installs_exactly_what_it_names() {
     let tree = world.ok("app", &["tree"]);
     assert!(tree.contains("@acme.net.http"), "{tree}");
 
+    let paths = world.ok("app", &["attolang", "paths", "--json"]);
+    let paths: serde_json::Value = serde_json::from_str(&paths).unwrap();
+    assert_eq!(
+        paths["paths"],
+        serde_json::json!(["zed_modules/acme/bar.baz", "zed_modules/acme/net.http"])
+    );
+
     // A range takes the newest version inside it.
     world.write(
         "app/.atto.toml",

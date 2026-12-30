@@ -1162,7 +1162,7 @@ env = "ZED_PKG_ATTOLANG_JSON"
 aliases = ["json"]
 type = "bool"
 default = "false"
-help = "Emit machine-readable ATTO_PATHS projection."
+help = "Emit machine-readable ATTO_PATH projection."
 
 [commands.attolang.commands.layers]
 help = "Plan Atto built-in library sources from the v1 inventory."

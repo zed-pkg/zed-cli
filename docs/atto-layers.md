@@ -7,7 +7,7 @@ Run from a trusted checkout of atto-common-source after its own source audit:
     zed attolang layers contracts/library-layers-v1.json --profile alloc
     zed attolang layers contracts/library-layers-v1.json --profile std
 
-This read-only command consumes the candidate [v1 inventory](https://github.com/atto-lang/atto-common-source/blob/62e56dff9f4d93e5fc30b145763f19939f8624b7/contracts/library-layers-v1.json). It emits JSON in deterministic dependency-first order with paths relative to that checkout. These are built-in sources, separate from ATTO_PATHS and the registry. No manifest edits, downloads, code execution or compiler flags are involved.
+This read-only command consumes the candidate [v1 inventory](https://github.com/atto-lang/atto-common-source/blob/62e56dff9f4d93e5fc30b145763f19939f8624b7/contracts/library-layers-v1.json). It emits JSON in deterministic dependency-first order with paths relative to that checkout. These are built-in sources, separate from ATTO_PATH and the registry. No manifest edits, downloads, code execution or compiler flags are involved.
 
 * core selects only freestanding sources. No implicit allocator or hosted capability.
 * alloc also selects allocator-aware sources. The platform must explicitly supply the allocator ABI.

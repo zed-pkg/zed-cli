@@ -308,14 +308,20 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             }
             AttolangCmd::Paths { json } => {
                 let paths = zed_cli::attolang::installed_paths(&cwd)?;
-                let value = std::env::join_paths(paths.iter())?
+                // ATTO_PATH takes absolute folders only, so the value still
+                // means the same after `cd`.
+                let here = std::path::absolute(&cwd)?;
+                let folders = paths
+                    .iter()
+                    .map(|path| zed_cli::attolang::absolute_path(&here, path));
+                let value = std::env::join_paths(folders)?
                     .to_string_lossy()
                     .into_owned();
                 if *json {
                     println!(
                         "{}",
                         serde_json::json!({
-                            "env": "ATTO_PATHS",
+                            "env": "ATTO_PATH",
                             "legacy_env": "ORES_PATHS",
                             "paths": paths,
                             "value": value
