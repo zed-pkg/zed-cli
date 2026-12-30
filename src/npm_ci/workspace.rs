@@ -31,11 +31,7 @@ fn directory(path: &Path) -> Result<()> {
 
 fn package(doc: &Value) -> Result<Value> {
     check_root(doc)?;
-    ensure!(
-        doc.get("devDependencies").is_none(),
-        "workspace dev dependencies unsupported"
-    );
-    let fields = ["name", "version", "dependencies"]
+    let fields = ["name", "version", "dependencies", "devDependencies"]
         .into_iter()
         .filter_map(|key| doc.get(key).map(|v| (key.to_owned(), v.clone())))
         .collect();
@@ -91,6 +87,34 @@ pub(super) fn load(project: &Value) -> Result<Option<Workspace>> {
         .context("expected explicit workspace list")?;
     ensure!((1..=32).contains(&list.len()), "invalid workspace count");
     directory(Path::new("packages"))?;
+    let expanded;
+    let list = if paths == &json!(["packages/*"]) {
+        let mut dirs = Vec::new();
+        for entry in fs::read_dir("packages")?.take(129) {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            ensure!(!kind.is_symlink(), "symlink in workspace glob");
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("invalid workspace filename"))?;
+            dirs.push((name, kind.is_dir()));
+        }
+        ensure!(dirs.len() <= 128, "workspace scan limit");
+        dirs.sort();
+        expanded = dirs
+            .into_iter()
+            .filter(|(name, is_dir)| *is_dir && !name.starts_with('.'))
+            .map(|(name, _)| json!(format!("packages/{name}")))
+            .collect::<Vec<_>>();
+        ensure!(
+            (1..=32).contains(&expanded.len()),
+            "invalid expanded workspace count"
+        );
+        &expanded
+    } else {
+        list
+    };
     let mut base = project.clone();
     base.as_object_mut()
         .context("invalid workspace root")?
@@ -134,37 +158,51 @@ pub(super) fn load(project: &Value) -> Result<Option<Workspace>> {
         );
     }
     let mut ranges = BTreeMap::<String, Vec<&str>>::new();
+    let mut production = BTreeSet::new();
     for doc in std::iter::once(&root).chain(members.values().map(|(_, d)| d)) {
-        let Some(group) = doc.get("dependencies") else {
-            continue;
-        };
-        let deps = group
-            .as_object()
-            .context("invalid workspace dependencies")?;
-        ensure!(deps.len() <= 256, "too many workspace dependencies");
-        for (name, value) in deps {
-            ensure!(
-                graph::valid(name)
-                    && name == &name.to_ascii_lowercase()
-                    && doc["name"] != name.as_str(),
-                "invalid workspace dependency"
-            );
-            let spec = value.as_str().context("invalid workspace spec")?;
-            if let Some((_, local)) = members.get(name) {
+        for field in ["dependencies", "devDependencies"] {
+            let Some(group) = doc.get(field) else {
+                continue;
+            };
+            let deps = group
+                .as_object()
+                .context("invalid workspace dependencies")?;
+            ensure!(deps.len() <= 256, "too many workspace dependencies");
+            for (name, value) in deps {
                 ensure!(
-                    graph::satisfies(spec, local["version"].as_str().context("missing version")?)?,
-                    "incompatible local workspace version"
+                    graph::valid(name)
+                        && name == &name.to_ascii_lowercase()
+                        && doc["name"] != name.as_str(),
+                    "invalid workspace dependency"
                 );
-            } else {
-                graph::satisfies(spec, "0.0.0")?;
-                ranges.entry(name.clone()).or_default().push(spec);
+                let spec = value.as_str().context("invalid workspace spec")?;
+                if let Some((_, local)) = members.get(name) {
+                    ensure!(
+                        graph::satisfies(
+                            spec,
+                            local["version"].as_str().context("missing version")?
+                        )?,
+                        "incompatible local workspace version"
+                    );
+                } else {
+                    graph::satisfies(spec, "0.0.0")?;
+                    if field == "dependencies" {
+                        production.insert(name.clone());
+                    }
+                    ranges.entry(name.clone()).or_default().push(spec);
+                }
             }
         }
     }
     ensure!(ranges.len() <= 256, "too many shared dependencies");
     let mut shared = json!({"dependencies":{}});
     for (name, specs) in ranges {
-        shared["dependencies"][name] = json!(intersect(&specs)?);
+        let field = if production.contains(&name) {
+            "dependencies"
+        } else {
+            "devDependencies"
+        };
+        shared[field][name] = json!(intersect(&specs)?);
     }
     Ok(Some(Workspace {
         root,
@@ -175,9 +213,10 @@ pub(super) fn load(project: &Value) -> Result<Option<Workspace>> {
 
 impl Workspace {
     pub(super) fn local_only(&self) -> bool {
-        self.shared["dependencies"]
-            .as_object()
-            .is_some_and(|d| d.is_empty())
+        self.shared.get("devDependencies").is_none()
+            && self.shared["dependencies"]
+                .as_object()
+                .is_some_and(|d| d.is_empty())
     }
     pub(super) fn generate(&self) -> Result<Vec<u8>> {
         let mut lock: Value = if self.local_only() {
