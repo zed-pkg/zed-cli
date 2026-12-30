@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Restore pinned public leaf modules and build a command using only verified inputs."""
+"""Restore pinned public modules and build a command using only verified inputs."""
 
 import argparse
 import base64
@@ -74,7 +74,7 @@ def parse_mod(raw):
                     (suffix and suffix[1] == major and major not in ("0", "1")), "major suffix mismatch")
             deps[path] = pin
     require(name and version and not block and name not in deps, "invalid go.mod")
-    return name, deps
+    return name, deps, version
 
 
 def pins(raw, deps):
@@ -102,7 +102,6 @@ def h1(entries):
 
 def verify(path, pin, mod, archive, sums):
     require(h1([("go.mod", mod)]) == sums[path, pin + "/go.mod"], "go.mod checksum mismatch")
-    require(parse_mod(mod) == (path, {}), "requires a matching leaf module")
     prefix = path + "@" + pin + "/"
     with zipfile.ZipFile(io.BytesIO(archive)) as z:
         members = z.infolist()
@@ -193,41 +192,86 @@ def publish(directory, key, data, shared):
             pass
 
 
-def materialize(root, deps, sums, offline, cache, shared):
+def select_versions(root_name, deps, load):
+    # Full graph, stable releases only. Even a superseded version can
+    # introduce requirements, so expand each distinct pair exactly once.
+    queue = list(sorted(deps.items()))
+    visited = set()
+    selected = {}
+    for path, pin in queue:
+        require(path != root_name, "dependency on main module unsupported")
+        if (path, pin) in visited:
+            continue
+        require(len(visited) < 128, "too many module versions")
+        visited.add((path, pin))
+        def numeric(v):
+            return tuple(int(n) for n in v[1:].split("."))
+        if path not in selected or numeric(pin) > numeric(selected[path]):
+            selected[path] = pin
+        require(len(selected) <= 64, "too many modules")
+        queue.extend(sorted(load(path, pin).items()))
+        require(len(queue) <= 1024, "too many module edges")
+    return selected
+
+
+def materialize(root, root_name, deps, sums, offline, cache, shared, cmd):
     proxy = root / "proxy"
     proxy.mkdir()
     remaining = 64*MIB
-    for path, pin in sorted(deps.items()):
+
+    def stem(path, pin):
         escaped = re.sub("[A-Z]", lambda m: "!" + m[0].lower(), path)
-        stem = escaped + "/@v/" + pin
-        files = {}
-        for ext, cap in ((".mod", MIB), (".zip", 16*MIB)):
-            url = "https://proxy.golang.org/" + stem + ext
-            key = hashlib.sha256(url.encode()).hexdigest()
-            limit = min(remaining, cap)
-            data = None
-            if offline or shared:
-                try:
-                    data = read(key, limit, directory=cache)
-                except FileNotFoundError:
-                    require(not offline, "offline cache miss")
-            missed = data is None
-            if missed:
-                with urllib.request.build_opener(NoRedirect).open(url, timeout=30) as stream:
-                    require(stream.status == 200, "proxy error")
-                    data = bounded(stream, limit)
-            remaining -= len(data)
-            files[ext] = (key, data, missed)
-        verify(path, pin, files[".mod"][1], files[".zip"][1], sums)
-        base = proxy / stem
+        return escaped + "/@v/" + pin
+
+    def acquire(path, pin, ext, cap):
+        nonlocal remaining
+        url = "https://proxy.golang.org/" + stem(path, pin) + ext
+        key = hashlib.sha256(url.encode()).hexdigest()
+        limit = min(remaining, cap)
+        data = None
+        if offline or shared:
+            try:
+                data = read(key, limit, directory=cache)
+            except FileNotFoundError:
+                require(not offline, "offline cache miss")
+        missed = data is None
+        if missed:
+            with urllib.request.build_opener(NoRedirect).open(url, timeout=30) as stream:
+                require(stream.status == 200, "proxy error")
+                data = bounded(stream, limit)
+        remaining -= len(data)
+        return key, data, missed
+
+    def load(path, pin):
+        require((path, pin + "/go.mod") in sums, "missing transitive go.mod pin")
+        key, mod, missed = acquire(path, pin, ".mod", MIB)
+        require(h1([("go.mod", mod)]) == sums[path, pin + "/go.mod"], "go.mod checksum mismatch")
+        name, edges, _ = parse_mod(mod)
+        require(name == path, "mismatched module identity")
+        base = proxy / stem(path, pin)
         base.parent.mkdir(parents=True, exist_ok=True)
-        for ext, (key, data, missed) in files.items():
-            if missed:
-                publish(cache, key, data, shared)
-            Path(str(base) + ext).write_bytes(data)
+        Path(str(base) + ".mod").write_bytes(mod)
         Path(str(base) + ".info").write_text(json.dumps({"Version": pin}))
+        if missed:
+            publish(cache, key, mod, shared)
+        return edges
+
+    selected = select_versions(root_name, deps, load)
+    if cmd is not None:
+        owners = [p for p in selected if cmd == p or cmd.startswith(p + "/")]
+        require(len(owners) == 1 and selected[owners[0]] == deps.get(owners[0]),
+                "ambiguous or upgraded command owner")
+    for path, pin in selected.items():
+        require((path, pin) in sums, "missing selected archive pin")
+    for path, pin in sorted(selected.items()):
+        base = proxy / stem(path, pin)
+        key, data, missed = acquire(path, pin, ".zip", 16*MIB)
+        verify(path, pin, Path(str(base) + ".mod").read_bytes(), data, sums)
+        if missed:
+            publish(cache, key, data, shared)
+        Path(str(base) + ".zip").write_bytes(data)
         print("verified", path + "@" + pin)
-    return proxy
+    return proxy, selected
 
 
 def main():
@@ -237,7 +281,7 @@ def main():
     args = parser.parse_args()
     require(not Path("go.work").exists(), "workspaces unsupported")
     mod, raw_sums = read("go.mod"), read("go.sum")
-    _, deps = parse_mod(mod)
+    root_name, deps, go_version = parse_mod(mod)
     require(deps, "no requirements")
     sums = pins(raw_sums, deps)
     cmd = args.install
@@ -247,9 +291,14 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         with cache_directory(args.offline) as (cache, shared):
-            proxy = materialize(root, deps, sums, args.offline, cache, shared)
+            proxy, selected = materialize(root, root_name, deps, sums, args.offline, cache, shared, cmd)
         if cmd is None:
             return
+        # Pin the complete selection in a private build manifest. The user's
+        # go.mod and go.sum remain read-only, even on pre-pruning graphs.
+        lines = [f"module {root_name}", "", f"go {go_version}", ""]
+        lines.extend(f"require {p} {v}" for p, v in sorted(selected.items()))
+        mod = ("\n".join(lines) + "\n").encode()
         (root / "go.mod").write_bytes(mod)
         (root / "go.sum").write_bytes(raw_sums)
         env = dict(PATH=os.environ["PATH"], HOME=str(root), GOENV="off", GOWORK="off",
