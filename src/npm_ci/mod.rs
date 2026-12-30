@@ -43,9 +43,17 @@ fn component(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
+fn check_root(v: &Value) -> Result<()> {
+    ensure!(
+        v.get("peerDependencies").is_none(),
+        "unsupported root peerDependencies"
+    );
+    check_shape(v)
+}
+
 fn check_shape(v: &Value) -> Result<()> {
     for field in [
-        "peerDependencies",
+        "peerDependenciesMeta",
         "optionalDependencies",
         "bundledDependencies",
         "bundleDependencies",
@@ -134,6 +142,10 @@ fn stage_package(
     ensure!(
         installed.get("dependencies") == item.get("dependencies"),
         "artifact dependency drift"
+    );
+    ensure!(
+        installed.get("peerDependencies") == item.get("peerDependencies"),
+        "artifact peer dependency drift"
     );
     ensure!(
         installed["name"] == name && installed["version"] == version,
