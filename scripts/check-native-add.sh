@@ -4,6 +4,8 @@ zed="$(realpath target/debug/zed)"
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir "$root"/{node,rust,go}
+export ZED_NATIVE_CACHE="$root/cache"
+mkdir -m 700 "$ZED_NATIVE_CACHE"
 cd "$root/node"
 echo '{"name":"app","version":"1.0.0"}' > package.json
 cp package.json before
@@ -11,9 +13,17 @@ if "$zed" add npm:ms@latest 2>err; then exit 1; fi
 cmp before package.json
 test ! -e package-lock.json
 PATH="" "$zed" add npm:ms@2.1.3
+cp package-lock.json first
+cp package-lock.json clean
+node -e 'const l=require("./package-lock.json");l.packages["node_modules/ms"].integrity="invalid";require("fs").writeFileSync("package-lock.json",JSON.stringify(l))'
 sha256sum package*.json > before
 if "$zed" add npm:debug@2.6.9 2>err; then exit 1; fi
-grep 'existing npm lock' err
+grep 'refusing to change existing npm pins' err
+sha256sum -c before
+mv clean package-lock.json
+PATH="" "$zed" add npm:debug@2.6.9
+node -e 'const a=require("node:assert/strict"); const lock=require("./package-lock.json"); a.deepEqual(lock.packages["node_modules/ms"],JSON.parse(require("fs").readFileSync("first")).packages["node_modules/ms"])'
+sha256sum package*.json > before
 ZED_NPM_OFFLINE=1 "$zed" install --ecosystem auto
 node -e 'require("node:assert/strict").equal(require("ms")("42s"),42000)'
 sha256sum -c before
@@ -41,3 +51,18 @@ echo 'ANSWER=42' > demo.env
 test "$("$zed" exec godotenv -f demo.env printenv ANSWER)" = 42
 sha256sum -c before
 echo 'PASS go add and build'
+
+# Replay all three from a clean workspace with no local install state.
+mkdir "$root/replay"
+cd "$root/replay"
+cp "$root/node/"package*.json "$root/rust/"Cargo.* "$root/go/"go.* .
+export HTTPS_PROXY=http://127.0.0.1:1
+ZED_NPM_OFFLINE=1 "$zed" install --ecosystem npm
+node -e 'require("node:assert/strict").equal(require("ms")("42s"),42000)'
+ZED_CRATE_OFFLINE=1 "$zed" install --ecosystem rust
+test -f zed-vendor/itoa-1.0.18/.cargo-checksum.json
+"$zed" install --ecosystem go --go-offline
+for kind in npm cargo go; do
+  test -d "$ZED_NATIVE_CACHE/$kind"
+done
+echo 'PASS shared offline replay in mixed workspace'

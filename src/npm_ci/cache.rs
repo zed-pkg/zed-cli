@@ -1,4 +1,4 @@
-//! Project-local cache. Hold directory handles throughout acquisition, including
+//! Project-local by default, opt-in private per-user cache. Hold directory handles throughout acquisition, including
 //! publication, so redirecting a parent symlink cannot redirect an open or write.
 #[cfg(unix)]
 use super::bounded;
@@ -8,7 +8,7 @@ use anyhow::{Context, ensure};
 #[cfg(unix)]
 use rustix::{
     fd::{AsFd, OwnedFd},
-    fs::{AtFlags, CWD, Mode, OFlags, linkat, mkdirat, openat, unlinkat},
+    fs::{AtFlags, CWD, Mode, OFlags, fstat, linkat, mkdirat, openat, unlinkat},
     io::Errno,
 };
 #[cfg(unix)]
@@ -38,6 +38,46 @@ fn directory(parent: impl AsFd, name: &str, offline: bool) -> Result<OwnedFd> {
         }
         result => Ok(result.context("unsafe cache directory")?),
     }
+}
+
+#[cfg(unix)]
+fn private_directory(dir: &OwnedFd) -> Result<()> {
+    let metadata = fstat(dir)?;
+    ensure!(
+        metadata.st_uid == rustix::process::geteuid().as_raw()
+            && metadata.st_mode & 0o7777 == 0o700,
+        "shared npm cache requires an owner-only directory (mode 0700)"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+fn cache_dir(offline: bool) -> Result<OwnedFd> {
+    use std::path::{Component, Path};
+
+    let Some(value) = std::env::var_os("ZED_NATIVE_CACHE") else {
+        return directory(directory(CWD, ".zed", offline)?, "npm", offline);
+    };
+    // Never create the caller's base or follow any symlink along the walk.
+    // Keep using the opened directory even if a pathname gets renamed.
+    let path = Path::new(&value);
+    ensure!(
+        path.is_absolute() && path.file_name().is_some(),
+        "ZED_NATIVE_CACHE requires an absolute, non-root directory"
+    );
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut root = openat(CWD, "/", flags, Mode::empty())?;
+    for component in path.components().skip(1) {
+        let Component::Normal(name) = component else {
+            anyhow::bail!("invalid ZED_NATIVE_CACHE path");
+        };
+        root = openat(&root, name, flags, Mode::empty())
+            .context("missing or unsafe ZED_NATIVE_CACHE directory")?;
+    }
+    private_directory(&root)?;
+    let npm = directory(root, "npm", offline)?;
+    private_directory(&npm)?;
+    Ok(npm)
 }
 
 #[cfg(unix)]
@@ -83,8 +123,7 @@ pub(super) fn acquire(
 ) -> Result<Vec<u8>> {
     ensure!(digest.len() == 64, "invalid digest");
     let offline = std::env::var_os("ZED_NPM_OFFLINE").is_some();
-    let project = directory(CWD, ".zed", offline)?;
-    let dir = directory(project, "npm", offline)?;
+    let dir = cache_dir(offline)?;
     let name = format!("{}.tgz", hex::encode(digest));
     if let Some(data) = read_verified(&dir, &name, digest)? {
         return Ok(data);

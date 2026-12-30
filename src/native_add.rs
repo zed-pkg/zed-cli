@@ -32,8 +32,9 @@ fn prepare(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
     Ok(file)
 }
 
-fn npm(raw: &[u8], name: &str, version: &str) -> Result<(Vec<u8>, Vec<u8>)> {
+fn npm(raw: &[u8], old: Option<&[u8]>, name: &str, version: &str) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut doc: Value = serde_json::from_slice(raw)?;
+    let original = doc.clone();
     let root = doc.as_object_mut().context("expected package object")?;
     ensure!(
         root.get("devDependencies")
@@ -51,7 +52,7 @@ fn npm(raw: &[u8], name: &str, version: &str) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut bytes = serde_json::to_vec_pretty(&doc)?;
     bytes.push(b'\n');
     ensure!(bytes.len() <= 1 << 20, "package.json too large");
-    Ok((bytes, crate::npm_ci::verified_lock(&doc)?))
+    Ok((bytes, crate::npm_ci::extend_lock(&original, &doc, old)?))
 }
 
 fn resolve(dir: &Path, kind: &str, raw: &[u8], name: &str, version: &str) -> Result<()> {
@@ -137,11 +138,7 @@ pub fn add(kind: &str, spec: &str) -> Result<()> {
     let original = read(manifest)?.context("missing native manifest")?;
     let old_lock = read(lock)?;
     let (updated, pins) = if kind == "npm" {
-        ensure!(
-            old_lock.is_none(),
-            "refusing to regenerate an existing npm lock"
-        );
-        npm(&original, name, version)?
+        npm(&original, old_lock.as_deref(), name, version)?
     } else {
         let triple = if kind == "go" {
             version.strip_prefix('v').context("expected Go vVERSION")?

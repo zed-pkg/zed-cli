@@ -159,3 +159,42 @@ fn verified_source(pkg: &graph::Package<'_>) -> Result<(String, Vec<u8>)> {
     ensure!(digest.len() == 64, "invalid digest");
     Ok((url, digest))
 }
+
+// Extension is allowed only when the previous graph matched the project and
+// no existing package entry, including source and integrity, would change.
+pub(crate) fn extend_lock(
+    original: &Value,
+    project: &Value,
+    old: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let Some(bytes) = old else {
+        return verified_lock(project);
+    };
+    let previous: Value = serde_json::from_slice(bytes)?;
+    graph::plan(original, &previous)?;
+    let pins = verified_lock(project)?;
+    let next: Value = serde_json::from_slice(&pins)?;
+    let mut projected = next.clone();
+    let entries = projected["packages"]
+        .as_object_mut()
+        .context("missing packages")?;
+    entries.retain(|key, _| previous["packages"].get(key).is_some());
+    let root = entries
+        .get_mut("")
+        .context("missing root")?
+        .as_object_mut()
+        .context("invalid root")?;
+    match original.get("dependencies") {
+        Some(deps) => {
+            root.insert("dependencies".into(), deps.clone());
+        }
+        None => {
+            root.remove("dependencies");
+        }
+    }
+    ensure!(
+        previous == projected,
+        "refusing to change existing npm pins or metadata"
+    );
+    Ok(pins)
+}
