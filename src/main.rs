@@ -4,8 +4,8 @@ use zed_cli::asdf_environment;
 use zed_cli::auth;
 use zed_cli::cli::EnvCmd;
 use zed_cli::cli::{
-    AuthCmd, CacheCmd, Cli, Cmd, EnvironmentExportManagerArg, EnvironmentManagerArg, OrgCmd,
-    ReleaseCmd, StoreCmd, TaskCmd,
+    AttolangCmd, AuthCmd, CacheCmd, Cli, Cmd, EnvironmentExportManagerArg, EnvironmentManagerArg,
+    OrgCmd, ReleaseCmd, StoreCmd, TaskCmd,
 };
 use zed_cli::cli_tools;
 use zed_cli::completion;
@@ -35,6 +35,11 @@ use zed_cli::tree;
 use zed_cli::update;
 use zed_cli::validation;
 
+/// Windows gives the main thread 1 MiB, which building the command tree no
+/// longer fits in. Other systems give it 8 MiB.
+#[cfg(windows)]
+const STACK_SIZE: usize = 8 * 1024 * 1024;
+
 fn main() {
     let args = std::env::args_os().collect::<Vec<_>>();
     zed_cli::cli_model::prepare_environment(&args);
@@ -42,6 +47,31 @@ fn main() {
         eprintln!("error: {error:#}");
         std::process::exit(2);
     }
+    #[cfg(not(windows))]
+    start(args);
+    #[cfg(windows)]
+    start_with_stack(args);
+}
+
+#[cfg(windows)]
+fn start_with_stack(args: Vec<OsString>) {
+    let finished = std::thread::Builder::new()
+        .name("zed".to_string())
+        .stack_size(STACK_SIZE)
+        .spawn(move || start(args))
+        .map(std::thread::JoinHandle::join);
+    match finished {
+        Ok(Ok(())) => {}
+        // The panic has already been printed.
+        Ok(Err(_)) => std::process::exit(101),
+        Err(error) => {
+            eprintln!("error: cannot start: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn start(args: Vec<OsString>) {
     if root_help_requested(&args) {
         if let Err(error) = completion::print_root_help() {
             eprintln!("error: {error:#}");
@@ -198,8 +228,27 @@ fn root_global_option_takes_value(token: &str) -> bool {
     })
 }
 
+fn native_options(cli: &Cli) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !cli.globals.interactive
+            && !cli.globals.git_submodules
+            && cli.globals.registry == zed_interfaces::registry::DEFAULT_REGISTRY_URL,
+        "native commands require public sources and no interactive or Git mode"
+    );
+    Ok(())
+}
+
 fn run(cli: Cli) -> anyhow::Result<()> {
     let cwd = std::env::current_dir()?;
+    if let Cmd::Exec {
+        ecosystem,
+        name,
+        args,
+    } = &cli.cmd
+    {
+        let status = zed_cli::native_exec::run(&cwd, ecosystem.as_deref(), name, args)?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
     if let Cmd::Validate {
         manifest,
         lock,
@@ -213,6 +262,67 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         return validation::run(&cwd, manifest, lock, *require_lock, *json);
     }
 
+    if let Cmd::Add { spec } = &cli.cmd
+        && let Some((kind @ ("npm" | "rust" | "go"), package)) = spec.split_once(':')
+    {
+        native_options(&cli)?;
+        return zed_cli::native_add::add(kind, package);
+    }
+    if let Cmd::Build {
+        native: Some(spec), ..
+    } = &cli.cmd
+    {
+        native_options(&cli)?;
+        let (kind, name) = spec
+            .split_once(':')
+            .ok_or_else(|| anyhow::anyhow!("expected rust:BIN or go:MODULE/CMD"))?;
+        anyhow::ensure!(matches!(kind, "rust" | "go"), "unsupported native build");
+        return zed_cli::native_install::run(&cwd, kind, Some(name), false);
+    }
+    if let Cmd::Install {
+        npm,
+        ecosystem,
+        install_bin,
+        go_offline,
+        ..
+    } = &cli.cmd
+        && let Some(mode) = ecosystem.as_deref().or_else(|| npm.then_some("npm"))
+    {
+        native_options(&cli)?;
+        return zed_cli::native_install::run(&cwd, mode, install_bin.as_deref(), *go_offline);
+    }
+    if let Cmd::Attolang { cmd } = &cli.cmd {
+        match cmd {
+            AttolangCmd::Paths { json } => {
+                let paths = zed_cli::attolang::installed_paths(&cwd)?;
+                let value = std::env::join_paths(paths.iter())?
+                    .to_string_lossy()
+                    .into_owned();
+                if *json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "env": "ATTO_PATHS",
+                            "legacy_env": "ORES_PATHS",
+                            "paths": paths,
+                            "value": value
+                        })
+                    );
+                } else {
+                    println!("{value}");
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    run_configured(cli, cwd)
+}
+
+// Keep the larger command-dispatch frame out of read-only invocations,
+// including debug builds on hosts with small main-thread stacks.
+#[inline(never)]
+fn run_configured(cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
     let cfg = Config::from_globals(&cli.globals)?;
     let git_submodules = cli.globals.git_submodules;
     if cwd.join(zed_cli::transaction::STAGING_DIR).is_dir() {
@@ -227,6 +337,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         )?;
     }
     match cli.cmd {
+        Cmd::Attolang { .. } => unreachable!("path export returned before mutable CLI setup"),
         Cmd::Validate { .. } => unreachable!("validation returned before mutable CLI setup"),
         Cmd::Init { project, org, name } => {
             let project = project.unwrap_or_else(|| std::path::PathBuf::from("."));
@@ -241,6 +352,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Add { spec } => ops::add(&cwd, &cfg, &spec),
         Cmd::Remove { spec } => ops::remove(&cwd, &cfg, &spec),
         Cmd::Install {
+            npm: _,
+            ecosystem: _,
+            install_bin: _,
+            go_offline: _,
             specs,
             cli,
             cli_target,
@@ -464,6 +579,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Cmd::Build {
+            native: _,
             force,
             allow_native_deps,
             allow_install_hooks,
@@ -476,6 +592,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             allow_install_hooks,
             native_manager.as_deref(),
         ),
+        Cmd::Exec { .. } => unreachable!("exec returned before mutable CLI setup"),
         Cmd::Run { command, args } => match ops::run(&cwd, &command, &args) {
             Ok(code) => std::process::exit(code),
             Err(error) => Err(error),

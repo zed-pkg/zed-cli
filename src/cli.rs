@@ -372,6 +372,12 @@ pub enum Cmd {
         #[arg(long, env = "ZED_PKG_VALIDATE_JSON")]
         json: bool,
     },
+    /// AttoLang (formerly Oreslang) package import path tools
+    #[command(name = "attolang", visible_alias = "oreslang")]
+    Attolang {
+        #[command(subcommand)]
+        cmd: AttolangCmd,
+    },
     /// Create a project directory and .zpkg.toml manifest (current directory by default)
     Init {
         /// Project directory to create or initialize. Relative paths are
@@ -400,6 +406,19 @@ pub enum Cmd {
     /// Resolve and install dependencies into the selected project
     #[command(alias = "i")]
     Install {
+        /// Restore package-lock.json v3 in a clean project. Always frozen.
+        /// Accepts stable exact, caret and tilde triples. Never runs scripts.
+        #[arg(long, env = "ZED_PKG_NPM", conflicts_with_all = ["specs", "cli", "cli_target", "cli_install_mode", "install_mode", "adapter", "allow_build", "allow_native_deps", "allow_install_hooks", "native_manager", "target", "allow_no_manifest", "allow_ecosystem_mismatch", "local_registry"])]
+        npm: bool,
+        /// Locked manifest to consume. Auto requires one unambiguous ecosystem.
+        #[arg(long, env = "ZED_PKG_INSTALL_ECOSYSTEM", value_parser = ["auto", "npm", "rust", "go"], conflicts_with_all = ["npm", "specs", "cli", "cli_target", "cli_install_mode", "install_mode", "adapter", "allow_build", "allow_native_deps", "allow_install_hooks", "native_manager", "target", "allow_no_manifest", "allow_ecosystem_mismatch", "local_registry"])]
+        ecosystem: Option<String>,
+        /// Build a trusted Rust project binary or a pinned Go command.
+        #[arg(long, env = "ZED_PKG_INSTALL_BIN", requires = "ecosystem")]
+        install_bin: Option<String>,
+        /// Use only verified cached Go archives.
+        #[arg(long, env = "ZED_PKG_GO_OFFLINE", requires = "ecosystem")]
+        go_offline: bool,
         /// Package specs (`@org.project.name` or `org/name`, then an optional `@requirement`). When no manifest exists,
         /// these become direct dependencies in a generated consumer manifest
         /// by default. A human-authored manifest is never edited here; use
@@ -544,6 +563,9 @@ pub enum Cmd {
     /// itself consent to execute package-author build code, like
     /// `install --allow-build`.
     Build {
+        /// Build one locked rust:BIN or go:MODULE/CMD into a fresh output directory.
+        #[arg(value_name = "NATIVE", conflicts_with_all = ["force", "allow_native_deps", "allow_install_hooks", "native_manager"])]
+        native: Option<String>,
         /// Rebuild even when the build cache already has an entry
         #[arg(long, env = "ZED_PKG_FORCE")]
         force: bool,
@@ -556,6 +578,16 @@ pub enum Cmd {
         /// Pin the graph-wide native package manager.
         #[arg(long, env = "ZED_PKG_NATIVE_MANAGER")]
         native_manager: Option<String>,
+    },
+    /// Execute an installed Rust or Go command in a trusted current directory.
+    Exec {
+        /// Resolve duplicate names by choosing rust or go.
+        #[arg(long, env = "ZED_PKG_EXEC_ECOSYSTEM", value_parser = ["rust", "go"])]
+        ecosystem: Option<String>,
+        /// A single executable name, without path separators.
+        name: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
     },
     /// Run an executable a dependency exposes via [bin] (hoisted into
     /// zed_modules/.bin) or any command, with zed_modules/.bin prepended to
@@ -740,6 +772,16 @@ pub enum Cmd {
     Cache {
         #[command(subcommand)]
         cmd: CacheCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AttolangCmd {
+    /// Export installed AttoLang package paths as ATTO_PATHS (or JSON)
+    Paths {
+        /// Emit a machine-readable object containing env, paths, and value
+        #[arg(long, env = "ZED_PKG_ATTOLANG_JSON")]
+        json: bool,
     },
 }
 
@@ -1521,6 +1563,7 @@ mod tests {
         .unwrap();
         match build.cmd {
             Cmd::Build {
+                native: _,
                 force,
                 allow_native_deps,
                 allow_install_hooks,

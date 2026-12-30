@@ -426,6 +426,32 @@ help = "Remove a dependency."
 aliases = ["i"]
 help = "Install dependencies."
 
+[commands.install.flags.ecosystem]
+env = "ZED_PKG_INSTALL_ECOSYSTEM"
+aliases = ["ecosystem"]
+type = "string"
+help = "Use a locked npm, rust or go manifest, or select auto."
+
+[commands.install.flags.install_bin]
+env = "ZED_PKG_INSTALL_BIN"
+aliases = ["install-bin"]
+type = "string"
+help = "Build one trusted Rust or Go executable."
+
+[commands.install.flags.go_offline]
+env = "ZED_PKG_GO_OFFLINE"
+aliases = ["go-offline"]
+type = "bool"
+default = "false"
+help = "Use only verified cached Go archives."
+
+[commands.install.flags.npm]
+env = "ZED_PKG_NPM"
+aliases = ["npm"]
+type = "bool"
+default = "false"
+help = "Restore supported npm v3 locked packages without running scripts."
+
 [commands.install.flags.local_registry]
 env = "ZED_PKG_LOCAL_REGISTRY"
 aliases = ["local-registry"]
@@ -680,6 +706,16 @@ help = "Generate Bash or Zsh completion from the typed CLI model."
 
 [commands.build]
 help = "Run dependency build hooks."
+
+[commands.exec]
+help = "Execute an installed Rust or Go command in a trusted project."
+allow_unknown = true
+
+[commands.exec.flags.exec_ecosystem]
+env = "ZED_PKG_EXEC_ECOSYSTEM"
+aliases = ["ecosystem"]
+type = "string"
+help = "Disambiguate executable names with rust or go."
 
 [commands.run]
 help = "Run a dependency executable."
@@ -1113,3 +1149,17 @@ help = "Runtime environment key ZED_PKG_MAX_REGISTRY_BYTES."
 env = "ZED_PKG_MAX_UNPACKED_BYTES"
 type = "string"
 help = "Runtime environment key ZED_PKG_MAX_UNPACKED_BYTES."
+
+[commands.attolang]
+aliases = ["oreslang"]
+help = "AttoLang package import path interoperability."
+
+[commands.attolang.commands.paths]
+help = "Export installed AttoLang import roots from .zed/paths.json."
+
+[commands.attolang.commands.paths.flags.json]
+env = "ZED_PKG_ATTOLANG_JSON"
+aliases = ["json"]
+type = "bool"
+default = "false"
+help = "Emit machine-readable ATTO_PATHS projection."

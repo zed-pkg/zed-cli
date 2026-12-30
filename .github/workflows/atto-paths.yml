@@ -1,0 +1,26 @@
+name: Atto path export
+on:
+  pull_request:
+    paths:
+      - src/attolang.rs
+      - src/main.rs
+      - src/cli.rs
+      - .cli-flags.toml
+      - tests/attolang_paths_cli.rs
+      - .github/workflows/atto-paths.yml
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  paths:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: cargo test --locked --lib attolang
+      - run: cargo test --locked --test attolang_paths_cli
