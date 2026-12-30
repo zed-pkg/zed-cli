@@ -134,6 +134,88 @@ fn unpack(
     Ok(files)
 }
 
+// Hold directory descriptors across downloads so path replacement cannot
+// redirect publication. The vendor command already requires Linux.
+#[cfg(target_os = "linux")]
+struct SharedCache(fs::File);
+
+#[cfg(target_os = "linux")]
+impl SharedCache {
+    fn open(path: &Path) -> Result<Self> {
+        use rustix::fs::{Mode, OFlags, mkdirat, openat};
+        use std::{os::unix::fs::MetadataExt, path::Component};
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        ensure!(
+            path.is_absolute(),
+            "ZED_NATIVE_CACHE requires an absolute path"
+        );
+        let mut dir = fs::File::open("/")?;
+        for part in path.components() {
+            match part {
+                Component::RootDir => continue,
+                Component::Normal(name) => {
+                    dir = fs::File::from(openat(&dir, name, flags, Mode::empty())?)
+                }
+                _ => anyhow::bail!("invalid cache directory"),
+            }
+        }
+        // Compare with the kernel-owned current process directory.
+        let owner = fs::metadata("/proc/self")?.uid();
+        let private = |dir: &fs::File| -> Result<()> {
+            let meta = dir.metadata()?;
+            ensure!(
+                meta.uid() == owner && meta.mode() & 0o077 == 0,
+                "cache directory must be private and user-owned"
+            );
+            Ok(())
+        };
+        private(&dir)?;
+        match mkdirat(&dir, "cargo", Mode::RWXU) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => (),
+            Err(e) => return Err(e.into()),
+        }
+        let child = fs::File::from(openat(&dir, "cargo", flags, Mode::empty())?);
+        private(&child)?;
+        Ok(Self(child))
+    }
+
+    fn directory(&self) -> std::path::PathBuf {
+        use std::os::fd::AsRawFd;
+        format!("/proc/self/fd/{}", self.0.as_raw_fd()).into()
+    }
+
+    fn read(&self, checksum: &str) -> Result<Option<Vec<u8>>> {
+        let path = self.directory().join(format!("{checksum}.crate"));
+        match path.symlink_metadata() {
+            Ok(meta) => ensure!(meta.is_file(), "invalid cache entry"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+        let bytes = bounded(regular(&path)?, LIMIT)?;
+        ensure!(
+            hex::encode(Sha256::digest(&bytes)) == checksum,
+            "cache checksum mismatch"
+        );
+        Ok(Some(bytes))
+    }
+
+    fn publish(&self, checksum: &str, bytes: &[u8]) -> Result<()> {
+        use std::io::Write;
+        let dir = self.directory();
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        file.write_all(bytes)?;
+        file.as_file().sync_all()?;
+        match file.persist_noclobber(dir.join(format!("{checksum}.crate"))) {
+            Ok(_) => self.0.sync_all()?,
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.read(checksum)?.context("cache winner disappeared")?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+}
+
 pub fn install(bin: Option<&str>) -> Result<()> {
     ensure!(cfg!(target_os = "linux"), "Linux only");
     if let Some(name) = bin {
@@ -167,13 +249,33 @@ pub fn install(bin: Option<&str>) -> Result<()> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()?;
+    #[cfg(target_os = "linux")]
+    let shared = std::env::var_os("ZED_NATIVE_CACHE")
+        .map(|p| SharedCache::open(Path::new(&p)))
+        .transpose()?;
     let mut budget = 512 << 20;
     for (slot, (name, version, checksum)) in plan {
-        let bytes = if let Some(cache) = std::env::var_os("ZED_CRATE_DIR") {
+        #[cfg(target_os = "linux")]
+        let hit = shared
+            .as_ref()
+            .map(|c| c.read(&checksum))
+            .transpose()?
+            .flatten();
+        #[cfg(not(target_os = "linux"))]
+        let hit: Option<Vec<u8>> = None;
+        #[cfg(target_os = "linux")]
+        let miss = hit.is_none();
+        let bytes = if let Some(data) = hit {
+            data
+        } else if let Some(cache) = std::env::var_os("ZED_CRATE_DIR") {
             let path = Path::new(&cache).join(format!("{slot}.crate"));
             ensure!(path.symlink_metadata()?.is_file(), "invalid local archive");
             bounded(regular(&path)?, LIMIT)?
         } else {
+            ensure!(
+                std::env::var_os("ZED_CRATE_OFFLINE").is_none(),
+                "offline crate cache miss"
+            );
             let url = format!("https://static.crates.io/crates/{name}/{slot}.crate");
             let response = client.get(url).send()?;
             ensure!(response.status().as_u16() == 200, "crate download failed");
@@ -191,6 +293,10 @@ pub fn install(bin: Option<&str>) -> Result<()> {
             text(p, "name")? == name && text(p, "version")? == version,
             "identity mismatch"
         );
+        #[cfg(target_os = "linux")]
+        if miss && let Some(cache) = &shared {
+            cache.publish(&checksum, &bytes)?;
+        }
         fs::write(
             root.join(".cargo-checksum.json"),
             serde_json::to_vec(&serde_json::json!({"files":files,"package":checksum}))?,
