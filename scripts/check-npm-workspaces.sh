@@ -65,3 +65,32 @@ npm ci --ignore-scripts --no-audit --no-fund
 check
 sha256sum -c before
 echo 'PASS shared dependency, offline install and npm ci interoperability'
+
+rm -rf node_modules package-lock.json
+echo '{"name":"demo","private":true,"workspaces":["packages/*"],"devDependencies":{"ms":"2.1.3"}}' >package.json
+echo '{"name":"@org/lib","version":"1.0.0","dependencies":{"ms":"~2.1.0"},"devDependencies":{"debug":"2.6.9"}}' >packages/lib/package.json
+PATH="" "$lock" --lock
+node <<'JS'
+const p = require('./package-lock.json').packages
+const a = require('node:assert/strict')
+a.equal(p['node_modules/debug'].dev, true)
+a.equal(p['node_modules/ms'].dev, undefined)
+a.equal(p['node_modules/ms'].version,'2.1.3')
+JS
+ln -s lib packages/alias
+reject 'symlink in workspace glob'
+unlink packages/alias
+mkdir packages/third
+echo '{"name":"third","version":"1.0.0"}' >packages/third/package.json
+reject 'missing workspace entry'
+rm -r packages/third
+sha256sum package*.json packages/*/package.json >before
+ZED_NPM_OFFLINE=1 "$zed" install --ecosystem npm
+check
+node -e 'require("node:assert/strict").equal(typeof require("debug"), "function")'
+sha256sum -c before
+rm -rf node_modules
+npm ci --ignore-scripts --no-audit --no-fund
+check
+sha256sum -c before
+echo 'PASS workspace glob, dev-only and shared runtime dependencies'
