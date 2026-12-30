@@ -172,6 +172,7 @@ the legacy version route by default or the additive target-qualified route with
 
 | Command | What it does |
 | --- | --- |
+| `zed attolang layers <inventory> --profile <profile>` | Plan [core, alloc or std sources](docs/atto-layers.md) from a common-source inventory |
 | `zed attolang paths [--json]` | Export installed [Atto import roots](docs/attolang.md) from the local package index without invoking a compiler |
 | `zed validate [--manifest PATH] [--lock PATH] [--require-lock] [--json]` | Validate canonical package metadata offline and without mutation; direct lock coverage is checked, while v1 transitive completeness is explicitly not claimed |
 | `zed init [PROJECT]` | Create the optional project directory and write its `.zpkg.toml` template; `zed init project` infers the package name `project` |

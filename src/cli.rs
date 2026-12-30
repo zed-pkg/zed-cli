@@ -780,7 +780,7 @@ pub enum AttolangCmd {
     /// Plan built-in library sources from a common-source v1 inventory
     Layers {
         inventory: PathBuf,
-        #[arg(long, value_parser = ["core", "alloc", "std"])]
+        #[arg(long, env = "ZED_PKG_ATTOLANG_PROFILE", value_parser = ["core", "alloc", "std"])]
         profile: String,
     },
     /// Export installed AttoLang package paths as ATTO_PATHS (or JSON)
