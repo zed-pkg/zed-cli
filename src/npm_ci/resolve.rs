@@ -18,12 +18,15 @@ fn candidate(project: &Value, fetch: &mut impl FnMut(&str) -> Result<Value>) -> 
             "overlapping root requirements"
         );
     }
-    let mut root = json!({});
-    for field in ["name", "version", "dependencies", "devDependencies"] {
-        if let Some(v) = project.get(field) {
-            root[field] = v.clone();
-        }
-    }
+    let root: serde_json::Map<String, Value> =
+        ["name", "version", "dependencies", "devDependencies"]
+            .into_iter()
+            .filter_map(|key| {
+                project
+                    .get(key)
+                    .map(|value| (key.to_owned(), value.clone()))
+            })
+            .collect();
     let mut lock = json!({"lockfileVersion":3,"requires":true,"packages":{"":root}});
     for field in ["name", "version"] {
         if let Some(v) = project.get(field) {
@@ -45,11 +48,16 @@ fn candidate(project: &Value, fetch: &mut impl FnMut(&str) -> Result<Value>) -> 
             ensure!(graph::valid(name), "invalid package name");
             let spec = req.as_str().context("invalid range")?;
             graph::satisfies(spec, "0.0.0")?;
-            let packages = lock["packages"].as_object_mut().unwrap();
+            let packages = lock["packages"]
+                .as_object_mut()
+                .context("missing packages")?;
             let top = format!("node_modules/{name}");
             let slot = if packages.contains_key(&top) {
                 let (_, existing) = graph::lookup(packages, &parent, name)?;
-                if graph::satisfies(spec, existing["version"].as_str().unwrap())? {
+                if graph::satisfies(
+                    spec,
+                    existing["version"].as_str().context("missing version")?,
+                )? {
                     continue;
                 }
                 ensure!(!parent.is_empty(), "conflicting root requirement");
@@ -117,19 +125,26 @@ fn resolve(project: &Value, mut fetch: impl FnMut(&str) -> Result<Value>) -> Res
 }
 
 // Work on a private manifest. Rebuild after reserving each wave of root slots.
-fn auto_peers(project: &mut Value, mut fetch: impl FnMut(&str) -> Result<Value>) -> Result<Value> {
-    let mut staged = project.clone();
+fn auto_peers(
+    mut staged: Value,
+    mut fetch: impl FnMut(&str) -> Result<Value>,
+) -> Result<(Value, Value)> {
     for round in 0..=8 {
         let lock = candidate(&staged, &mut fetch)?;
         let mut missing = std::collections::BTreeMap::<String, Vec<&str>>::new();
-        let mut edges = 0;
-        for (slot, item) in lock["packages"].as_object().context("missing packages")? {
+        let packages = lock["packages"].as_object().context("missing packages")?;
+        let edges: usize = packages
+            .values()
+            .filter_map(|item| item["peerDependencies"].as_object())
+            .map(|peers| peers.len())
+            .sum();
+        ensure!(edges <= 4096, "too many peers");
+        for (slot, item) in packages {
             let Some(peers) = item.get("peerDependencies") else {
                 continue;
             };
             let peers = peers.as_object().context("invalid peers")?;
-            edges += peers.len();
-            ensure!(edges <= 4096 && peers.len() <= 256, "too many peers");
+            ensure!(peers.len() <= 256, "too many peers");
             for (name, range) in peers {
                 ensure!(
                     graph::valid(name)
@@ -149,8 +164,7 @@ fn auto_peers(project: &mut Value, mut fetch: impl FnMut(&str) -> Result<Value>)
         }
         if missing.is_empty() {
             let verified = finish(&staged, lock)?;
-            *project = staged;
-            return Ok(verified);
+            return Ok((staged, verified));
         }
         ensure!(
             round < 8 && missing.len() <= 32,
@@ -182,7 +196,9 @@ fn finish(project: &Value, mut lock: Value) -> Result<Value> {
     graph::plan(project, &lock)?;
     // A direct development pin may also satisfy a production edge. Mark
     // development-only slots after computing the complete runtime closure.
-    let packages = lock["packages"].as_object_mut().unwrap();
+    let packages = lock["packages"]
+        .as_object_mut()
+        .context("missing packages")?;
     let mut runtime = std::collections::BTreeSet::new();
     let mut pending = vec![String::new()];
     while let Some(parent) = pending.pop() {
@@ -245,7 +261,6 @@ pub(super) fn verify(project: &mut Value, auto: bool) -> Result<Vec<u8>> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()?;
-    let mut budget = 32usize << 20;
     let mut cache = std::collections::BTreeMap::<String, Vec<u8>>::new();
     let fetch = |name: &str| -> Result<Value> {
         if let Some(data) = cache.get(name) {
@@ -263,14 +278,18 @@ pub(super) fn verify(project: &mut Value, auto: bool) -> Result<Vec<u8>> {
             "registry returned {}",
             response.status()
         );
-        let data = bounded(response, (4 << 20).min(budget as u64))?;
-        budget -= data.len();
+        let remaining = (32usize << 20)
+            .checked_sub(cache.values().map(Vec::len).sum())
+            .context("registry budget exceeded")?;
+        let data = bounded(response, (4 << 20).min(remaining as u64))?;
         let doc = serde_json::from_slice(&data)?;
         cache.insert(name.into(), data);
         Ok(doc)
     };
     let lock = if auto {
-        auto_peers(project, fetch)?
+        let (updated, lock) = auto_peers(project.clone(), fetch)?;
+        *project = updated;
+        lock
     } else {
         resolve(project, fetch)?
     };
@@ -278,11 +297,12 @@ pub(super) fn verify(project: &mut Value, auto: bool) -> Result<Vec<u8>> {
     bytes.push(b'\n');
     ensure!(bytes.len() <= 1 << 20, "lock too large");
     let stage = tempfile::tempdir_in(".")?;
-    let mut remaining = 128 << 20;
-    for (slot, pkg) in graph::plan(project, &lock)? {
-        let source = verified_source(&pkg)?;
-        remaining = stage_package(&client, &stage.path().join(slot), remaining, pkg, source)?;
-    }
+    graph::plan(project, &lock)?
+        .into_iter()
+        .try_fold(128 << 20, |remaining, (slot, pkg)| {
+            let source = verified_source(&pkg)?;
+            stage_package(&client, &stage.path().join(slot), remaining, pkg, source)
+        })?;
     Ok(bytes)
 }
 
@@ -376,7 +396,7 @@ mod tests {
 
     #[test]
     fn automatic_peer_intersection_and_chain() -> Result<()> {
-        let fetch = |name: &str| {
+        let fetch = |name: &str| -> Result<Value> {
             let mut doc = registry(name)?;
             for item in doc["versions"]
                 .as_object_mut()
@@ -391,23 +411,21 @@ mod tests {
                     "b" => item["peerDependencies"] = json!({"host":"~1.9.0"}),
                     "host" => item["peerDependencies"] = json!({"child":"2.0.0"}),
                     "bad" => item["peerDependencies"] = json!({"host":"2.0.0"}),
-                    _ => {}
+                    "child" => {}
+                    unexpected => anyhow::bail!("unexpected package {unexpected}"),
                 }
             }
-            Ok::<_, anyhow::Error>(doc)
+            Ok(doc)
         };
-        let mut p = json!({"dependencies":{"a":"1.9.0","b":"2.0.0"}});
-        let lock = auto_peers(&mut p, fetch)?;
+        let (p, lock) = auto_peers(json!({"dependencies":{"a":"1.9.0","b":"2.0.0"}}), fetch)?;
         assert_eq!(p["dependencies"]["host"], "1.9.0");
         assert_eq!(p["dependencies"]["child"], "2.0.0");
         assert_eq!(resolve(&p, fetch)?, lock);
-        for mut conflict in [
+        for conflict in [
             json!({"dependencies":{"a":"1.9.0","bad":"2.0.0"}}),
             json!({"dependencies":{"a":"1.9.0"},"devDependencies":{"host":"2.0.0"}}),
         ] {
-            let before = conflict.clone();
-            assert!(auto_peers(&mut conflict, fetch).is_err());
-            assert_eq!(conflict, before);
+            assert!(auto_peers(conflict, fetch).is_err());
         }
         Ok(())
     }

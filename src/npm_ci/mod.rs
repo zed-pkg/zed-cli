@@ -183,7 +183,7 @@ pub(crate) fn extend_lock(
         None => false,
         Some(value) if value == "1" => true,
         Some(value) if value == "0" => false,
-        _ => anyhow::bail!("expected ZED_NPM_AUTO_PEERS=0 or 1"),
+        Some(_) => anyhow::bail!("expected ZED_NPM_AUTO_PEERS=0 or 1"),
     };
     let Some(bytes) = old else {
         return resolve::verify(project, auto);
