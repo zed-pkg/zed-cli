@@ -94,3 +94,55 @@ if [[ "${1:-}" == --build ]]; then
     fi
 fi
 sha256sum -c before
+
+# Exercise synthetic, pinned pseudo-versions without a proxy or VCS.
+mkdir pseudo
+(
+cd pseudo
+unset ZED_NATIVE_CACHE
+python3 -I - "$tool" <<'PY'
+import hashlib, io, runpy, sys, zipfile
+from pathlib import Path
+api = runpy.run_path(sys.argv[1])
+key = api["version_key"]
+pin = "v0.0.0-20240229010203-abcdef012345"
+versions = [pin, "v0.0.0-20240229010204-000000000000", "v0.0.0",
+            "v0.2.9", "v0.2.10-0.20240301000000-012345abcdef", "v0.2.10"]
+assert sorted(reversed(versions), key=key) == versions
+for invalid in [pin.replace("0229", "0230"), pin.upper(), pin[:-1], pin + "a",
+                pin.replace("v0.0.0", "v0.1.0"), pin.replace("-2024", "-0.2024")]:
+    try:
+        key(invalid)
+    except ValueError:
+        continue
+    raise AssertionError(invalid)
+path = "example.com/answer"
+mod = b"module example.com/answer\n\ngo 1.18\n"
+Path("go.mod").write_text(f"module example.com/app\n\ngo 1.18\n\nrequire {path} {pin}\n")
+prefix = f"{path}@{pin}/"
+files = [(prefix+"go.mod", mod), (prefix+"main.go", b'package main\nimport "fmt"\nfunc main(){fmt.Println(42)}\n')]
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w") as z:
+    for name, data in files:
+        z.writestr(name, data)
+cache = Path(".zed-go-cache")
+cache.mkdir()
+for ext, data in [(".mod", mod), (".zip", buf.getvalue())]:
+    url = f"https://proxy.golang.org/{path}/@v/{pin}{ext}"
+    (cache / hashlib.sha256(url.encode()).hexdigest()).write_bytes(data)
+h1 = api["h1"]
+Path("go.sum").write_text(f"{path} {pin} {h1(files)}\n{path} {pin}/go.mod {h1([('go.mod', mod)])}\n")
+PY
+sha256sum go.mod go.sum >before
+python3 -I "$tool" --offline
+if [[ "${1:-}" == --build ]]; then
+    if [[ -n "${ZED_TEST_CLI:-}" ]]; then
+        "$ZED_TEST_CLI" install --ecosystem go --go-offline --install-bin example.com/answer
+    else
+        python3 -I "$tool" --offline --install example.com/answer
+    fi
+    test "$(zed-go-bin/answer)" = 42
+fi
+sha256sum -c before
+echo "PASS pinned Go pseudo-version"
+)

@@ -4,6 +4,7 @@
 import argparse
 import base64
 from contextlib import contextmanager
+import datetime
 import hashlib
 import io
 import json
@@ -22,12 +23,23 @@ MIB = 1 << 20
 SEG = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
 MODULE = rf"[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/{SEG})+"
 NUM = r"(?:0|[1-9][0-9]*)"
-VERSION = rf"v({NUM})\.{NUM}\.{NUM}"
+VERSION = rf"v({NUM})\.({NUM})\.({NUM})(?:-(0\.)?([0-9]{{14}})-([0-9a-f]{{12}}))?"
 
 
 def require(ok, msg):
     if not ok:
         raise ValueError(msg)
+
+
+def version_key(pin):
+    match = len(pin) < 64 and re.fullmatch(VERSION, pin)
+    require(match, "invalid pin")
+    major, minor, patch, zero, stamp, revision = match.groups()
+    if stamp:
+        require((zero and patch != "0") or (not zero and minor == patch == "0"),
+                "invalid pseudo-version base")
+        datetime.datetime.strptime(stamp, "%Y%m%d%H%M%S")
+    return int(major), int(minor), int(patch), stamp is None, stamp or "", revision or ""
 
 
 def read(path, limit=MIB, *, directory=None):
@@ -66,10 +78,10 @@ def parse_mod(raw):
                 row = row[1:]
             require(len(row) == 2 and re.fullmatch(MODULE, row[0]), "bad require")
             path, pin = row
-            match = re.fullmatch(VERSION, pin)
-            require(match and len(pin) < 64 and path not in deps and len(deps) < 32, "invalid pin")
+            key = version_key(pin)
+            require(path not in deps and len(deps) < 32, "invalid pin")
             suffix = re.search(r"/v([0-9]+)$", path)
-            major = match[1]
+            major = str(key[0])
             require((not suffix and major in ("0", "1")) or
                     (suffix and suffix[1] == major and major not in ("0", "1")), "major suffix mismatch")
             deps[path] = pin
@@ -193,7 +205,7 @@ def publish(directory, key, data, shared):
 
 
 def select_versions(root_name, deps, load):
-    # Full graph, stable releases only. Even a superseded version can
+    # Full graph, stable and pinned pseudo-versions. Even a superseded version can
     # introduce requirements, so expand each distinct pair exactly once.
     queue = list(sorted(deps.items()))
     visited = set()
@@ -204,9 +216,7 @@ def select_versions(root_name, deps, load):
             continue
         require(len(visited) < 128, "too many module versions")
         visited.add((path, pin))
-        def numeric(v):
-            return tuple(int(n) for n in v[1:].split("."))
-        if path not in selected or numeric(pin) > numeric(selected[path]):
+        if path not in selected or version_key(pin) > version_key(selected[path]):
             selected[path] = pin
         require(len(selected) <= 64, "too many modules")
         queue.extend(sorted(load(path, pin).items()))
