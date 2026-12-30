@@ -4,6 +4,8 @@
 //! Zed is the artifact/lock authority; this module only exports paths that
 //! Zed already materialized, without running a compiler or modifying state.
 
+pub mod layers;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;

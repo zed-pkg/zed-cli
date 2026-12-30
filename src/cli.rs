@@ -777,6 +777,12 @@ pub enum Cmd {
 
 #[derive(Debug, Subcommand)]
 pub enum AttolangCmd {
+    /// Plan built-in library sources from a common-source v1 inventory
+    Layers {
+        inventory: PathBuf,
+        #[arg(long, value_parser = ["core", "alloc", "std"])]
+        profile: String,
+    },
     /// Export installed AttoLang package paths as ATTO_PATHS (or JSON)
     Paths {
         /// Emit a machine-readable object containing env, paths, and value

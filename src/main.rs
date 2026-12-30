@@ -303,6 +303,9 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
     if let Cmd::Attolang { cmd } = &cli.cmd {
         match cmd {
+            AttolangCmd::Layers { inventory, profile } => {
+                return zed_cli::attolang::layers::print_plan(inventory, profile);
+            }
             AttolangCmd::Paths { json } => {
                 let paths = zed_cli::attolang::installed_paths(&cwd)?;
                 let value = std::env::join_paths(paths.iter())?
