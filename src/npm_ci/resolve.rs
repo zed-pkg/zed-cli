@@ -86,6 +86,24 @@ fn candidate(project: &Value, fetch: &mut impl FnMut(&str) -> Result<Value>) -> 
                 entry["dependencies"] = next.clone();
             }
             if let Some(peers) = item.get("peerDependencies") {
+                // Exact root pins cannot move. Diagnose conflicts before expanding
+                // the provider's own dependency graph.
+                for (peer, range) in peers.as_object().context("invalid peers")? {
+                    if let Some(pin) = project["dependencies"]
+                        .get(peer)
+                        .or_else(|| project["devDependencies"].get(peer))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.starts_with(['^', '~']))
+                    {
+                        ensure!(
+                            graph::satisfies(
+                                range.as_str().context("invalid peer requirement")?,
+                                pin
+                            )?,
+                            "incompatible peer {peer} of {name}"
+                        );
+                    }
+                }
                 entry["peerDependencies"] = peers.clone();
             }
             packages.insert(slot, entry);
@@ -360,8 +378,14 @@ mod tests {
     fn automatic_peer_intersection_and_chain() -> Result<()> {
         let fetch = |name: &str| {
             let mut doc = registry(name)?;
-            for item in doc["versions"].as_object_mut().unwrap().values_mut() {
-                item.as_object_mut().unwrap().remove("dependencies");
+            for item in doc["versions"]
+                .as_object_mut()
+                .context("missing test versions")?
+                .values_mut()
+            {
+                item.as_object_mut()
+                    .context("missing test package")?
+                    .remove("dependencies");
                 match name {
                     "a" => item["peerDependencies"] = json!({"host":"^1.8.0"}),
                     "b" => item["peerDependencies"] = json!({"host":"~1.9.0"}),

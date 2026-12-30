@@ -54,10 +54,10 @@ JS
 echo 'PASS npm add and offline peer dispatch'
 mkdir "$root/conflict"
 cd "$root/conflict"
-echo '{"dependencies":{"redux":"5.0.1"}}' > package.json
+echo '{"devDependencies":{"redux":"4.2.1"}}' > package.json
 cp package.json before
-if PATH="" ZED_NPM_AUTO_PEERS=1 "$zed" add npm:redux-thunk@2.4.2 2>err; then exit 1; fi
-grep 'incompatible peer redux' err
+if PATH="" ZED_NPM_AUTO_PEERS=1 "$zed" add npm:redux-thunk@3.1.0 2>err; then exit 1; fi
+grep 'incompatible peer redux' err || { cat err >&2; exit 1; }
 cmp package.json before
 test ! -e package-lock.json
 cd "$root/rust"
