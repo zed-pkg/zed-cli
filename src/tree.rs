@@ -173,8 +173,7 @@ fn edges_from_manifest(manifest: &Manifest, include_build: bool) -> BTreeMap<Str
 /// The only impure function here. Everything it produces is plain data, so
 /// every view below is testable without a filesystem.
 pub fn snapshot_from_disk(project: &Path, include_build: bool) -> Result<DependencySnapshot> {
-    let manifest_path = project.join(MANIFEST_FILE);
-    let manifest_text = fs::read_to_string(&manifest_path)
+    let manifest_text = crate::config::manifest_text(project)
         .with_context(|| format!("`zed tree` needs {MANIFEST_FILE} in {}", project.display()))?;
     let manifest =
         Manifest::parse(&manifest_text).with_context(|| format!("invalid {MANIFEST_FILE}"))?;

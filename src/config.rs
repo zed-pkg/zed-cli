@@ -484,13 +484,35 @@ pub fn read_manifest(project: &Path) -> Result<Manifest> {
         Manifest::parse(&text)
             .with_context(|| format!("invalid in-memory manifest for {}", project.display()))?
     } else {
-        let path = project.join(MANIFEST_FILE);
-        let text = fs::read_to_string(&path)
-            .with_context(|| format!("no {MANIFEST_FILE} found in {}", project.display()))?;
-        Manifest::parse(&text).with_context(|| format!("invalid manifest {}", path.display()))?
+        let text = manifest_text(project)?;
+        Manifest::parse(&text)
+            .with_context(|| format!("invalid manifest in {}", project.display()))?
     };
     apply_resolved_requirements(&normalized, &mut manifest);
     Ok(manifest)
+}
+
+/// The text of `.zpkg.toml`, or of the folder's Atto manifests as one Zed
+/// manifest.
+pub(crate) fn manifest_text(project: &Path) -> Result<String> {
+    let path = project.join(MANIFEST_FILE);
+    match fs::read_to_string(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::atto_manifest::project_text(project)?
+                .with_context(|| format!("no {MANIFEST_FILE} found in {}", project.display()))
+        }
+        text => text.with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// The manifest of a package that is used from its own folder, and not from the
+/// registry. Of several Atto packages in that folder, it is the library.
+pub(crate) fn read_dependency_manifest(directory: &Path) -> Result<Manifest> {
+    match crate::atto_manifest::library_text(directory)? {
+        Some(text) => Manifest::parse(&text)
+            .with_context(|| format!("invalid manifest in {}", directory.display())),
+        None => read_manifest(directory),
+    }
 }
 
 pub fn write_manifest(project: &Path, manifest: &Manifest) -> Result<()> {

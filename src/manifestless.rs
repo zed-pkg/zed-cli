@@ -131,6 +131,10 @@ pub fn install_with_permissions(
 
     if selection.has_manifest {
         if !specs.is_empty() {
+            crate::atto_manifest::refuse_edit(
+                &selection.root,
+                "add the package to [dependencies] and run `zed install`",
+            )?;
             bail!(
                 "package operands on `zed install` are only supported when no {MANIFEST_FILE} exists; use `zed add <org>/<name>[@requirement]` to persist a dependency in this project"
             );
@@ -411,7 +415,7 @@ fn select_project(requested: &Path) -> ProjectSelection {
 fn manifest_ancestor(start: &Path) -> Option<PathBuf> {
     let mut current = Some(start);
     while let Some(dir) = current {
-        if dir.join(MANIFEST_FILE).is_file() {
+        if crate::atto_manifest::has_manifest(dir) {
             return Some(dir.to_path_buf());
         }
         current = dir.parent();

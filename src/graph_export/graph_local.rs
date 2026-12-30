@@ -606,12 +606,13 @@ fn discover_local_candidates(
         let resolved =
             crate::local_overrides::resolve(project, root_manifest.modules_dir(), &raw_overrides)?;
         for (key, directory) in resolved {
-            let manifest = read_manifest(&directory).with_context(|| {
-                format!(
-                    "reading local path override `{key}` from {}",
-                    directory.display()
-                )
-            })?;
+            let manifest =
+                crate::config::read_dependency_manifest(&directory).with_context(|| {
+                    format!(
+                        "reading local path override `{key}` from {}",
+                        directory.display()
+                    )
+                })?;
             ensure!(
                 manifest.full_name() == key,
                 "local path override `{key}` points to package `{}` at {}",

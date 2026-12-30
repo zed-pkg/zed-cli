@@ -16,14 +16,12 @@ use zed_interfaces::paths::MANIFEST_FILE;
 /// override to recover here; treat it as an empty table rather than violating
 /// the manifestless contract by requiring a disk manifest.
 pub(crate) fn read(project: &Path) -> Result<BTreeMap<String, String>> {
-    let path = project.join(MANIFEST_FILE);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
-    };
-    let document: toml::Value =
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    if !crate::atto_manifest::has_manifest(project) {
+        return Ok(BTreeMap::new());
+    }
+    let text = crate::config::manifest_text(project)?;
+    let document: toml::Value = toml::from_str(&text)
+        .with_context(|| format!("parsing the manifest in {}", project.display()))?;
     let Some(table) = document
         .get("overrides")
         .and_then(|value| value.get("path"))
@@ -179,7 +177,10 @@ pub(crate) fn resolve(
                     staging.display()
                 );
             }
-            let manifest = canonical.join(MANIFEST_FILE);
+            let manifest = canonical.join(
+                crate::atto_manifest::authority(&canonical)
+                    .map_or(MANIFEST_FILE, |_| crate::atto_manifest::LIBRARY_FILE),
+            );
             let metadata = fs::symlink_metadata(&manifest).with_context(|| {
                 format!(
                     "local path override for `{package}` has no {}",
@@ -187,7 +188,10 @@ pub(crate) fn resolve(
                 )
             })?;
             if !metadata.file_type().is_file() {
-                bail!("local path override for `{package}` must contain a regular {MANIFEST_FILE}");
+                bail!(
+                    "local path override for `{package}` must contain a regular {}",
+                    manifest.display()
+                );
             }
             Ok((package.clone(), canonical))
         })

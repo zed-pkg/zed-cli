@@ -466,7 +466,7 @@ fn project_root(requested: &Path) -> PathBuf {
 
     if let Some(root) = requested
         .ancestors()
-        .find(|candidate| candidate.join(MANIFEST_FILE).is_file())
+        .find(|candidate| crate::atto_manifest::has_manifest(candidate))
     {
         return root.to_path_buf();
     }
@@ -497,7 +497,7 @@ fn unique_nested_project(root: &Path) -> Option<PathBuf> {
         .filter(|entry| entry.file_type().is_dir())
     {
         let candidate = entry.path();
-        if candidate.join(MANIFEST_FILE).is_file()
+        if crate::atto_manifest::has_manifest(candidate)
             || candidate.join(LOCKFILE_FILE).is_file()
             || ops::detect_native_manifest_target(candidate).is_some()
         {
@@ -887,7 +887,7 @@ fn prepare_directories(root: &Path, isolated_home: bool) -> Result<()> {
 }
 
 fn install_declared_tools(root: &Path, cfg: &Config, options: &DevelopArgs) -> Result<()> {
-    if root.join(MANIFEST_FILE).is_file() {
+    if crate::atto_manifest::has_manifest(root) {
         let permissions = ops::InstallPermissions {
             allow_build: options.allow_build,
             allow_native_deps: options.allow_native_deps,

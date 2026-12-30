@@ -807,7 +807,7 @@ pub(super) fn solve_install(
         let resolved =
             crate::local_overrides::resolve(project, manifest.modules_dir(), &raw_overrides)?;
         for (key, directory) in resolved {
-            let local = read_manifest(&directory).with_context(|| {
+            let local = crate::config::read_dependency_manifest(&directory).with_context(|| {
                 format!(
                     "reading local path override `{key}` from {}",
                     directory.display()
