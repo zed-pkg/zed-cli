@@ -30,7 +30,7 @@ name = "zed-hex-pm"
 path = "src/bin/zed-hex.rs"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [lib]
 name = "zed_cli"
