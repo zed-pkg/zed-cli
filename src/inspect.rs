@@ -693,7 +693,18 @@ fn read_bounded_json(path: &Path) -> Result<serde_json::Value> {
 }
 
 fn read_manifest(path: &Path, root: &Path, diagnostics: &mut Vec<Diagnostic>) -> Option<Manifest> {
-    match fs::read_to_string(path) {
+    let text = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match crate::atto_manifest::project_text(root) {
+                Ok(Some(text)) => Ok(text),
+                Ok(None) => Err(error),
+                // Reported as an invalid manifest, because this never parses.
+                Err(_) => Ok(String::new()),
+            }
+        }
+        text => text,
+    };
+    match text {
         Ok(text) => match Manifest::parse(&text) {
             Ok(manifest) => Some(manifest),
             Err(_) => {

@@ -65,6 +65,7 @@ pub(crate) fn init(
     if manifest_path.exists() {
         bail!("{MANIFEST_FILE} already exists in {}", dir.display());
     }
+    crate::atto_manifest::refuse_edit(dir, "it needs no .zpkg.toml, so run `zed install`")?;
     let name = name.unwrap_or_else(|| {
         dir.file_name()
             .map(|n| n.to_string_lossy().to_lowercase().replace(['_', ' '], "-"))
@@ -673,7 +674,11 @@ fn project_ecosystems(project: &Path) -> BTreeSet<Ecosystem> {
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().to_string())
         .collect();
-    detect_ecosystems(names.iter().map(String::as_str))
+    let mut found = detect_ecosystems(names.iter().map(String::as_str));
+    if crate::atto_manifest::authority(project).is_some() {
+        found.insert(Ecosystem::Attolang);
+    }
+    found
 }
 
 /// Names of sibling packages that would suit this project, for a wrong-language
@@ -1991,12 +1996,13 @@ fn install_locked(
                         "dependency `{key}` is both a workspace member and [overrides.path] source; choose one local authority"
                     );
                 }
-                let local_manifest = read_manifest(local_dir).with_context(|| {
-                    format!(
-                        "reading local path override `{key}` from {}",
-                        local_dir.display()
-                    )
-                })?;
+                let local_manifest = crate::config::read_dependency_manifest(local_dir)
+                    .with_context(|| {
+                        format!(
+                            "reading local path override `{key}` from {}",
+                            local_dir.display()
+                        )
+                    })?;
                 if local_manifest.full_name() != key {
                     bail!(
                         "local path override `{key}` points to package `{}` at {}",
@@ -3943,6 +3949,10 @@ const KNOWN_LANGUAGE_TOKENS: &[(&str, Language)] = &[
 ];
 
 pub(crate) fn add(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
+    crate::atto_manifest::refuse_edit(
+        project,
+        "add the package to [dependencies] and run `zed install`",
+    )?;
     let (key, req) = crate::names::parse_spec(spec)?;
     let (org, mut name) = split_key(key)?;
     let req = match req {
@@ -4048,6 +4058,10 @@ pub(crate) fn add(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
 }
 
 pub(crate) fn remove(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
+    crate::atto_manifest::refuse_edit(
+        project,
+        "take the package out of [dependencies] and run `zed install`",
+    )?;
     let (org, name) = split_key(spec)?;
     let mut manifest = read_manifest(project)?;
     if manifest

@@ -509,6 +509,9 @@ fn generated_manifest(
 
 fn is_generated_manifest_path(project: &Path) -> Result<bool> {
     let path = project.join(MANIFEST_FILE);
+    if !path.is_file() {
+        return Ok(false);
+    }
     let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let manifest = Manifest::parse(&text).with_context(|| format!("invalid {}", path.display()))?;
     Ok(is_generated_consumer(&manifest))
@@ -680,7 +683,7 @@ fn select_project(requested: &Path) -> ProjectSelection {
 fn manifest_ancestor(start: &Path) -> Option<PathBuf> {
     let mut current = Some(start);
     while let Some(dir) = current {
-        if dir.join(MANIFEST_FILE).is_file() {
+        if crate::atto_manifest::has_manifest(dir) {
             return Some(dir.to_path_buf());
         }
         current = dir.parent();

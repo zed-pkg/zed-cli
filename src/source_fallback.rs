@@ -1541,12 +1541,21 @@ fn manifest_github_identity_for_package(
 // Only an organization index may introduce a target alias. Repository
 // guesses and global search still require the canonical root package.
 fn indexed_claim(manifest: &Manifest, org: &str, name: &str, identity: &GithubIdentity) -> bool {
-    if manifest.package.name == name {
+    let own_name = manifest.package.wire_name();
+    if own_name == name {
         return manifest_self_claims_github_identity(manifest, org, name, identity);
     }
-    if !manifest_self_claims_github_identity(manifest, org, &manifest.package.name, identity) {
+    if !manifest_self_claims_github_identity(manifest, org, &own_name, identity) {
         return false;
     }
+    // A target shares the project of its manifest.
+    let name = match manifest.package.project.as_deref() {
+        Some(project) => match name.split_once('.') {
+            Some((claimed, target)) if claimed == project => target,
+            _ => return false,
+        },
+        None => name,
+    };
     let mut matches = manifest
         .target_package_names()
         .into_iter()
