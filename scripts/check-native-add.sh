@@ -37,13 +37,29 @@ PATH="" "$zed" add rust:itoa@1.0.18
 grep '8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682' Cargo.lock
 PATH="" "$zed" add rust:ryu@1.0.20
 grep '8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682' Cargo.lock
+PATH="" "$zed" add rust:rand_xorshift@0.3.0
+PATH="" "$zed" add rust:rand_pcg@0.3.1
+python3 - <<'PY'
+import tomllib
+with open('Cargo.lock','rb') as f:
+    nodes = tomllib.load(f)['package']
+shared = [p for p in nodes if p['name'] == 'rand_core']
+assert len(shared) == 1 and shared[0]['version'].startswith('0.6.')
+for p in ('rand_pcg', 'rand_xorshift'):
+    assert next(n for n in nodes if n['name'] == p)['dependencies'] == ['rand_core']
+assert 'rand_core' not in next(n for n in nodes if n['name'] == 'demo')['dependencies']
+PY
+echo 'fn main(){assert!(std::mem::size_of::<rand_pcg::Pcg32>()>0); assert!(std::mem::size_of::<rand_xorshift::XorShiftRng>()>0); println!("{}",itoa::Buffer::new().format(42));}' > src/main.rs
 sha256sum Cargo.toml Cargo.lock > before
+if PATH="" "$zed" add rust:rand_core@0.5.1 2>err; then exit 1; fi
+grep 'incompatible Rust requirements' err
+sha256sum -c before
 if "$zed" add rust:itoa@1.0.17 2>err; then exit 1; fi
 grep 'already declared' err
 if PATH="" ZED_CRATE_OFFLINE=1 "$zed" add rust:other@1.0.0 2>err; then exit 1; fi
 grep 'needs index access' err
 if PATH="" "$zed" add rust:quote@1.0.40 2>err; then exit 1; fi
-grep -E 'requires transitive resolution|unsupported default features' err
+grep -E 'unsupported dependency options|unsupported default features' err
 sha256sum -c before
 "$zed" build rust:demo
 test "$("$zed" exec demo)" = 42

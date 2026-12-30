@@ -1,4 +1,4 @@
-//! Opt-in exact crates.io resolution for standalone projects with independent leaves.
+//! Opt-in exact crates.io resolution for standalone projects with one stable version per crate.
 use super::{LIMIT, read};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -29,7 +29,32 @@ fn checksum(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn select(body: &str, name: &str, version: &str) -> Result<String> {
+use semver::{Version, VersionReq};
+#[derive(Debug)]
+struct Node {
+    version: String,
+    sum: String,
+    deps: BTreeMap<String, VersionReq>,
+}
+fn choose(body: &str, name: &str, req: &VersionReq) -> Result<String> {
+    let mut best = None;
+    for line in body.lines() {
+        let row: Value = serde_json::from_str(line)?;
+        if row["name"] != name || row["yanked"] != false {
+            continue;
+        }
+        let v = Version::parse(row["vers"].as_str().context("invalid sparse version")?)?;
+        if v.pre.is_empty()
+            && v.build.is_empty()
+            && req.matches(&v)
+            && best.as_ref().is_none_or(|b| &v > b)
+        {
+            best = Some(v);
+        }
+    }
+    Ok(best.context("no compatible stable crate")?.to_string())
+}
+fn select(body: &str, name: &str, version: &str) -> Result<Node> {
     let mut found = None;
     for line in body.lines() {
         let row: Value = serde_json::from_str(line)?;
@@ -57,22 +82,47 @@ fn select(body: &str, name: &str, version: &str) -> Result<String> {
                 "unsupported default features"
             );
         }
+        let mut deps = BTreeMap::new();
         for dep in row["deps"].as_array().context("missing dependency list")? {
+            if dep["kind"] == "dev" {
+                continue;
+            }
             ensure!(
-                dep["kind"] == "dev"
-                    || (dep["optional"] == true
-                        && matches!(dep["kind"].as_str(), Some("normal" | "build"))),
-                "requires transitive resolution"
+                matches!(dep["kind"].as_str(), Some("normal" | "build")),
+                "unsupported dependency kind"
+            );
+            if dep["optional"] == true {
+                continue;
+            }
+            ensure!(
+                dep["optional"] == false
+                    && dep["target"].is_null()
+                    && dep["registry"].is_null()
+                    && dep["package"].is_null()
+                    && dep["features"].as_array().is_some_and(Vec::is_empty)
+                    && dep["default_features"].is_boolean(),
+                "unsupported dependency options"
+            );
+            let child = dep["name"].as_str().context("missing dependency name")?;
+            sparse_path(child)?;
+            let req = VersionReq::parse(dep["req"].as_str().context("missing requirement")?)?;
+            ensure!(
+                deps.len() < 128 && deps.insert(child.to_owned(), req).is_none(),
+                "duplicate or excessive dependencies"
             );
         }
         let sum = row["cksum"].as_str().context("missing checksum")?;
         ensure!(checksum(sum), "invalid sparse checksum");
-        found = Some(sum.to_owned());
+        found = Some(Node {
+            version: version.into(),
+            sum: sum.into(),
+            deps,
+        });
     }
     found.context("exact crate version not found")
 }
 
-fn fetch(name: &str, version: &str) -> Result<String> {
+fn fetch(name: &str) -> Result<String> {
     ensure!(
         std::env::var_os("ZED_CRATE_OFFLINE").is_none(),
         "native sparse resolution needs index access"
@@ -92,23 +142,92 @@ fn fetch(name: &str, version: &str) -> Result<String> {
     let mut body = String::new();
     response.take(LIMIT + 1).read_to_string(&mut body)?;
     ensure!(body.len() as u64 <= LIMIT, "sparse response too large");
-    select(&body, name, version)
+    Ok(body)
 }
 
 type Pins = BTreeMap<String, (String, String)>;
+type Graph = BTreeMap<String, Node>;
+struct Resolver<'a, F> {
+    root: &'a str,
+    locked: Pins,
+    active: std::collections::BTreeSet<String>,
+    graph: Graph,
+    fetch: F,
+}
+impl<F: Fn(&str) -> Result<String>> Resolver<'_, F> {
+    fn visit(&mut self, name: &str, req: &VersionReq, depth: usize) -> Result<()> {
+        ensure!(
+            name != self.root && depth < 32 && !self.active.contains(name),
+            "cycle or excessive depth"
+        );
+        if let Some(node) = self.graph.get(name) {
+            ensure!(
+                req.matches(&Version::parse(&node.version)?),
+                "incompatible Rust requirements for {name}"
+            );
+            return Ok(());
+        }
+        ensure!(self.graph.len() + depth < 128, "too many native crates");
+        let body = (self.fetch)(name)?;
+        let version = if let Some((version, _)) = self.locked.get(name) {
+            version.clone()
+        } else {
+            choose(&body, name, req)?
+        };
+        let v = Version::parse(&version)?;
+        ensure!(
+            v.pre.is_empty() && v.build.is_empty() && req.matches(&v),
+            "incompatible Rust requirements for {name}"
+        );
+        let node = select(&body, name, &version)?;
+        drop(body);
+        if let Some((_, sum)) = self.locked.get(name) {
+            ensure!(sum == &node.sum, "dependency checksum drift");
+        }
+        self.active.insert(name.into());
+        for (child, range) in &node.deps {
+            self.visit(child, range, depth + 1)?;
+        }
+        self.active.remove(name);
+        self.graph.insert(name.to_owned(), node);
+        Ok(())
+    }
+}
 
-fn render(root: &str, version: &str, format: i64, pins: &Pins) -> Result<String> {
+fn render(
+    root: &str,
+    version: &str,
+    format: i64,
+    direct: &toml::Table,
+    pins: &Graph,
+) -> Result<String> {
     let mut entries = BTreeMap::new();
     let mut local = format!("[[package]]\nname = \"{root}\"\nversion = \"{version}\"\n");
-    if !pins.is_empty() {
+    if !direct.is_empty() {
         local.push_str(&format!(
             "dependencies = {}\n",
-            serde_json::to_string(&pins.keys().collect::<Vec<_>>())?
+            serde_json::to_string(
+                &direct
+                    .keys()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            )?
         ));
     }
     entries.insert(root, local);
-    for (name, (v, sum)) in pins {
-        entries.insert(name.as_str(),format!("[[package]]\nname = \"{name}\"\nversion = \"{v}\"\nsource = \"{SOURCE}\"\nchecksum = \"{sum}\"\n"));
+    for (name, node) in pins {
+        let mut entry = format!(
+            "[[package]]\nname = \"{name}\"\nversion = \"{}\"\nsource = \"{SOURCE}\"\nchecksum = \"{}\"\n",
+            node.version, node.sum
+        );
+        if !node.deps.is_empty() {
+            entry.push_str(&format!(
+                "dependencies = {}\n",
+                serde_json::to_string(&node.deps.keys().collect::<Vec<_>>())?
+            ));
+        }
+        entries.insert(name.as_str(), entry);
     }
     Ok(format!(
         "version = {format}\n\n{}",
@@ -152,7 +271,13 @@ pub(super) fn add(dir: &Path, raw: &str, name: &str, version: &str) -> Result<()
         .context("invalid dependencies")?;
     ensure!(!deps.contains_key(name), "dependency already declared");
     ensure!(deps.len() < 128, "too many native crates");
-    let mut pins = Pins::new();
+    let mut resolver = Resolver {
+        root: &root,
+        locked: Pins::new(),
+        active: Default::default(),
+        graph: Graph::new(),
+        fetch,
+    };
     let lock = dir.join("Cargo.lock");
     let mut format = 4;
     if let Some(bytes) = read(&lock)? {
@@ -184,23 +309,36 @@ pub(super) fn add(dir: &Path, raw: &str, name: &str, version: &str) -> Result<()
                 .get("checksum")
                 .and_then(|s| s.as_str())
                 .context("missing checksum")?;
+            ensure!(checksum(sum), "dependency pin drift");
+            resolver
+                .locked
+                .insert(id.to_owned(), (v.to_owned(), sum.to_owned()));
+        }
+        for (id, value) in deps.iter() {
+            sparse_path(id)?;
+            let pin = value
+                .as_str()
+                .and_then(|s| s.strip_prefix('='))
+                .context("requires exact locked dependencies")?;
             ensure!(
-                checksum(sum)
-                    && deps.get(id).and_then(|s| s.as_str()) == Some(format!("={v}").as_str()),
+                resolver.locked.get(id).is_some_and(|(v, _)| v == pin),
                 "dependency pin drift"
             );
-            pins.insert(id.to_owned(), (v.to_owned(), sum.to_owned()));
+            resolver.visit(id, &VersionReq::parse(&format!("={pin}"))?, 0)?;
         }
         ensure!(
-            old == render(&root, &root_version, format, &pins)?.parse::<toml::Table>()?,
+            old == render(&root, &root_version, format, deps, &resolver.graph)?
+                .parse::<toml::Table>()?,
             "unsupported or stale lock"
         );
     }
     ensure!(
-        pins.len() == deps.len(),
+        deps.is_empty() || !resolver.graph.is_empty(),
         "requires exact locked dependencies"
     );
     deps.insert(name.to_owned(), toml::Value::String(format!("={version}")));
+    resolver.visit(name, &VersionReq::parse(&format!("={version}"))?, 0)?;
+    let generated = render(&root, &root_version, format, deps, &resolver.graph)?;
     let mut edited = raw.to_owned();
     if let Some(index) = raw.lines().position(|l| l.trim() == "[dependencies]") {
         let offset = raw
@@ -216,9 +354,8 @@ pub(super) fn add(dir: &Path, raw: &str, name: &str, version: &str) -> Result<()
         edited.parse::<toml::Table>()? == doc,
         "unsupported manifest edit"
     );
-    pins.insert(name.into(), (version.into(), fetch(name, version)?));
     fs::write(dir.join("Cargo.toml"), edited)?;
-    fs::write(lock, render(&root, &root_version, format, &pins)?)?;
+    fs::write(lock, generated)?;
     Ok(())
 }
 
@@ -226,6 +363,41 @@ pub(super) fn add(dir: &Path, raw: &str, name: &str, version: &str) -> Result<()
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn shared_graph() -> Result<()> {
+        let index = |name: &str| -> Result<String> {
+            let mut deps = vec![];
+            if name != "shared" {
+                let child = if name == "looped" { name } else { "shared" };
+                deps.push(json!({"kind":"normal","optional":false,"name":child,"req":"^1","features":[],"default_features":true}));
+            }
+            Ok(["1.0.0","1.2.0","1.1.0","1.4.0","2.0.0","1.5.0-alpha"].map(|v|json!({"name":name,"vers":v,"yanked":v=="1.4.0","cksum":"a".repeat(64),"features":{},"deps":deps}).to_string()).join("\n"))
+        };
+        let mut r = Resolver {
+            root: "demo",
+            graph: Graph::new(),
+            locked: Pins::new(),
+            active: Default::default(),
+            fetch: index,
+        };
+        let req = VersionReq::parse("^1")?;
+        for id in ["left", "right"] {
+            r.visit(id, &req, 0)?;
+        }
+        assert_eq!(r.graph.len(), 3);
+        assert_eq!(r.graph["shared"].version, "1.2.0");
+        assert!(r.visit("shared", &VersionReq::parse("^2")?, 0).is_err());
+        assert!(r.visit("looped", &req, 0).is_err());
+        r.graph.clear();
+        r.locked
+            .insert("shared".into(), ("1.0.0".into(), "a".repeat(64)));
+        r.visit("left", &req, 0)?;
+        assert_eq!(r.graph["shared"].version, "1.0.0");
+        r.graph.clear();
+        r.locked.get_mut("shared").unwrap().1 = "b".repeat(64);
+        assert!(r.visit("left", &req, 0).is_err());
+        Ok(())
+    }
     #[test]
     fn path_layout() -> Result<()> {
         for (name, expected) in [
@@ -246,7 +418,7 @@ mod tests {
         let sum = "a".repeat(64);
         let row = json!({"name":"itoa","vers":"1.0.18","yanked":false,"cksum":sum,"features":{},"deps":[{"kind":"dev"},{"kind":"normal","optional":true}]});
         let run = |s: &str| select(s, "itoa", "1.0.18");
-        assert_eq!(run(&row.to_string())?, sum);
+        assert_eq!(run(&row.to_string())?.sum, sum);
         assert!(run(&format!("{row}\n{row}")).is_err());
         for (key, value) in [
             ("v", json!(3)),
