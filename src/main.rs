@@ -35,7 +35,28 @@ use zed_cli::tree;
 use zed_cli::update;
 use zed_cli::validation;
 
+/// Windows gives the main thread 1 MiB, which building the command tree no
+/// longer fits in. Other systems give it 8 MiB.
+const STACK_SIZE: usize = 8 * 1024 * 1024;
+
 fn main() {
+    let finished = std::thread::Builder::new()
+        .name("zed".to_string())
+        .stack_size(STACK_SIZE)
+        .spawn(start)
+        .map(std::thread::JoinHandle::join);
+    match finished {
+        Ok(Ok(())) => {}
+        // The panic has already been printed.
+        Ok(Err(_)) => std::process::exit(101),
+        Err(error) => {
+            eprintln!("error: cannot start: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn start() {
     let args = std::env::args_os().collect::<Vec<_>>();
     zed_cli::cli_model::prepare_environment(&args);
     if let Err(error) = zed_cli::flags::normalize_global_boolean_environment(&args) {
