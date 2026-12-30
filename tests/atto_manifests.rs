@@ -57,6 +57,11 @@ impl World {
             &format!("{folder}/.atto.pkg.toml"),
             &atto(&format!("@acme.net.{name}"), ""),
         );
+        self.commit(&folder, version);
+        self.ok(&folder, &["publish"]);
+    }
+
+    fn commit(&self, folder: &str, version: &str) {
         for args in [
             &["init", "-q"][..],
             &[
@@ -80,13 +85,12 @@ impl World {
             &["-c", "tag.gpgsign=false", "tag", &format!("v{version}")],
         ] {
             let status = Command::new("git")
-                .current_dir(self.0.path().join(&folder))
+                .current_dir(self.0.path().join(folder))
                 .args(args)
                 .status()
                 .unwrap();
             assert!(status.success(), "git {args:?}");
         }
-        self.ok(&folder, &["publish"]);
     }
 
     fn installed(&self, project: &str, name: &str) -> bool {
@@ -181,4 +185,92 @@ fn zed_does_not_edit_an_atto_manifest() {
         text
     );
     assert!(!Path::new(&app).join(".zpkg.toml").exists());
+}
+
+const REPOSITORY: &str =
+    "[package.repository]\nvcs = \"git\"\nurl = \"https://example.invalid/acme/net\"\n";
+
+#[test]
+fn an_atto_package_is_published_and_installed_without_a_zpkg_manifest() {
+    let world = World::new();
+    world.publish("low", "1.0.0");
+    world.write(
+        "lib/.atto.pkg.toml",
+        &atto(
+            "@acme.net.http",
+            &format!("{REPOSITORY}[namespaces]\ndefault = \"src/lib.atto\"\n[dependencies]\n\"@acme.net.low\" = {{ path = \"../low\", version = \"1.0.0\" }}\n"),
+        ),
+    );
+    world.write("low/.atto.pkg.toml", &atto("@acme.net.low", ""));
+    world.write("lib/src/lib.atto", "pub fnc x() {}\n");
+    world.write("lib/src/draft.atto", "\n");
+    world.write("lib/.env", "SECRET=1\n");
+    world.write("lib/.atto.ignore", "draft.atto\n");
+    world.write("lib/LICENSE", "MIT\n");
+    world.commit("lib", "1.0.0");
+    let text = world.ok("lib", &["publish"]);
+    assert!(text.contains("public namespaces: default"), "{text}");
+    assert!(!world.0.path().join("lib/.zpkg.toml").exists());
+
+    world.write(
+        "app/.atto.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@acme.net.http\" = \"1.0.0\"\n",
+        ),
+    );
+    world.ok("app", &["install"]);
+    let http = world.0.path().join("app/zed_modules/acme/net.http");
+    let mut files: Vec<_> = fs::read_dir(&http)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(files, [".atto.pkg.toml", ".zpkg.toml", "LICENSE", "src"]);
+    assert!(!http.join("src/draft.atto").exists());
+    let manifest = fs::read_to_string(http.join(".zpkg.toml")).unwrap();
+    assert!(
+        manifest.contains("\"@acme.net.low\" = \"=1.0.0\""),
+        "{manifest}"
+    );
+    assert!(!manifest.contains("overrides"), "{manifest}");
+    assert!(
+        world.installed("app", "net.low"),
+        "what the library needs comes from the registry"
+    );
+}
+
+#[test]
+fn a_package_that_others_could_not_use_is_not_published() {
+    let world = World::new();
+    let library = |rest: &str| (".atto.pkg.toml", atto("@acme.net.http", rest));
+    let public = format!("{REPOSITORY}[namespaces]\ndefault = \"lib.atto\"\n");
+    for (at, (file, text), message) in [
+        (0, library(REPOSITORY), "[namespaces] lists nothing"),
+        (
+            1,
+            library("[namespaces]\ndefault = \"lib.atto\"\n"),
+            "names its repository",
+        ),
+        (
+            2,
+            library(&format!(
+                "{public}[dependencies]\n\"@acme.net.low\" = {{ path = \"low\" }}\n"
+            )),
+            "gives a version for @acme.net.low",
+        ),
+        (
+            3,
+            (".atto.cli.toml", atto("http", REPOSITORY)),
+            "needs a full name",
+        ),
+    ] {
+        let folder = format!("p{at}");
+        world.write(&format!("{folder}/{file}"), &text);
+        for command in ["pack", "publish"] {
+            let out = world.zed(&folder, &[command]);
+            assert!(!out.status.success(), "{message}");
+            assert!(said(&out).contains(message), "{command}: {}", said(&out));
+        }
+    }
 }

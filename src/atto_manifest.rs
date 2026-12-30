@@ -109,6 +109,60 @@ pub(crate) fn library_text(dir: &Path) -> Result<Option<String>> {
     library.to_zed(dependencies, BTreeMap::new()).map(Some)
 }
 
+/// The manifest that a published package carries as its `.zpkg.toml`. None when
+/// the folder has no Atto manifest that counts.
+pub(crate) fn publish_text(dir: &Path) -> Result<Option<String>> {
+    if authority(dir).is_none() {
+        return Ok(None);
+    }
+    let mut packages = read_packages(dir)?;
+    let package = packages.remove(0);
+    if let Some(other) = packages.first() {
+        bail!(
+            "{} has {} and {}; Zed cannot publish one of several packages in a folder yet",
+            dir.display(),
+            package.file,
+            other.file
+        );
+    }
+    let file = package.file;
+    if let Name::Local(_) = package.name {
+        bail!("{file}: a published package needs a full name, such as \"@org.project.package\"");
+    }
+    ensure!(
+        package.version.is_some(),
+        "{file}: a published package needs a version"
+    );
+    ensure!(
+        package.about.contains_key("repository"),
+        "{file}: a published package names its repository:\n\n[package.repository]\nvcs = \"git\"\nurl = \"https://github.com/<owner>/<repository>\"\n"
+    );
+    ensure!(
+        file != LIBRARY_FILE || !package.namespaces.is_empty(),
+        "{file}: [namespaces] lists nothing, so nobody could import this library; add for example\n\n[namespaces]\ndefault = \"src/lib.atto\"\n"
+    );
+    let dependencies = package
+        .dependencies
+        .iter()
+        .map(|(name, dependency)| {
+            ensure!(
+                dependency.version.is_some(),
+                "{file}: a published package gives a version for {name}, next to the path"
+            );
+            Ok((name.clone(), dependency.requirement()))
+        })
+        .collect::<Result<_>>()?;
+    package.to_zed(dependencies, BTreeMap::new()).map(Some)
+}
+
+/// What other packages can import from the library in this folder.
+pub(crate) fn public_namespaces(dir: &Path) -> Result<Vec<String>> {
+    if authority(dir) != Some(LIBRARY_FILE) {
+        return Ok(Vec::new());
+    }
+    Ok(read_library(dir)?.namespaces)
+}
+
 struct Package {
     file: &'static str,
     /// `[package]`, or `[project]` in manifests from before the rename.
@@ -116,6 +170,7 @@ struct Package {
     name: Name,
     version: Option<String>,
     dependencies: BTreeMap<String, Dependency>,
+    namespaces: Vec<String>,
 }
 
 enum Name {
@@ -307,6 +362,8 @@ fn parse(file: &'static str, text: &str) -> Result<Package> {
             "[package].version `{version}` is not MAJOR.MINOR.PATCH"
         );
     }
+    let namespaces = table("namespaces")?.unwrap_or_default();
+    let namespaces = namespaces.into_iter().map(|(name, _)| name).collect();
     let ranges_allowed = APP_FILES.contains(&file);
     let dependencies = table("dependencies")?
         .unwrap_or_default()
@@ -323,6 +380,7 @@ fn parse(file: &'static str, text: &str) -> Result<Package> {
         name,
         version,
         dependencies,
+        namespaces,
     })
 }
 

@@ -330,6 +330,15 @@ pushes it to GHCR (`ghcr.io/{owner}/{repo}:{tag}`) so it appears on
 has no native Zed package type; OCI artifacts are the supported surface
 until one exists. Opt out with `[package.artifacts] github_packages = false`.
 
+### AttoLang projects
+
+A project with `.atto.pkg.toml`, `.atto.toml` (or `.atto.app.toml`), `.atto.cli.toml` or `.atto.daemon.toml` needs no `.zpkg.toml`. If there is one, only that counts.
+
+- `zed install` takes the `[dependencies]` of all these manifests. `"1.4.2"` means exactly that version, and only an app may write a range.
+- `zed pack` and `zed publish` need a full name such as `@org.project.package`, a `[package.repository]` and, for a library, at least one entry in `[namespaces]`.
+- `.atto.ignore` (or `.atto.ignore.txt`) lists files to leave out, in the syntax of `.gitignore`. Files that often hold secrets, such as `.env`, are always left out.
+- Zed doesn't edit these manifests: add a dependency by hand, then run `zed install`.
+
 ### First install without `.zpkg.toml`
 
 `zed install` accepts package specs in an existing repository or folder:

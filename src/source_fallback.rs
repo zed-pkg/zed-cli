@@ -1149,7 +1149,7 @@ fn repack_tag_archive(
     let staging = tempfile::tempdir().context("tag archive staging directory")?;
     let tree = staging.path().join("tree");
     extract_tag_archive(raw, &tree)?;
-    let manifest = crate::config::read_manifest(&tree)
+    let manifest = crate::config::read_publish_manifest(&tree)
         .context("GitHub tag archive has no valid package manifest")?;
     let declared = &manifest.package;
     let claimed = declared.is(org, name)

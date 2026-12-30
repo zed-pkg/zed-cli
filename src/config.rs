@@ -505,6 +505,16 @@ pub(crate) fn manifest_text(project: &Path) -> Result<String> {
     }
 }
 
+/// The manifest as it is published. It differs from [`read_manifest`] for Atto
+/// projects only: there an install also takes what is used by path.
+pub(crate) fn read_publish_manifest(project: &Path) -> Result<Manifest> {
+    match crate::atto_manifest::publish_text(project)? {
+        Some(text) => Manifest::parse(&text)
+            .with_context(|| format!("invalid manifest in {}", project.display())),
+        None => read_manifest(project),
+    }
+}
+
 /// The manifest of a package that is used from its own folder, and not from the
 /// registry. Of several Atto packages in that folder, it is the library.
 pub(crate) fn read_dependency_manifest(directory: &Path) -> Result<Manifest> {
