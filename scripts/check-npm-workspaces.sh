@@ -51,7 +51,17 @@ check() {
     node <<'JS'
 const assert = require('node:assert/strict')
 const lock = require('./package-lock.json')
-assert.deepEqual(Object.keys(lock.packages).filter(x=>x.endsWith('/ms')), ['node_modules/ms'])
+const slots = Object.keys(lock.packages).filter(x=>x.endsWith('/ms')).sort()
+const nested = 'node_modules/debug/node_modules/ms'
+if (lock.packages['node_modules/debug']) {
+  assert.deepEqual(slots, [nested,'node_modules/ms'])
+  assert.equal(lock.packages[nested].version, '2.0.0')
+  assert.equal(lock.packages[nested].dev, true)
+  assert.equal(require('./'+nested+'/package.json').version, '2.0.0')
+  assert.equal(require('ms/package.json').version, '2.1.3')
+} else {
+  assert.deepEqual(slots, ['node_modules/ms'])
+}
 assert.equal(require('app'), require('ms'))
 assert.equal(require('app')('42s'),42000)
 JS
