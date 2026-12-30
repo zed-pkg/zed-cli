@@ -114,7 +114,7 @@ fn prepare_registry_target(
 }
 
 pub fn run(project: &Path, cfg: &Config, opts: &R2gOptions) -> Result<()> {
-    let manifest = read_manifest(project)?;
+    let manifest = crate::config::read_publish_manifest(project)?;
     let full = manifest.full_name();
 
     // 1. A throwaway UUID-v4 workspace under the user's home directory

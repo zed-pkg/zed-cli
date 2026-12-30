@@ -3,6 +3,7 @@
 
 pub mod asdf_environment;
 mod atto_manifest;
+mod atto_pack;
 pub mod attolang;
 pub mod auth;
 pub mod binary_archive;

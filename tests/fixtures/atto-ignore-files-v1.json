@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "feature": "ignore-files-v1",
+  "status": "target-not-backend-proof",
+  "names": [".atto.ignore", ".atto.ignore.txt"],
+  "cases": [
+    { "id": "comments-and-blanks", "lines": ["# a.atto", "", "b.atto"], "ignored": ["b.atto"], "kept": ["a.atto", "# a.atto"] },
+    { "id": "no-slash-any-depth", "lines": ["*.tmp"], "ignored": ["a.tmp", "src/deep/b.tmp"], "kept": ["a.tmp.atto"] },
+    { "id": "folder-any-depth", "lines": ["gen/"], "ignored": ["gen/a.atto", "src/gen/x/b.atto"], "kept": ["src/gen", "src/general/a.atto"] },
+    { "id": "leading-slash-is-root", "lines": ["/gen/"], "ignored": ["gen/a.atto"], "kept": ["src/gen/a.atto"] },
+    { "id": "inner-slash-is-root", "lines": ["src/gen"], "ignored": ["src/gen/a.atto"], "kept": ["lib/src/gen/a.atto"] },
+    { "id": "star-stops-at-slash", "lines": ["src/*.atto"], "ignored": ["src/a.atto"], "kept": ["src/x/a.atto"] },
+    { "id": "question-mark", "lines": ["v?.atto"], "ignored": ["v1.atto"], "kept": ["v.atto", "v12.atto"] },
+    { "id": "class", "lines": ["v[0-3].atto", "w[!a].atto"], "ignored": ["v2.atto", "wb.atto"], "kept": ["v4.atto", "wa.atto"] },
+    { "id": "double-star-front", "lines": ["**/tmp/x.atto"], "ignored": ["tmp/x.atto", "a/b/tmp/x.atto"], "kept": ["a/tmp/y.atto"] },
+    { "id": "double-star-middle", "lines": ["docs/**/draft-*.md"], "ignored": ["docs/draft-1.md", "docs/a/b/draft-2.md"], "kept": ["docs/a/final.md", "draft-1.md"] },
+    { "id": "double-star-end", "lines": ["out/**"], "ignored": ["out/a", "out/b/c"], "kept": ["src/out/a"] },
+    { "id": "take-back-in", "lines": ["*.md", "!guide.md"], "ignored": ["a.md"], "kept": ["guide.md", "docs/guide.md"] },
+    { "id": "last-match-wins", "lines": ["!a.md", "*.md"], "ignored": ["a.md"], "kept": ["a.atto"] },
+    { "id": "not-below-an-ignored-folder", "lines": ["docs/", "!docs/guide.md"], "ignored": ["docs/guide.md"], "kept": ["guide.md"] },
+    { "id": "take-back-in-with-folder-content", "lines": ["docs/*", "!docs/guide.md"], "ignored": ["docs/a.md"], "kept": ["docs/guide.md"] },
+    { "id": "escaped-first-character", "lines": ["\\#a.atto", "\\!b.atto"], "ignored": ["#a.atto", "!b.atto"], "kept": ["a.atto", "b.atto"] },
+    { "id": "letter-case", "lines": ["Gen/"], "ignored": ["Gen/a.atto"], "kept": ["gen2/a.atto", "GEN2/a.atto"] },
+    { "id": "dot-is-literal", "lines": ["a.b"], "ignored": ["a.b"], "kept": ["axb"] },
+    { "id": "trailing-spaces", "lines": ["a.atto  "], "ignored": ["a.atto"], "kept": ["b.atto"] }
+  ]
+}

@@ -221,7 +221,7 @@ pub fn install_with_permissions(
 /// person replaces the inferred identity and removes the marker. Installation
 /// remains useful immediately; accidental registry publication fails closed.
 pub fn ensure_publishable(project: &Path) -> Result<()> {
-    let manifest = config::read_manifest(project)?;
+    let manifest = config::read_publish_manifest(project)?;
     if is_non_publishable_generated(&manifest) {
         bail!(
             "{} is an auto-generated local consumer manifest and cannot be published; edit [package] identity/repository metadata and remove the `{GENERATED_MARKER}` keyword first",

@@ -238,7 +238,11 @@ fn warn_publish_ignore_sources(project: &Path, manifest: &Manifest) -> Result<()
 }
 
 fn with_pack_guard<T>(project: &Path, action: impl FnOnce() -> Result<T>) -> Result<T> {
-    let manifest = config::read_manifest(project)?;
+    let manifest = config::read_publish_manifest(project)?;
+    let namespaces = crate::atto_manifest::public_namespaces(project)?;
+    if !namespaces.is_empty() {
+        println!("public namespaces: {}", namespaces.join(", "));
+    }
     warn_publish_ignore_sources(project, &manifest)?;
     let manifest = crate::pack_guard::harden_manifest(manifest);
     let manifest = crate::pack_inputs::harden_manifest(manifest);

@@ -403,6 +403,12 @@ pub fn pack_format(
     out_dir: Option<&Path>,
     format: ArtifactFormat,
 ) -> Result<PackResult> {
+    let output = out_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| project.join(PACK_OUT_DIR));
+    if let Some(staged) = crate::atto_pack::stage(project, &output)? {
+        return pack_format_with_ignore_rules(staged.path(), manifest, Some(&output), format, &[]);
+    }
     let ignore_rules = crate::publish_ignore::read_rules(project)?;
     pack_format_with_ignore_rules(project, manifest, out_dir, format, &ignore_rules)
 }
