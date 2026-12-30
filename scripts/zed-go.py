@@ -204,14 +204,14 @@ def publish(directory, key, data, shared):
             pass
 
 
-def select_versions(root_name, deps, load):
+def select_versions(root_name, deps, load, *, members=(), extra=()):
     # Full graph, stable and pinned pseudo-versions. Even a superseded version can
     # introduce requirements, so expand each distinct pair exactly once.
-    queue = list(sorted(deps.items()))
+    queue = sorted(set(deps.items()).union(extra))
     visited = set()
     selected = {}
     for path, pin in queue:
-        require(path != root_name, "dependency on main module unsupported")
+        require(path != root_name and path not in members, "dependency on main module unsupported")
         if (path, pin) in visited:
             continue
         require(len(visited) < 128, "too many module versions")
@@ -224,7 +224,7 @@ def select_versions(root_name, deps, load):
     return selected
 
 
-def materialize(root, root_name, deps, sums, offline, cache, shared, cmd):
+def materialize(root, root_name, deps, sums, offline, cache, shared, cmd, *, members=(), extra=()):
     proxy = root / "proxy"
     proxy.mkdir()
     remaining = 64*MIB
@@ -266,7 +266,7 @@ def materialize(root, root_name, deps, sums, offline, cache, shared, cmd):
             publish(cache, key, mod, shared)
         return edges
 
-    selected = select_versions(root_name, deps, load)
+    selected = select_versions(root_name, deps, load, members=members, extra=extra)
     if cmd is not None:
         owners = [p for p in selected if cmd == p or cmd.startswith(p + "/")]
         require(len(owners) == 1 and selected[owners[0]] == deps.get(owners[0]),
@@ -284,14 +284,83 @@ def materialize(root, root_name, deps, sums, offline, cache, shared, cmd):
     return proxy, selected
 
 
+def workspace(raw):
+    # Only direct child directories. No ancestor lookup or toolchain switching.
+    version = None
+    paths = set()
+    block = False
+    for line in raw.decode().splitlines():
+        row = line.partition("//")[0].split()
+        if not row:
+            continue
+        if not block and row[0] == "go":
+            require(not version and len(row) == 2 and re.fullmatch(r"1\.[0-9]{1,3}(?:\.[0-9]{1,3})?", row[1]),
+                    "bad workspace go version")
+            version = row[1]
+        elif not block and row == ["use", "("]:
+            block = True
+        elif block and row == [")"]:
+            block = False
+        else:
+            if not block:
+                require(row[0] == "use", "unsupported go.work directive")
+                row = row[1:]
+            require(len(row) == 1 and re.fullmatch(r"\./[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", row[0]),
+                    "unsupported workspace path")
+            require(row[0] not in paths and len(paths) < 32, "duplicate or excessive workspace members")
+            paths.add(row[0])
+    require(version and not block and paths, "invalid go.work")
+
+    def go_key(v):
+        parts = tuple(map(int, v.split(".")))
+        return parts + (0,) * (3 - len(parts))
+
+    require(go_key(version) >= (1, 18, 0), "unsupported workspace version")
+    members, direct, requirements, sums = set(), {}, set(), {}
+
+    def merge_sums(path, directory=None):
+        try:
+            data = read(path, directory=directory)
+        except FileNotFoundError:
+            return
+        for key, digest in pins(data, {}).items():
+            require(sums.setdefault(key, digest) == digest, "conflicting workspace checksums")
+            require(len(sums) <= 16384, "too many workspace checksums")
+
+    merge_sums("go.work.sum")
+    for path in sorted(paths):
+        fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            name, deps, minimum = parse_mod(read("go.mod", directory=fd))
+            require(name not in members, "duplicate workspace module")
+            require(go_key(minimum) <= go_key(version), "workspace go version too low")
+            members.add(name)
+            merge_sums("go.sum", fd)
+        finally:
+            os.close(fd)
+        for dep, pin in deps.items():
+            requirements.add((dep, pin))
+            if dep not in direct or version_key(pin) > version_key(direct[dep]):
+                direct[dep] = pin
+    require(members.isdisjoint(direct), "local workspace dependency unsupported")
+    require(all((p, v + "/go.mod") in sums for p, v in requirements), "missing workspace go.mod pin")
+    combined = "".join(f"{p} {v} {digest}\n" for (p, v), digest in sorted(sums.items())).encode()
+    require(len(combined) <= 4*MIB, "workspace sums too large")
+    return min(members), direct, version, combined, members, requirements
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--install", metavar="MODULE/CMD")
     args = parser.parse_args()
-    require(not Path("go.work").exists(), "workspaces unsupported")
-    mod, raw_sums = read("go.mod"), read("go.sum")
-    root_name, deps, go_version = parse_mod(mod)
+    if os.path.lexists("go.work"):
+        require(not os.path.lexists("go.mod"), "workspace root module unsupported")
+        root_name, deps, go_version, raw_sums, members, extra = workspace(read("go.work"))
+    else:
+        raw_sums = read("go.sum")
+        root_name, deps, go_version = parse_mod(read("go.mod"))
+        members, extra = (), ()
     require(deps, "no requirements")
     sums = pins(raw_sums, deps)
     cmd = args.install
@@ -301,7 +370,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         with cache_directory(args.offline) as (cache, shared):
-            proxy, selected = materialize(root, root_name, deps, sums, args.offline, cache, shared, cmd)
+            proxy, selected = materialize(root, root_name, deps, sums, args.offline, cache, shared, cmd,
+                                          members=members, extra=extra)
         if cmd is None:
             return
         # Pin the complete selection in a private build manifest. The user's

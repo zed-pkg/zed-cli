@@ -60,8 +60,10 @@ pub fn run(root: &Path, mode: &str, bin: Option<&str>, offline: bool) -> Result<
         .into_iter()
         .find(|(name, _)| *name == kind)
         .context("unknown ecosystem")?;
-    for file in files {
-        ensure!(present(root, file)?, "missing required {file}");
+    if kind != "go" || !present(root, "go.work")? {
+        for file in files {
+            ensure!(present(root, file)?, "missing required {file}");
+        }
     }
     match kind {
         "npm" => {
