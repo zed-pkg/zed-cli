@@ -7,7 +7,7 @@ use std::{collections::VecDeque, io::Write, path::Path, time::Duration};
 
 // Reserve all direct slots before visiting transitive requirements. Reuse the
 // nearest visible match, hoist new names and nest incompatible versions.
-fn resolve(project: &Value, mut fetch: impl FnMut(&str) -> Result<Value>) -> Result<Value> {
+fn candidate(project: &Value, fetch: &mut impl FnMut(&str) -> Result<Value>) -> Result<Value> {
     check_root(project)?;
     if let (Some(prod), Some(dev)) = (
         project["dependencies"].as_object(),
@@ -91,6 +91,76 @@ fn resolve(project: &Value, mut fetch: impl FnMut(&str) -> Result<Value>) -> Res
             packages.insert(slot, entry);
         }
     }
+    Ok(lock)
+}
+
+fn resolve(project: &Value, mut fetch: impl FnMut(&str) -> Result<Value>) -> Result<Value> {
+    finish(project, candidate(project, &mut fetch)?)
+}
+
+// Work on a private manifest. Rebuild after reserving each wave of root slots.
+fn auto_peers(project: &mut Value, mut fetch: impl FnMut(&str) -> Result<Value>) -> Result<Value> {
+    let mut staged = project.clone();
+    for round in 0..=8 {
+        let lock = candidate(&staged, &mut fetch)?;
+        let mut missing = std::collections::BTreeMap::<String, Vec<&str>>::new();
+        let mut edges = 0;
+        for (slot, item) in lock["packages"].as_object().context("missing packages")? {
+            let Some(peers) = item.get("peerDependencies") else {
+                continue;
+            };
+            let peers = peers.as_object().context("invalid peers")?;
+            edges += peers.len();
+            ensure!(edges <= 4096 && peers.len() <= 256, "too many peers");
+            for (name, range) in peers {
+                ensure!(
+                    graph::valid(name)
+                        && !slot.ends_with(&format!("/node_modules/{name}"))
+                        && slot != &format!("node_modules/{name}")
+                        && item["dependencies"].get(name).is_none(),
+                    "invalid peer edge"
+                );
+                let spec = range.as_str().context("invalid peer requirement")?;
+                graph::satisfies(spec, "0.0.0")?;
+                if staged["dependencies"].get(name).is_none()
+                    && staged["devDependencies"].get(name).is_none()
+                {
+                    missing.entry(name.clone()).or_default().push(spec);
+                }
+            }
+        }
+        if missing.is_empty() {
+            let verified = finish(&staged, lock)?;
+            *project = staged;
+            return Ok(verified);
+        }
+        ensure!(
+            round < 8 && missing.len() <= 32,
+            "automatic peer limit exceeded"
+        );
+        for (name, ranges) in missing {
+            let doc = fetch(&name)?;
+            ensure!(doc["name"] == name.as_str(), "peer identity mismatch");
+            let versions = doc["versions"]
+                .as_object()
+                .context("missing peer versions")?;
+            let version = versions
+                .keys()
+                .filter(|v| {
+                    ranges
+                        .iter()
+                        .all(|spec| graph::satisfies(spec, v).unwrap_or(false))
+                })
+                .filter_map(|v| Version::parse(v).ok())
+                .max()
+                .with_context(|| format!("no compatible peer for {name}"))?;
+            staged["dependencies"][&name] = json!(version.to_string());
+        }
+    }
+    anyhow::bail!("automatic peer limit exceeded")
+}
+
+fn finish(project: &Value, mut lock: Value) -> Result<Value> {
     graph::plan(project, &lock)?;
     // A direct development pin may also satisfy a production edge. Mark
     // development-only slots after computing the complete runtime closure.
@@ -145,6 +215,10 @@ pub fn generate_lock() -> Result<()> {
 }
 
 pub(crate) fn verified_lock(project: &Value) -> Result<Vec<u8>> {
+    verify(&mut project.clone(), false)
+}
+
+pub(super) fn verify(project: &mut Value, auto: bool) -> Result<Vec<u8>> {
     ensure!(
         std::env::var_os("ZED_NPM_OFFLINE").is_none(),
         "lock generation requires registry access"
@@ -154,7 +228,11 @@ pub(crate) fn verified_lock(project: &Value) -> Result<Vec<u8>> {
         .timeout(Duration::from_secs(30))
         .build()?;
     let mut budget = 32usize << 20;
-    let lock = resolve(project, |name| {
+    let mut cache = std::collections::BTreeMap::<String, Vec<u8>>::new();
+    let fetch = |name: &str| -> Result<Value> {
+        if let Some(data) = cache.get(name) {
+            return Ok(serde_json::from_slice(data)?);
+        }
         let response = client
             .get(format!(
                 "https://registry.npmjs.org/{}",
@@ -169,8 +247,15 @@ pub(crate) fn verified_lock(project: &Value) -> Result<Vec<u8>> {
         );
         let data = bounded(response, (4 << 20).min(budget as u64))?;
         budget -= data.len();
-        Ok(serde_json::from_slice(&data)?)
-    })?;
+        let doc = serde_json::from_slice(&data)?;
+        cache.insert(name.into(), data);
+        Ok(doc)
+    };
+    let lock = if auto {
+        auto_peers(project, fetch)?
+    } else {
+        resolve(project, fetch)?
+    };
     let mut bytes = serde_json::to_vec_pretty(&lock)?;
     bytes.push(b'\n');
     ensure!(bytes.len() <= 1 << 20, "lock too large");
@@ -269,6 +354,38 @@ mod tests {
         ] {
             assert!(resolve(&invalid, fetch).is_err());
         }
+    }
+
+    #[test]
+    fn automatic_peer_intersection_and_chain() -> Result<()> {
+        let fetch = |name: &str| {
+            let mut doc = registry(name)?;
+            for item in doc["versions"].as_object_mut().unwrap().values_mut() {
+                item.as_object_mut().unwrap().remove("dependencies");
+                match name {
+                    "a" => item["peerDependencies"] = json!({"host":"^1.8.0"}),
+                    "b" => item["peerDependencies"] = json!({"host":"~1.9.0"}),
+                    "host" => item["peerDependencies"] = json!({"child":"2.0.0"}),
+                    "bad" => item["peerDependencies"] = json!({"host":"2.0.0"}),
+                    _ => {}
+                }
+            }
+            Ok::<_, anyhow::Error>(doc)
+        };
+        let mut p = json!({"dependencies":{"a":"1.9.0","b":"2.0.0"}});
+        let lock = auto_peers(&mut p, fetch)?;
+        assert_eq!(p["dependencies"]["host"], "1.9.0");
+        assert_eq!(p["dependencies"]["child"], "2.0.0");
+        assert_eq!(resolve(&p, fetch)?, lock);
+        for mut conflict in [
+            json!({"dependencies":{"a":"1.9.0","bad":"2.0.0"}}),
+            json!({"dependencies":{"a":"1.9.0"},"devDependencies":{"host":"2.0.0"}}),
+        ] {
+            let before = conflict.clone();
+            assert!(auto_peers(&mut conflict, fetch).is_err());
+            assert_eq!(conflict, before);
+        }
+        Ok(())
     }
 
     #[test]

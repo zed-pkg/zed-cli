@@ -5,7 +5,7 @@ mod cache;
 mod graph;
 mod resolve;
 pub use resolve::generate_lock;
-pub(crate) use resolve::verified_lock;
+
 use serde_json::Value;
 
 use std::{fs, io::Read, path::Path, time::Duration};
@@ -176,15 +176,21 @@ fn verified_source(pkg: &graph::Package<'_>) -> Result<(String, Vec<u8>)> {
 // no existing package entry, including source and integrity, would change.
 pub(crate) fn extend_lock(
     original: &Value,
-    project: &Value,
+    project: &mut Value,
     old: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
+    let auto = match std::env::var_os("ZED_NPM_AUTO_PEERS") {
+        None => false,
+        Some(value) if value == "1" => true,
+        Some(value) if value == "0" => false,
+        _ => anyhow::bail!("expected ZED_NPM_AUTO_PEERS=0 or 1"),
+    };
     let Some(bytes) = old else {
-        return verified_lock(project);
+        return resolve::verify(project, auto);
     };
     let previous: Value = serde_json::from_slice(bytes)?;
     graph::plan(original, &previous)?;
-    let pins = verified_lock(project)?;
+    let pins = resolve::verify(project, auto)?;
     let next: Value = serde_json::from_slice(&pins)?;
     let mut projected = next.clone();
     let entries = projected["packages"]

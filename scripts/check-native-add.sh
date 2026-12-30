@@ -24,10 +24,42 @@ mv clean package-lock.json
 PATH="" "$zed" add npm:debug@2.6.9
 node -e 'const a=require("node:assert/strict"); const lock=require("./package-lock.json"); a.deepEqual(lock.packages["node_modules/ms"],JSON.parse(require("fs").readFileSync("first")).packages["node_modules/ms"])'
 sha256sum package*.json > before
+if PATH="" "$zed" add npm:redux-thunk@3.1.0 2>err; then exit 1; fi
+grep 'requires an explicit root dependency' err
+sha256sum -c before
+cp package-lock.json prior
+PATH="" ZED_NPM_AUTO_PEERS=1 "$zed" add npm:redux-thunk@3.1.0
+node <<'JS'
+const assert = require('node:assert/strict')
+const lock = require('./package-lock.json').packages
+const deps = require('./package.json').dependencies
+assert.match(deps.redux, /^5\.\d+\.\d+$/)
+assert.equal(lock['node_modules/redux'].version, deps.redux)
+assert.deepEqual(lock[''].dependencies, deps)
+for (const [key, entry] of Object.entries(JSON.parse(require('fs').readFileSync('prior')).packages)) {
+  if (key) assert.deepEqual(lock[key], entry)
+}
+JS
+sha256sum package*.json > before
 ZED_NPM_OFFLINE=1 "$zed" install --ecosystem auto
 node -e 'require("node:assert/strict").equal(require("ms")("42s"),42000)'
 sha256sum -c before
-echo 'PASS npm add'
+node <<'JS'
+const {createStore, applyMiddleware} = require('redux')
+const {thunk} = require('redux-thunk')
+const store = createStore((s=0, a) => a.type === 'answer' ? 42 : s, applyMiddleware(thunk))
+store.dispatch(dispatch => dispatch({type:'answer'}))
+require('node:assert/strict').equal(store.getState(),42)
+JS
+echo 'PASS npm add and offline peer dispatch'
+mkdir "$root/conflict"
+cd "$root/conflict"
+echo '{"dependencies":{"redux":"5.0.1"}}' > package.json
+cp package.json before
+if PATH="" ZED_NPM_AUTO_PEERS=1 "$zed" add npm:redux-thunk@2.4.2 2>err; then exit 1; fi
+grep 'incompatible peer redux' err
+cmp package.json before
+test ! -e package-lock.json
 cd "$root/rust"
 printf '%s\n' '[package]' 'name="demo"' 'version="0.1.0"' 'edition="2021"' > Cargo.toml
 mkdir src

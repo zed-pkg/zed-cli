@@ -50,10 +50,11 @@ fn npm(raw: &[u8], old: Option<&[u8]>, name: &str, version: &str) -> Result<(Vec
         .context("invalid dependencies")?;
     ensure!(!deps.contains_key(name), "dependency already declared");
     deps.insert(name.into(), json!(version));
+    let pins = crate::npm_ci::extend_lock(&original, &mut doc, old)?;
     let mut bytes = serde_json::to_vec_pretty(&doc)?;
     bytes.push(b'\n');
     ensure!(bytes.len() <= 1 << 20, "package.json too large");
-    Ok((bytes, crate::npm_ci::extend_lock(&original, &doc, old)?))
+    Ok((bytes, pins))
 }
 
 fn resolve(dir: &Path, kind: &str, raw: &[u8], name: &str, version: &str) -> Result<()> {
