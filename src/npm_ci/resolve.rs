@@ -236,7 +236,16 @@ pub fn generate_lock() -> Result<()> {
         "lock already exists"
     );
     let project = manifest(Path::new("package.json"))?;
-    let bytes = verified_lock(&project)?;
+    let workspace = super::workspace::load(&project)?;
+    let bytes = if let Some(ws) = &workspace {
+        ws.generate()?
+    } else {
+        verified_lock(&project)?
+    };
+    ensure!(
+        workspace == super::workspace::load(&project)?,
+        "workspace changed during resolution"
+    );
     ensure!(
         manifest(Path::new("package.json"))? == project,
         "project changed during resolution"
