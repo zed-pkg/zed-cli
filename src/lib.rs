@@ -123,6 +123,7 @@ pub mod github_mirror;
 pub mod github_packages;
 pub mod mise_lock;
 pub mod native;
+pub mod native_add;
 pub mod native_artifact_source;
 pub mod native_artifact_store;
 pub mod native_exec;
