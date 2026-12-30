@@ -13,6 +13,8 @@ on:
       - src/cargo_vendor.rs
       - src/npm_ci/**
       - scripts/zed-go.py
+      - scripts/check-zed-go-mvs.sh
+      - scripts/check-npm-graph.py
       - scripts/check-native-install.sh
       - .cli-flags.toml
       - .github/workflows/native-install.yml
@@ -33,5 +35,7 @@ jobs:
       - run: cargo build --locked --bin zed --bin zed-cargo-vendor --bin zed-npm-ci
       - run: bash scripts/check-native-add.sh
       - run: bash scripts/check-native-install.sh
+      - run: python3 scripts/check-npm-graph.py target/debug/zed-npm-ci
+      - run: ZED_TEST_CLI="$PWD/target/debug/zed" bash scripts/check-zed-go-mvs.sh --build
       - run: python3 scripts/check-cargo-vendor.py target/debug/zed-cargo-vendor
       - run: cargo test --locked --lib

@@ -85,5 +85,12 @@ if [[ "${1:-}" == --build ]]; then
     diff -u expected offline
     test "$(echo 42 | zed-go-bin/colorable)" = 42
     echo 'PASS multi-module offline binary returned 42'
+    if [[ -n "${ZED_TEST_CLI:-}" ]]; then
+        mv zed-go-bin helper-bin
+        "$ZED_TEST_CLI" install --ecosystem go --go-offline --install-bin "$cmd" >cli-replay
+        diff -u expected cli-replay
+        test "$(echo 42 | "$ZED_TEST_CLI" exec colorable)" = 42
+        echo 'PASS Zed installed and ran the same Go graph offline'
+    fi
 fi
 sha256sum -c before
