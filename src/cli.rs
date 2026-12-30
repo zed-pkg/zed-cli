@@ -380,6 +380,15 @@ pub enum Cmd {
         /// Accepts stable exact, caret and tilde triples. Never runs scripts.
         #[arg(long, env = "ZED_PKG_NPM", conflicts_with_all = ["specs", "cli", "cli_target", "cli_install_mode", "install_mode", "adapter", "allow_build", "allow_native_deps", "allow_install_hooks", "native_manager", "target", "allow_no_manifest", "allow_ecosystem_mismatch", "local_registry"])]
         npm: bool,
+        /// Locked manifest to consume. Auto requires one unambiguous ecosystem.
+        #[arg(long, value_parser = ["auto", "npm", "rust", "go"], conflicts_with_all = ["npm", "specs", "cli", "cli_target", "cli_install_mode", "install_mode", "adapter", "allow_build", "allow_native_deps", "allow_install_hooks", "native_manager", "target", "allow_no_manifest", "allow_ecosystem_mismatch", "local_registry"])]
+        ecosystem: Option<String>,
+        /// Build a trusted Rust project binary or a pinned Go command.
+        #[arg(long, requires = "ecosystem")]
+        install_bin: Option<String>,
+        /// Use only verified cached Go archives.
+        #[arg(long, requires = "ecosystem")]
+        go_offline: bool,
         /// Package specs (`org/name[@requirement]`). When no manifest exists,
         /// these become direct dependencies in a generated consumer manifest
         /// by default. A human-authored manifest is never edited here; use

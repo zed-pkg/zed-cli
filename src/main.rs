@@ -213,14 +213,22 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         return validation::run(&cwd, manifest, lock, *require_lock, *json);
     }
 
-    if let Cmd::Install { npm: true, .. } = &cli.cmd {
+    if let Cmd::Install {
+        npm,
+        ecosystem,
+        install_bin,
+        go_offline,
+        ..
+    } = &cli.cmd
+        && let Some(mode) = ecosystem.as_deref().or_else(|| npm.then_some("npm"))
+    {
         anyhow::ensure!(
             !cli.globals.interactive
                 && !cli.globals.git_submodules
                 && cli.globals.registry == zed_interfaces::registry::DEFAULT_REGISTRY_URL,
-            "npm mode requires the public npm lock source and no interactive or Git mode"
+            "native install requires public sources and no interactive or Git mode"
         );
-        return zed_cli::npm_ci::install();
+        return zed_cli::native_install::run(&cwd, mode, install_bin.as_deref(), *go_offline);
     }
     if let Cmd::Attolang { cmd } = &cli.cmd {
         match cmd {
@@ -284,6 +292,9 @@ fn run_configured(cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
         Cmd::Remove { spec } => ops::remove(&cwd, &cfg, &spec),
         Cmd::Install {
             npm: _,
+            ecosystem: _,
+            install_bin: _,
+            go_offline: _,
             specs,
             cli,
             cli_target,

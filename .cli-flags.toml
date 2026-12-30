@@ -413,6 +413,25 @@ help = "Remove a dependency."
 aliases = ["i"]
 help = "Install dependencies."
 
+[commands.install.flags.ecosystem]
+env = "ZED_PKG_INSTALL_ECOSYSTEM"
+aliases = ["ecosystem"]
+type = "string"
+help = "Use a locked npm, rust or go manifest, or select auto."
+
+[commands.install.flags.install_bin]
+env = "ZED_PKG_INSTALL_BIN"
+aliases = ["install-bin"]
+type = "string"
+help = "Build one trusted Rust or Go executable."
+
+[commands.install.flags.go_offline]
+env = "ZED_PKG_GO_OFFLINE"
+aliases = ["go-offline"]
+type = "bool"
+default = "false"
+help = "Use only verified cached Go archives."
+
 [commands.install.flags.npm]
 env = "ZED_PKG_NPM"
 aliases = ["npm"]
