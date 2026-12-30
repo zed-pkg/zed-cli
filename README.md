@@ -172,6 +172,7 @@ the legacy version route by default or the additive target-qualified route with
 
 | Command | What it does |
 | --- | --- |
+| `zed attolang paths [--json]` | Export installed [Atto import roots](docs/attolang.md) from the local package index without invoking a compiler |
 | `zed validate [--manifest PATH] [--lock PATH] [--require-lock] [--json]` | Validate canonical package metadata offline and without mutation; direct lock coverage is checked, while v1 transitive completeness is explicitly not claimed |
 | `zed init [PROJECT]` | Create the optional project directory and write its `.zpkg.toml` template; `zed init project` infers the package name `project` |
 | `zed add <org>/<name>[@req]` | Add a dependency and install |
@@ -204,6 +205,7 @@ the legacy version route by default or the additive target-qualified route with
 | `zed release versions [--target <name>]` | List the versions each native route's registry already serves |
 | `zed publish` | Verify clean tree + matching VCS tag at HEAD, pack, upload to the registry, then mirror the tarball to GitHub Releases and GHCR |
 | `zed r2g` (`zed test-local`) | Roundtrip-test your artifact through a private file registry by default, or through the configured Rust HTTP registry with explicit `--registry-mode server`; then install it into a mock consumer and run `publish.smoke_test`, optionally inside an OCI container (`--docker`) |
+| `zed exec [--ecosystem rust or go] <bin> [args]` | Run an installed command from zed-rust-bin or zed-go-bin in a trusted current directory. Duplicate names require a selector. No PATH fallback or shell. |
 | `zed run <bin> [args]` | Run an executable a dependency exposes via `[bin]`, with `zed_modules/.bin` on `PATH` (npx-style, no global pollution) |
 | `zed build [--force]` | Run (or warm the cache for) dependencies' `[build]` steps |
 | `zed yank <org>/<name>@<version> [--undo]` | Hide a version from fresh resolution (existing lockfiles keep working) |
@@ -875,3 +877,37 @@ cargo test
 ## License
 
 MIT
+
+### Locked native projects
+
+Use `zed install --ecosystem auto` in the directory containing one supported manifest and lock pair. For mixed projects select `npm`, `rust` or `go` explicitly. Bare `zed install` keeps the existing Zed behavior. These modes always use locked inputs and do not create or update lockfiles.
+
+| Mode | Inputs | Result |
+|---|---|---|
+| npm | package.json and package-lock.json v3 | Fresh node_modules without scripts, same as --npm |
+| rust | Cargo.toml and Cargo.lock v3/v4 | Fresh zed-vendor with verified crates.io sources |
+| go | go.mod and go.sum | Verified public leaf archives in .zed-go-cache |
+
+On Linux, `zed install --ecosystem rust --install-bin my-tool` builds a trusted workspace binary using offline Cargo. Build scripts and macros have the caller's permissions. For Go use `zed install --ecosystem go --go-offline --install-bin github.com/joho/godotenv/cmd/godotenv` after acquisition. Go uses the bundled helper via Python 3 and requires the Go toolchain for compilation. See [Rust](docs/zed-cargo-vendor.md) and [Go](docs/zed-go.md) for limitations.
+
+### Add a native dependency and build a command
+
+In a trusted, exclusively owned Linux project, use an explicit package prefix and version.
+
+- `zed add npm:ms@2.1.3` generates a v3 lock using Zed. It reformats package.json. Extending a lock requires preserving every existing pin and its metadata. Run `zed install --ecosystem npm` to materialize the graph.
+- `zed add rust:itoa@1.0.18` delegates resolution to Cargo for a standalone crate. Then `zed build rust:demo` builds a local binary target named demo using the locked installer.
+- `zed add go:github.com/joho/godotenv@v1.5.1` uses the Go toolchain to obtain checksums. Then `zed build go:github.com/joho/godotenv/cmd/godotenv` builds that public leaf command.
+
+Use `zed exec` to run the output. Builds require fresh output directories. Trust the toolchain, project and build code. Use simple standalone manifests without workspace, path, Git or replacement dependencies. Add stages changes before replacing files individually. A process interruption between writes may require restoring the pair from version control.
+
+### Reuse downloads across projects
+
+Set `ZED_NATIVE_CACHE` to an existing absolute directory owned by your account with mode 0700 and no symlinks in the path. Zed keeps npm, cargo and go archives separate and checks cached data before reuse. The setting is optional. On Linux, after filling the cache, these commands replay locked inputs in another checkout.
+
+```sh
+ZED_NPM_OFFLINE=1 zed install --ecosystem npm
+ZED_CRATE_OFFLINE=1 zed install --ecosystem rust
+zed install --ecosystem go --go-offline
+```
+
+Offline acquisition does not sandbox arbitrary build code. See the [npm](docs/npm-shared-cache.md), [Cargo](docs/cargo-shared-cache.md) and [Go](docs/zed-go-shared-cache.md) cache guides.

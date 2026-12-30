@@ -1,0 +1,41 @@
+name: Unified native installs
+on:
+  pull_request:
+    paths:
+      - src/main.rs
+      - src/cli.rs
+      - src/cli_model.rs
+      - src/native_install.rs
+      - src/native_add.rs
+      - src/native_add/**
+      - scripts/check-native-add.sh
+      - src/native_exec.rs
+      - src/cargo_vendor.rs
+      - src/npm_ci/**
+      - scripts/zed-go.py
+      - scripts/check-zed-go-mvs.sh
+      - scripts/check-npm-graph.py
+      - scripts/check-native-install.sh
+      - .cli-flags.toml
+      - .github/workflows/native-install.yml
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: cargo build --locked --bin zed --bin zed-cargo-vendor --bin zed-npm-ci
+      - run: bash scripts/check-native-add.sh
+      - run: bash scripts/check-native-install.sh
+      - run: python3 scripts/check-npm-graph.py target/debug/zed-npm-ci
+      - run: ZED_TEST_CLI="$PWD/target/debug/zed" bash scripts/check-zed-go-mvs.sh --build
+      - run: python3 scripts/check-cargo-vendor.py target/debug/zed-cargo-vendor
+      - run: cargo test --locked --lib

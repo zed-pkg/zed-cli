@@ -2,8 +2,10 @@
 //! dispatcher over these modules; integration tests drive them directly.
 
 pub mod asdf_environment;
+pub mod attolang;
 pub mod auth;
 pub mod binary_archive;
+pub mod cargo_vendor;
 pub mod cli;
 pub mod cli_model;
 pub mod cli_oci;
@@ -122,13 +124,17 @@ pub mod github_packages;
 pub mod mise_lock;
 pub mod names;
 pub mod native;
+pub mod native_add;
 pub mod native_artifact_source;
 pub mod native_artifact_store;
+pub mod native_exec;
 pub mod native_host_client;
+pub mod native_install;
 pub mod nix_bundle_write;
 pub mod nix_environment_export;
 pub mod nix_export_bundle;
 pub mod nix_export_plan;
+pub mod npm_ci;
 pub mod oci;
 pub mod oci_command;
 pub mod oci_layout;
