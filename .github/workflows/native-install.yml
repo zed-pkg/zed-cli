@@ -4,7 +4,9 @@ on:
     paths:
       - src/main.rs
       - src/cli.rs
+      - src/cli_model.rs
       - src/native_install.rs
+      - src/native_exec.rs
       - src/cargo_vendor.rs
       - src/npm_ci/**
       - scripts/zed-go.py

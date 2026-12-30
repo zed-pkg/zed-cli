@@ -125,6 +125,7 @@ pub mod mise_lock;
 pub mod native;
 pub mod native_artifact_source;
 pub mod native_artifact_store;
+pub mod native_exec;
 pub mod native_host_client;
 pub mod native_install;
 pub mod nix_bundle_write;

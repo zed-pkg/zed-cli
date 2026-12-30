@@ -13,6 +13,8 @@ reject() {
 }
 cd "$tmp/mixed"
 touch package.json Cargo.toml
+ZED_PKG_INSTALL_BIN=demo reject 'builds require explicit' --ecosystem rust
+ZED_PKG_INSTALL_ECOSYSTEM=rust reject 'builds require explicit' --install-bin demo
 reject 'mixed native project' --ecosystem auto
 reject 'explicit ecosystem' --ecosystem auto --install-bin demo
 reject 'missing required Cargo.lock' --ecosystem rust
@@ -54,6 +56,7 @@ PATH="" "$zed" install --ecosystem auto
 test -f zed-vendor/itoa-1.0.18/.cargo-checksum.json
 "$zed" install --ecosystem rust --install-bin consumer
 test "$(zed-rust-bin/consumer)" = 42
+test "$("$zed" exec consumer)" = 42
 sha256sum -c before
 cd "$tmp/go"
 cat > go.mod <<'MOD'
@@ -77,5 +80,38 @@ echo 'raise RuntimeError("workspace import")' > argparse.py
 HTTPS_PROXY=http://127.0.0.1:1 "$zed" install --ecosystem go --go-offline --install-bin "$cmd"
 echo 'ZED_GO_VALUE=42' >fixture.env
 test "$(zed-go-bin/godotenv -f fixture.env printenv ZED_GO_VALUE)" = 42
+test "$("$zed" exec --ecosystem go godotenv -f fixture.env printenv ZED_GO_VALUE)" = 42
 sha256sum -c before
 echo 'PASS unified locked installs and explicit builds'
+# Verify literal argument forwarding, exit status, ambiguity and no PATH fallback.
+mkdir "$tmp/exec"
+cd "$tmp/exec"
+mkdir zed-go-bin zed-rust-bin
+cat > zed-go-bin/tool <<'TOOL'
+#!/bin/sh
+test -z "${ZED_PKG_TOKEN-}" || exit 2
+test -z "${ZED_PKG_SUPABASE_KEY-}" || exit 3
+test "$#" = 2 && test "$1" = '--value' && test "$2" = '$(touch unexpected)' || exit 4
+exit 37
+TOOL
+chmod 755 zed-go-bin/tool
+status=0
+ZED_PKG_TOKEN=dummy ZED_PKG_SUPABASE_KEY=dummy "$zed" exec tool --value '$(touch unexpected)' || status=$?
+test "$status" = 37
+test ! -e unexpected
+cp zed-go-bin/tool zed-rust-bin/tool
+deny() {
+  local reason=$1
+  shift
+  if "$zed" exec "$@" >out 2>err; then exit 1; fi
+  grep -F "$reason" err || { cat err; exit 1; }
+}
+deny 'duplicate command' tool
+deny 'invalid executable name' ../tool
+deny 'command not installed' true
+ln -s /bin/true zed-go-bin/linked
+deny 'expected regular executable' linked
+mv zed-go-bin hidden
+ln -s hidden zed-go-bin
+deny 'invalid executable directory' tool
+echo 'PASS command selection and refusal checks'

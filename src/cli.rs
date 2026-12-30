@@ -381,13 +381,13 @@ pub enum Cmd {
         #[arg(long, env = "ZED_PKG_NPM", conflicts_with_all = ["specs", "cli", "cli_target", "cli_install_mode", "install_mode", "adapter", "allow_build", "allow_native_deps", "allow_install_hooks", "native_manager", "target", "allow_no_manifest", "allow_ecosystem_mismatch", "local_registry"])]
         npm: bool,
         /// Locked manifest to consume. Auto requires one unambiguous ecosystem.
-        #[arg(long, value_parser = ["auto", "npm", "rust", "go"], conflicts_with_all = ["npm", "specs", "cli", "cli_target", "cli_install_mode", "install_mode", "adapter", "allow_build", "allow_native_deps", "allow_install_hooks", "native_manager", "target", "allow_no_manifest", "allow_ecosystem_mismatch", "local_registry"])]
+        #[arg(long, env = "ZED_PKG_INSTALL_ECOSYSTEM", value_parser = ["auto", "npm", "rust", "go"], conflicts_with_all = ["npm", "specs", "cli", "cli_target", "cli_install_mode", "install_mode", "adapter", "allow_build", "allow_native_deps", "allow_install_hooks", "native_manager", "target", "allow_no_manifest", "allow_ecosystem_mismatch", "local_registry"])]
         ecosystem: Option<String>,
         /// Build a trusted Rust project binary or a pinned Go command.
-        #[arg(long, requires = "ecosystem")]
+        #[arg(long, env = "ZED_PKG_INSTALL_BIN", requires = "ecosystem")]
         install_bin: Option<String>,
         /// Use only verified cached Go archives.
-        #[arg(long, requires = "ecosystem")]
+        #[arg(long, env = "ZED_PKG_GO_OFFLINE", requires = "ecosystem")]
         go_offline: bool,
         /// Package specs (`org/name[@requirement]`). When no manifest exists,
         /// these become direct dependencies in a generated consumer manifest
@@ -545,6 +545,16 @@ pub enum Cmd {
         /// Pin the graph-wide native package manager.
         #[arg(long, env = "ZED_PKG_NATIVE_MANAGER")]
         native_manager: Option<String>,
+    },
+    /// Execute an installed Rust or Go command in a trusted current directory.
+    Exec {
+        /// Resolve duplicate names by choosing rust or go.
+        #[arg(long, env = "ZED_PKG_EXEC_ECOSYSTEM", value_parser = ["rust", "go"])]
+        ecosystem: Option<String>,
+        /// A single executable name, without path separators.
+        name: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
     },
     /// Run an executable a dependency exposes via [bin] (hoisted into
     /// zed_modules/.bin) or any command, with zed_modules/.bin prepended to

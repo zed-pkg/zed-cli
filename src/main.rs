@@ -200,6 +200,15 @@ fn root_global_option_takes_value(token: &str) -> bool {
 
 fn run(cli: Cli) -> anyhow::Result<()> {
     let cwd = std::env::current_dir()?;
+    if let Cmd::Exec {
+        ecosystem,
+        name,
+        args,
+    } = &cli.cmd
+    {
+        let status = zed_cli::native_exec::run(&cwd, ecosystem.as_deref(), name, args)?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
     if let Cmd::Validate {
         manifest,
         lock,
@@ -530,6 +539,7 @@ fn run_configured(cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
             allow_install_hooks,
             native_manager.as_deref(),
         ),
+        Cmd::Exec { .. } => unreachable!("exec returned before mutable CLI setup"),
         Cmd::Run { command, args } => match ops::run(&cwd, &command, &args) {
             Ok(code) => std::process::exit(code),
             Err(error) => Err(error),

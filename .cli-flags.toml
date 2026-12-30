@@ -694,6 +694,16 @@ help = "Generate Bash or Zsh completion from the typed CLI model."
 [commands.build]
 help = "Run dependency build hooks."
 
+[commands.exec]
+help = "Execute an installed Rust or Go command in a trusted project."
+allow_unknown = true
+
+[commands.exec.flags.exec_ecosystem]
+env = "ZED_PKG_EXEC_ECOSYSTEM"
+aliases = ["ecosystem"]
+type = "string"
+help = "Disambiguate executable names with rust or go."
+
 [commands.run]
 help = "Run a dependency executable."
 allow_unknown = true
