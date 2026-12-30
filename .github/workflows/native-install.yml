@@ -7,6 +7,7 @@ on:
       - src/cli_model.rs
       - src/native_install.rs
       - src/native_add.rs
+      - src/native_add/**
       - scripts/check-native-add.sh
       - src/native_exec.rs
       - src/cargo_vendor.rs
