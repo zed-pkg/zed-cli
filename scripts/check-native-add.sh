@@ -58,9 +58,12 @@ if "$zed" add rust:itoa@1.0.17 2>err; then exit 1; fi
 grep 'already declared' err
 if PATH="" ZED_CRATE_OFFLINE=1 "$zed" add rust:other@1.0.0 2>err; then exit 1; fi
 grep 'needs index access' err
-if PATH="" "$zed" add rust:quote@1.0.40 2>err; then exit 1; fi
-grep -E 'unsupported dependency options|unsupported default features' err
 sha256sum -c before
+PATH="" "$zed" add rust:quote@1.0.40
+grep -F 'name = "proc-macro2"' Cargo.lock
+grep -F 'name = "unicode-ident"' Cargo.lock
+sed -i 's/fn main(){/fn main(){assert_eq!(quote::quote!(answer).to_string(),"answer");/' src/main.rs
+sha256sum Cargo.toml Cargo.lock > before
 "$zed" build rust:demo
 test "$("$zed" exec demo)" = 42
 sha256sum -c before
