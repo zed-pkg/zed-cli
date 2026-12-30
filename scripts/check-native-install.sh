@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+zed="$(realpath target/debug/zed)"
+npm_lock="$(realpath target/debug/zed-npm-ci)"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp"/{node,rust,go,mixed}
+reject() {
+  local expected=$1
+  shift
+  if "$zed" install "$@" >out 2>err; then echo "unexpected success: $*"; exit 1; fi
+  grep -F "$expected" err || { cat err; exit 1; }
+}
+cd "$tmp/mixed"
+touch package.json Cargo.toml
+ZED_PKG_INSTALL_BIN=demo reject 'builds require explicit' --ecosystem rust
+ZED_PKG_INSTALL_ECOSYSTEM=rust reject 'builds require explicit' --install-bin demo
+reject 'mixed native project' --ecosystem auto
+reject 'explicit ecosystem' --ecosystem auto --install-bin demo
+reject 'missing required Cargo.lock' --ecosystem rust
+touch "$tmp/.zpkg.toml"
+reject 'ambiguous project' --ecosystem auto
+rm "$tmp/.zpkg.toml"
+ln -s package.json Cargo.lock
+reject 'expected regular file' --ecosystem rust
+test ! -e .zpkg.toml && test ! -e .zed
+cd "$tmp/node"
+echo '{"name":"demo","version":"1.0.0","dependencies":{"ms":"2.1.3"}}' > package.json
+"$npm_lock" --lock
+sha256sum package*.json > before
+ZED_NPM_OFFLINE=1 PATH="" "$zed" install --ecosystem auto --frozen
+node -e 'require("node:assert/strict").equal(require("ms")("42s"),42000)'
+sha256sum -c before
+cd "$tmp/rust"
+cat > Cargo.lock <<'LOCK'
+version = 4
+
+[[package]]
+name = "consumer"
+version = "0.1.0"
+dependencies = [
+ "itoa",
+]
+
+[[package]]
+name = "itoa"
+version = "1.0.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+LOCK
+printf '%s\n' '[package]' 'name="consumer"' 'version="0.1.0"' 'edition="2021"' '[dependencies]' 'itoa="=1.0.18"' > Cargo.toml
+mkdir src
+echo 'fn main(){println!("{}", itoa::Buffer::new().format(42));}' > src/main.rs
+sha256sum Cargo.toml Cargo.lock > before
+PATH="" "$zed" install --ecosystem auto
+test -f zed-vendor/itoa-1.0.18/.cargo-checksum.json
+"$zed" install --ecosystem rust --install-bin consumer
+test "$(zed-rust-bin/consumer)" = 42
+test "$("$zed" exec consumer)" = 42
+sha256sum -c before
+cd "$tmp/go"
+cat > go.mod <<'MOD'
+module example.com/zed/demo
+
+go 1.21
+
+require (
+    github.com/joho/godotenv v1.5.1
+)
+MOD
+# Independently pinned from cli/cli@960767c64680acbbe65c36e9c5bc742ef035048f go.sum.
+cat > go.sum <<'SUM'
+github.com/joho/godotenv v1.5.1 h1:7eLL/+HRGLY0ldzfGMeQkb7vMd0as4CfYvUVzLqw0N0=
+github.com/joho/godotenv v1.5.1/go.mod h1:f4LDr5Voq0i2e/R5DDNOoa2zzDfwtkZa6DnEwAbqwq4=
+SUM
+sha256sum go.mod go.sum > before
+cmd=github.com/joho/godotenv/cmd/godotenv
+echo 'raise RuntimeError("workspace import")' > argparse.py
+"$zed" install --ecosystem auto
+HTTPS_PROXY=http://127.0.0.1:1 "$zed" install --ecosystem go --go-offline --install-bin "$cmd"
+echo 'ZED_GO_VALUE=42' >fixture.env
+test "$(zed-go-bin/godotenv -f fixture.env printenv ZED_GO_VALUE)" = 42
+test "$("$zed" exec --ecosystem go godotenv -f fixture.env printenv ZED_GO_VALUE)" = 42
+sha256sum -c before
+echo 'PASS unified locked installs and explicit builds'
+# Verify literal argument forwarding, exit status, ambiguity and no PATH fallback.
+mkdir "$tmp/exec"
+cd "$tmp/exec"
+mkdir zed-go-bin zed-rust-bin
+cat > zed-go-bin/tool <<'TOOL'
+#!/bin/sh
+test -z "${ZED_PKG_TOKEN-}" || exit 2
+test -z "${ZED_PKG_SUPABASE_KEY-}" || exit 3
+test "$#" = 2 && test "$1" = '--value' && test "$2" = '$(touch unexpected)' || exit 4
+exit 37
+TOOL
+chmod 755 zed-go-bin/tool
+status=0
+ZED_PKG_TOKEN=dummy ZED_PKG_SUPABASE_KEY=dummy "$zed" exec tool --value '$(touch unexpected)' || status=$?
+test "$status" = 37
+test ! -e unexpected
+cp zed-go-bin/tool zed-rust-bin/tool
+deny() {
+  local reason=$1
+  shift
+  if "$zed" exec "$@" >out 2>err; then exit 1; fi
+  grep -F "$reason" err || { cat err; exit 1; }
+}
+deny 'duplicate command' tool
+deny 'invalid executable name' ../tool
+deny 'command not installed' true
+ln -s /bin/true zed-go-bin/linked
+deny 'expected regular executable' linked
+mv zed-go-bin hidden
+ln -s hidden zed-go-bin
+deny 'invalid executable directory' tool
+echo 'PASS command selection and refusal checks'
