@@ -11,6 +11,75 @@ use std::{
 };
 
 pub(super) const POLICY: Option<&str> = option_env!("ZED_ATTO_RECEIPT_DIR");
+// Re-read the exact archive selected by the verified plan, never an archive
+// discovered through the cache. Only the two-file C projection is supported.
+pub(super) fn tree(policy: &Path, key: &str, digest: &str, root: &Path) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let plan = fs::read_to_string(policy.join("consumer.plan"))?;
+    let index = plan
+        .lines()
+        .take(32)
+        .position(|row| row.split_once(' ').is_some_and(|(id, _)| id == key))
+        .context("package missing from Atto plan")?;
+    let bytes = fs::read(policy.join(format!("{index}.tar.gz")))?;
+    ensure!(
+        format!("{:x}", Sha256::digest(&bytes)) == digest,
+        "Atto archive digest mismatch for {key}"
+    );
+    ensure!(
+        root.symlink_metadata()?.is_dir(),
+        "Atto package root must be a directory"
+    );
+    let mut count = 0;
+    for file in fs::read_dir(root)? {
+        let file = file?;
+        count += 1;
+        ensure!(
+            count <= 2 && matches!(file.file_name().to_str(), Some(".zpkg.toml" | "main.atto")),
+            "unexpected Atto package member"
+        );
+    }
+    ensure!(count == 2, "incomplete Atto package");
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
+    let mut seen = 0;
+    for entry in archive.entries()? {
+        let entry = entry?;
+        let (bit, name) = match entry.path_bytes().as_ref() {
+            b".zpkg.toml" => (1, ".zpkg.toml"),
+            b"main.atto" => (2, "main.atto"),
+            _ => anyhow::bail!("unsupported Atto archive member"),
+        };
+        ensure!(
+            seen & bit == 0 && entry.header().entry_type().is_file() && entry.size() <= 65536,
+            "invalid Atto archive entry"
+        );
+        seen |= bit;
+        let path = root.join(name);
+        let meta = path.symlink_metadata()?;
+        ensure!(
+            meta.is_file() && meta.len() == entry.size(),
+            "unexpected Atto file type or size"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(meta.nlink() == 1, "shared Atto file inode");
+        }
+        let mut expected = Vec::new();
+        entry.take(65537).read_to_end(&mut expected)?;
+        let mut actual = Vec::new();
+        fs::File::open(path)?.take(65537).read_to_end(&mut actual)?;
+        ensure!(
+            expected.len() as u64 == meta.len() && expected == actual,
+            "Atto content mismatch for {key}/{name}"
+        );
+    }
+    ensure!(seen == 3, "missing Atto archive member");
+    Ok(())
+}
 
 pub(super) fn admit(
     directory: &Path,
@@ -58,6 +127,53 @@ fn accepted(output: &Output, nodes: usize) -> bool {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    #[test]
+    fn compares_cache_and_copy_against_pinned_archive() -> anyhow::Result<()> {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir()?;
+        let policy = tmp.path();
+        let key = "example/base";
+        fs::write(policy.join("consumer.plan"), "example/base 8 0 4 4 8\n")?;
+        let cache = policy.join("cache");
+        let copy = policy.join("copy");
+        fs::create_dir(&cache)?;
+        fs::create_dir(&copy)?;
+        let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut tar = tar::Builder::new(gzip);
+        for (name, data) in [(".zpkg.toml", "metadata"), ("main.atto", "original")] {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, name, data.as_bytes())?;
+            fs::write(cache.join(name), data)?;
+            fs::copy(cache.join(name), copy.join(name))?;
+        }
+        let archive = tar.into_inner()?.finish()?;
+        let digest = format!("{:x}", Sha256::digest(&archive));
+        fs::write(policy.join("0.tar.gz"), archive)?;
+        let check = |root: &Path| tree(policy, key, &digest, root);
+        check(&cache)?;
+        check(&copy)?;
+        assert!(tree(policy, key, "bad", &copy).is_err());
+        assert!(tree(policy, "example/other", &digest, &copy).is_err());
+        fs::write(cache.join("main.atto"), "modified")?;
+        assert!(check(&cache).is_err());
+        check(&copy)?;
+        fs::write(copy.join("extra"), "")?;
+        assert!(check(&copy).is_err());
+        fs::remove_file(copy.join("extra"))?;
+        let path = copy.join(".zpkg.toml");
+        fs::remove_file(&path)?;
+        assert!(check(&copy).is_err());
+        symlink(cache.join(".zpkg.toml"), &path)?;
+        assert!(check(&copy).is_err());
+        fs::remove_file(&path)?;
+        fs::hard_link(cache.join(".zpkg.toml"), &path)?;
+        assert!(check(&copy).is_err());
+        Ok(())
+    }
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     const OK: &str =
