@@ -861,3 +861,13 @@ Use `zed install --ecosystem auto` in the directory containing one supported man
 | go | go.mod and go.sum | Verified public leaf archives in .zed-go-cache |
 
 On Linux, `zed install --ecosystem rust --install-bin my-tool` builds a trusted workspace binary using offline Cargo. Build scripts and macros have the caller's permissions. For Go use `zed install --ecosystem go --go-offline --install-bin github.com/joho/godotenv/cmd/godotenv` after acquisition. Go uses the bundled helper via Python 3 and requires the Go toolchain for compilation. See [Rust](docs/zed-cargo-vendor.md) and [Go](docs/zed-go.md) for limitations.
+
+### Add a native dependency and build a command
+
+In a trusted, exclusively owned Linux project, use an explicit package prefix and version.
+
+- `zed add npm:ms@2.1.3` generates a first v3 lock using Zed. It reformats package.json and refuses an existing npm lock. Run `zed install --ecosystem npm` to materialize the graph.
+- `zed add rust:itoa@1.0.18` delegates resolution to Cargo for a standalone crate. Then `zed build rust:demo` builds a local binary target named demo using the locked installer.
+- `zed add go:github.com/joho/godotenv@v1.5.1` uses the Go toolchain to obtain checksums. Then `zed build go:github.com/joho/godotenv/cmd/godotenv` builds that public leaf command.
+
+Use `zed exec` to run the output. Builds require fresh output directories. Trust the toolchain, project and build code. Use simple standalone manifests without workspace, path, Git or replacement dependencies. Add stages changes before replacing files individually. A process interruption between writes may require restoring the pair from version control.

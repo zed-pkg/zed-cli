@@ -198,6 +198,16 @@ fn root_global_option_takes_value(token: &str) -> bool {
     })
 }
 
+fn native_options(cli: &Cli) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !cli.globals.interactive
+            && !cli.globals.git_submodules
+            && cli.globals.registry == zed_interfaces::registry::DEFAULT_REGISTRY_URL,
+        "native commands require public sources and no interactive or Git mode"
+    );
+    Ok(())
+}
+
 fn run(cli: Cli) -> anyhow::Result<()> {
     let cwd = std::env::current_dir()?;
     if let Cmd::Exec {
@@ -222,6 +232,23 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         return validation::run(&cwd, manifest, lock, *require_lock, *json);
     }
 
+    if let Cmd::Add { spec } = &cli.cmd
+        && let Some((kind @ ("npm" | "rust" | "go"), package)) = spec.split_once(':')
+    {
+        native_options(&cli)?;
+        return zed_cli::native_add::add(kind, package);
+    }
+    if let Cmd::Build {
+        native: Some(spec), ..
+    } = &cli.cmd
+    {
+        native_options(&cli)?;
+        let (kind, name) = spec
+            .split_once(':')
+            .ok_or_else(|| anyhow::anyhow!("expected rust:BIN or go:MODULE/CMD"))?;
+        anyhow::ensure!(matches!(kind, "rust" | "go"), "unsupported native build");
+        return zed_cli::native_install::run(&cwd, kind, Some(name), false);
+    }
     if let Cmd::Install {
         npm,
         ecosystem,
@@ -231,12 +258,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     } = &cli.cmd
         && let Some(mode) = ecosystem.as_deref().or_else(|| npm.then_some("npm"))
     {
-        anyhow::ensure!(
-            !cli.globals.interactive
-                && !cli.globals.git_submodules
-                && cli.globals.registry == zed_interfaces::registry::DEFAULT_REGISTRY_URL,
-            "native install requires public sources and no interactive or Git mode"
-        );
+        native_options(&cli)?;
         return zed_cli::native_install::run(&cwd, mode, install_bin.as_deref(), *go_offline);
     }
     if let Cmd::Attolang { cmd } = &cli.cmd {
@@ -527,6 +549,7 @@ fn run_configured(cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
             Ok(())
         }
         Cmd::Build {
+            native: _,
             force,
             allow_native_deps,
             allow_install_hooks,

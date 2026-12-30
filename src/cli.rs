@@ -533,6 +533,9 @@ pub enum Cmd {
     /// itself consent to execute package-author build code, like
     /// `install --allow-build`.
     Build {
+        /// Build one locked rust:BIN or go:MODULE/CMD into a fresh output directory.
+        #[arg(value_name = "NATIVE", conflicts_with_all = ["force", "allow_native_deps", "allow_install_hooks", "native_manager"])]
+        native: Option<String>,
         /// Rebuild even when the build cache already has an entry
         #[arg(long, env = "ZED_PKG_FORCE")]
         force: bool,
@@ -1530,6 +1533,7 @@ mod tests {
         .unwrap();
         match build.cmd {
             Cmd::Build {
+                native: _,
                 force,
                 allow_native_deps,
                 allow_install_hooks,

@@ -126,12 +126,29 @@ pub fn generate_lock() -> Result<()> {
         "lock already exists"
     );
     let project = manifest(Path::new("package.json"))?;
+    let bytes = verified_lock(&project)?;
+    ensure!(
+        manifest(Path::new("package.json"))? == project,
+        "project changed during resolution"
+    );
+    let mut file = tempfile::NamedTempFile::new_in(".")?;
+    file.write_all(&bytes)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(dest)?;
+    Ok(())
+}
+
+pub(crate) fn verified_lock(project: &Value) -> Result<Vec<u8>> {
+    ensure!(
+        std::env::var_os("ZED_NPM_OFFLINE").is_none(),
+        "lock generation requires registry access"
+    );
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()?;
     let mut budget = 32usize << 20;
-    let lock = resolve(&project, |name| {
+    let lock = resolve(project, |name| {
         let response = client
             .get(format!(
                 "https://registry.npmjs.org/{}",
@@ -153,19 +170,11 @@ pub fn generate_lock() -> Result<()> {
     ensure!(bytes.len() <= 1 << 20, "lock too large");
     let stage = tempfile::tempdir_in(".")?;
     let mut remaining = 128 << 20;
-    for (slot, pkg) in graph::plan(&project, &lock)? {
+    for (slot, pkg) in graph::plan(project, &lock)? {
         let source = verified_source(&pkg)?;
         remaining = stage_package(&client, &stage.path().join(slot), remaining, pkg, source)?;
     }
-    ensure!(
-        manifest(Path::new("package.json"))? == project,
-        "project changed during resolution"
-    );
-    let mut file = tempfile::NamedTempFile::new_in(".")?;
-    file.write_all(&bytes)?;
-    file.as_file().sync_all()?;
-    file.persist_noclobber(dest)?;
-    Ok(())
+    Ok(bytes)
 }
 
 #[cfg(test)]

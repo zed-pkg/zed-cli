@@ -6,6 +6,8 @@ on:
       - src/cli.rs
       - src/cli_model.rs
       - src/native_install.rs
+      - src/native_add.rs
+      - scripts/check-native-add.sh
       - src/native_exec.rs
       - src/cargo_vendor.rs
       - src/npm_ci/**
@@ -28,6 +30,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - run: cargo build --locked --bin zed --bin zed-cargo-vendor --bin zed-npm-ci
+      - run: bash scripts/check-native-add.sh
       - run: bash scripts/check-native-install.sh
       - run: python3 scripts/check-cargo-vendor.py target/debug/zed-cargo-vendor
       - run: cargo test --locked --lib
