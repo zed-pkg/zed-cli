@@ -51,7 +51,124 @@ pub(crate) fn authority(dir: &Path) -> Option<&'static str> {
     FILES.into_iter().find(|file| dir.join(file).is_file())
 }
 
-/// Zed does not edit Atto manifests yet.
+fn editable_file() -> Result<&'static str> {
+    let mut found = None;
+    for file in FILES
+        .into_iter()
+        .chain([MANIFEST_FILE, ".zpkg.lock", ".atto.lock"])
+    {
+        match fs::symlink_metadata(file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            result => ensure!(
+                result?.is_file() && FILES.contains(&file) && found.replace(file).is_none(),
+                "Atto edits require one regular Atto manifest and no Zed manifest or locks ({file})"
+            ),
+        }
+    }
+    found.context("no Atto manifest")
+}
+
+pub(crate) fn edit(spec: &str, add: bool) -> Result<()> {
+    let (key, pin) = if add {
+        let (key, version) = spec
+            .rsplit_once('@')
+            .context("expected @org.project.package@1.2.3")?;
+        ensure!(is_exact(version), "use an exact MAJOR.MINOR.PATCH");
+        (key, Some(version))
+    } else {
+        (spec, None)
+    };
+    split_full(key)?;
+    let file = editable_file()?;
+    let path = Path::new(file);
+    let original = crate::native_add::read(path)?.context("missing manifest")?;
+    ensure!(
+        original.len() as u64 <= MAX_MANIFEST_BYTES,
+        "manifest too large"
+    );
+    let text = std::str::from_utf8(&original)?;
+    let package = parse(file, text)?;
+    ensure!(
+        package.about.get("name").and_then(Value::as_str) != Some(key),
+        "self dependency"
+    );
+    let mut expected: Table = toml::from_str(text)?;
+    let has_table = expected.contains_key("dependencies");
+    let deps = expected
+        .entry("dependencies")
+        .or_insert_with(|| Value::Table(Table::new()))
+        .as_table_mut()
+        .context("expected dependency table")?;
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut next = text.to_owned();
+    if let Some(version) = pin {
+        ensure!(
+            deps.insert(key.into(), Value::String(version.into()))
+                .is_none(),
+            "already declared"
+        );
+        let entry = format!("\"{key}\" = \"{version}\"{nl}");
+        if !has_table {
+            if !next.ends_with('\n') {
+                next.push_str(nl);
+            }
+            next.push_str(&format!("[dependencies]{nl}{entry}"));
+        } else {
+            let mut offset = 0;
+            let header = text
+                .split_inclusive('\n')
+                .find(|line| {
+                    offset += line.len();
+                    line.split('#').next().unwrap_or_default().trim() == "[dependencies]"
+                })
+                .context("expected [dependencies] on its own line")?;
+            if !header.ends_with('\n') {
+                next.push_str(nl);
+                offset = next.len();
+            }
+            next.insert_str(offset, &entry);
+        }
+    } else {
+        let value = deps.remove(key).context("missing dependency")?;
+        ensure!(
+            value.as_str().is_some_and(is_exact),
+            "only remove exact string pins"
+        );
+        let mut offset = 0;
+        let line = text
+            .split_inclusive('\n')
+            .find(|line| {
+                let matches = line
+                    .split_once('=')
+                    .is_some_and(|(k, _)| k.trim() == format!("\"{key}\""));
+                if !matches {
+                    offset += line.len();
+                }
+                matches
+            })
+            .context("expected a double-quoted dependency key")?;
+        next.replace_range(offset..offset + line.len(), "");
+    }
+    ensure!(
+        next.len() as u64 <= MAX_MANIFEST_BYTES,
+        "manifest too large"
+    );
+    parse(file, &next)?;
+    ensure!(
+        toml::from_str::<Table>(&next)? == expected,
+        "ambiguous edit"
+    );
+    let staged = crate::native_add::prepare(path, next.as_bytes())?;
+    ensure!(
+        editable_file()? == file && crate::native_add::read(path)?.as_ref() == Some(&original),
+        "manifest changed"
+    );
+    staged.persist(path)?;
+    println!("Updated {file}. Run zed install to resolve and lock.");
+    Ok(())
+}
+
+/// Generic commands never edit Atto manifests.
 pub(crate) fn refuse_edit(dir: &Path, instead: &str) -> Result<()> {
     if let Some(file) = authority(dir) {
         bail!("this project is described by {file}, which Zed only reads; {instead}");

@@ -262,6 +262,16 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         return validation::run(&cwd, manifest, lock, *require_lock, *json);
     }
 
+    if let Cmd::Add { spec } | Cmd::Remove { spec } = &cli.cmd
+        && let Some(package) = spec.strip_prefix("atto:")
+    {
+        anyhow::ensure!(
+            !cli.globals.interactive && !cli.globals.git_submodules,
+            "Atto edits require no interactive or Git mode"
+        );
+        return zed_cli::native_add::edit_atto(package, matches!(&cli.cmd, Cmd::Add { .. }));
+    }
+
     if let Cmd::Add { spec } = &cli.cmd
         && let Some((kind @ ("npm" | "rust" | "go"), package)) = spec.split_once(':')
     {

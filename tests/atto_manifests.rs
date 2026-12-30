@@ -274,3 +274,75 @@ fn a_package_that_others_could_not_use_is_not_published() {
         }
     }
 }
+
+#[test]
+fn explicit_atto_edits_keep_builtins_out_of_the_registry() {
+    let w = World::new();
+    let file = "app/.atto.toml";
+    let path = w.0.path().join(file);
+    let original = atto("@acme.bar.app", "# preserve\n[dependencies]\n");
+    w.write(file, &original);
+    for spec in [
+        "core",
+        "alloc",
+        "std",
+        "atto.core/mem",
+        "@acme.bar.app",
+        "@ACME.net.bad",
+    ] {
+        assert!(
+            !w.zed("app", &["add", &format!("atto:{spec}@1.0.0")])
+                .status
+                .success()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+    let pin = "atto:@acme.net.core@1.4.2";
+    w.ok("app", &["add", pin]);
+    assert!(!w.zed("app", &["add", pin]).status.success());
+    w.ok("app", &["remove", "atto:@acme.net.core"]);
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+    w.publish("http", "1.4.2");
+    w.ok("app", &["add", "atto:@acme.net.http@1.4.2"]);
+    w.ok("app", &["install"]);
+    assert!(w.installed("app", "net.http"));
+    assert!(
+        !w.zed("app", &["remove", "atto:@acme.net.http"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn atto_edit_rejects_ambiguous_authority_and_complex_entries() {
+    let w = World::new();
+    let file = "lib/.atto.pkg.toml";
+    let original = atto(
+        "@acme.bar.lib",
+        "[dependencies]\n\"@acme.net.http\" = {path = \"../http\"}\n",
+    );
+    w.write(file, &original);
+    assert!(
+        !w.zed("lib", &["remove", "atto:@acme.net.http"])
+            .status
+            .success()
+    );
+    for other in [".atto.cli.toml", ".zpkg.toml", ".atto.lock"] {
+        let name = format!("lib/{other}");
+        w.write(&name, "");
+        assert!(
+            !w.zed("lib", &["add", "atto:@acme.net.foo@1.0.0"])
+                .status
+                .success()
+        );
+        fs::remove_file(w.0.path().join(name)).unwrap();
+    }
+    assert_eq!(fs::read_to_string(w.0.path().join(file)).unwrap(), original);
+    w.write(file, &atto("@acme.bar.lib", ""));
+    w.ok("lib", &["add", "atto:@acme.net.foo@1.0.0"]);
+    assert!(
+        fs::read_to_string(w.0.path().join(file))
+            .unwrap()
+            .contains("\"@acme.net.foo\" = \"1.0.0\"")
+    );
+}
