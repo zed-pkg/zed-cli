@@ -1880,6 +1880,9 @@ fn install_locked(
         bail!("Atto receipt profile requires --frozen without build, native or hook permissions");
     }
     let mode = effective_install_mode(mode);
+    if atto_receipt::POLICY.is_some() && !matches!(mode, InstallMode::Copy) {
+        bail!("Atto receipt profile requires --install-mode copy");
+    }
     let manifest = read_manifest(project)?;
     let raw_local_overrides = crate::local_overrides::read(project)?;
     if frozen && !raw_local_overrides.is_empty() {
@@ -1984,6 +1987,11 @@ fn install_locked(
                 vm
             };
             validate_version_metadata(&vm)?;
+            if atto_receipt::POLICY.is_some()
+                && (vm.org != locked.org || vm.name != locked.name || vm.version != locked.version)
+            {
+                bail!("Atto registry identity differs from frozen lock");
+            }
             resolved.insert(locked.full_name(), vm);
         }
     } else {
@@ -2183,6 +2191,9 @@ fn install_locked(
 
     for (key, vm) in &resolved {
         let dir = ensure_artifact(reg.as_ref(), store, vm)?;
+        if let Some(policy) = atto_receipt::POLICY {
+            atto_receipt::tree(Path::new(policy), key, &vm.sha256, &dir)?;
+        }
         let package_manifest = Some(read_artifact_manifest(&dir, key)?);
         let (native_dependencies, hooks) =
             package_install_metadata(package_manifest.as_ref(), resolved_target.as_deref())?;
@@ -2379,6 +2390,9 @@ fn install_locked(
         };
         let dest = modules.join(&vm.org).join(&vm.name);
         link_or_copy(&link_src, &dest, mode)?;
+        if let Some(policy) = atto_receipt::POLICY {
+            atto_receipt::tree(Path::new(policy), &key, &vm.sha256, &dest)?;
+        }
         if let Some(pm) = &pkg_manifest {
             for (bin_name, rel_target) in &pm.bin {
                 bins.insert(bin_name.clone(), dest.join(rel_target));
