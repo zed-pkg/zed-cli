@@ -4,8 +4,9 @@ mod archive;
 mod cache;
 mod graph;
 mod resolve;
+mod workspace;
 pub use resolve::generate_lock;
-pub(crate) use resolve::verified_lock;
+
 use serde_json::Value;
 
 use std::{fs, io::Read, path::Path, time::Duration};
@@ -85,8 +86,21 @@ pub fn install() -> Result<()> {
         "node_modules already exists"
     );
     let project = manifest(Path::new("package.json"))?;
-    let lock = manifest(Path::new("package-lock.json"))?;
-    let plan = graph::plan(&project, &lock)?
+    let mut lock = manifest(Path::new("package-lock.json"))?;
+    let workspace = workspace::load(&project)?;
+    let shared = workspace
+        .as_ref()
+        .map(|w| w.project(&mut lock))
+        .transpose()?;
+    let registry = if workspace
+        .as_ref()
+        .is_some_and(workspace::Workspace::local_only)
+    {
+        Default::default()
+    } else {
+        graph::plan(shared.as_ref().unwrap_or(&project), &lock)?
+    };
+    let plan = registry
         .into_iter()
         .map(|(slot, pkg)| {
             let source = verified_source(&pkg)?;
@@ -105,6 +119,13 @@ pub fn install() -> Result<()> {
             let path = slot.strip_prefix("node_modules/").context("invalid slot")?;
             stage_package(&client, &stage.path().join(path), remaining, pkg, source)
         })?;
+    if let Some(ws) = &workspace {
+        ensure!(
+            workspace::load(&manifest(Path::new("package.json"))?)?.as_ref() == Some(ws),
+            "workspace changed during install"
+        );
+        ws.links(stage.path())?;
+    }
     ensure!(
         output
             .symlink_metadata()
@@ -176,15 +197,21 @@ fn verified_source(pkg: &graph::Package<'_>) -> Result<(String, Vec<u8>)> {
 // no existing package entry, including source and integrity, would change.
 pub(crate) fn extend_lock(
     original: &Value,
-    project: &Value,
+    project: &mut Value,
     old: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
+    let auto = match std::env::var_os("ZED_NPM_AUTO_PEERS") {
+        None => false,
+        Some(value) if value == "1" => true,
+        Some(value) if value == "0" => false,
+        Some(_) => anyhow::bail!("expected ZED_NPM_AUTO_PEERS=0 or 1"),
+    };
     let Some(bytes) = old else {
-        return verified_lock(project);
+        return resolve::verify(project, auto);
     };
     let previous: Value = serde_json::from_slice(bytes)?;
     graph::plan(original, &previous)?;
-    let pins = verified_lock(project)?;
+    let pins = resolve::verify(project, auto)?;
     let next: Value = serde_json::from_slice(&pins)?;
     let mut projected = next.clone();
     let entries = projected["packages"]
