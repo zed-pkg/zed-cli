@@ -46,7 +46,8 @@ actual="${actual%% *}"
 
 mkdir bin
 if [[ "$archive" == *.zip ]]; then
-  unzip -q "$archive" zed.exe -d bin
+  # The runner's bash has no unzip.
+  7z e -y -obin "$archive" zed.exe >/dev/null
   folder="$(cygpath -w "$work/bin")"
 else
   tar -xzf "$archive" -C bin zed
