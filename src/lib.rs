@@ -147,6 +147,7 @@ pub mod pack;
 pub(crate) mod pack_guard;
 pub(crate) mod pack_inputs;
 pub mod preflight;
+mod previous_binary;
 pub mod project_boundary;
 pub mod project_code;
 pub mod project_lock;
