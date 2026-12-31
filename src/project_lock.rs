@@ -88,7 +88,8 @@ fn ownership_on_this_thread(path: &Path) -> Option<Rc<OwnedLock>> {
 /// project mutation boundary. Nested calls on the same thread share the outer
 /// descriptor ownership rather than issuing a second kernel lock request.
 pub fn acquire(project: &Path, operation: &str) -> Result<OperationGuard> {
-    crate::project_state::ensure_real_folder(project)?;
+    // The lock file is written to, so it must not be a link either.
+    crate::project_state::ensure_no_link(project, OPERATION_LOCK_RELATIVE_PATH)?;
     let path = operation_lock_path(project)?;
     if let Some(ownership) = ownership_on_this_thread(&path) {
         return Ok(OperationGuard {

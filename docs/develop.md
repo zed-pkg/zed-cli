@@ -22,13 +22,20 @@ It also reads `.zed/pythonpath`, `.zed/classpath`, `.zed/go.work` and
 `.zed/cargo-paths.toml`. If any of these came with the project, zed lists them
 and asks before it uses them:
 
-- In a Git checkout, that means tracked files. Zed asks again when one changes.
-- In a folder without tracked files, zed can't tell what came with it. It asks
-  once, unless zed itself made `.zed` there before any of these files existed.
+- **Tracked files in a Git checkout:** zed asks again when one changes.
+- **All other files:** zed can't tell what came with the project. It asks once,
+  unless zed itself made `.zed` there before any of these files existed. It
+  doesn't notice when one of them changes later.
+- **Files for nix and mise:** if zed would start one of them, it first asks about
+  `flake.nix`, `flake.lock` or `.nix/`, and about the files mise reads, also
+  those in folders above the project. It asks again when one changes, but does
+  not track other files that they load.
 
 Without a terminal, as in CI, zed stops unless `--allow-project-code`
-(`ZED_PKG_ALLOW_PROJECT_CODE=true`) is given. Files that a tool or a package
-manager made in a Git checkout need no answer.
+(`ZED_PKG_ALLOW_PROJECT_CODE=true`) is given. CI also needs it when `npm ci`, for
+example, ran in the checkout before zed.
+
+Zed doesn't follow links out of the project in these files. It stops instead.
 
 Zed refuses a link in the place of `.zed`, or of a file or folder that it writes
 below it. From `.zed/cargo-paths.toml` it takes only `paths` and `patch`.

@@ -4,6 +4,7 @@ use std::process::{Command, Output};
 fn run(root: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_zed"))
         .current_dir(root)
+        .env("ZED_PKG_HOME", root.join("zed-home"))
         .args(args)
         .env_remove("ZED_PKG_HOME")
         .env_remove("ZED_PKG_INIT_PROJECT")

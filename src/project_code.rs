@@ -85,12 +85,20 @@ impl Question {
         later: ASKS_AGAIN,
         answers: Some(|approvals| &mut approvals.develop),
     };
-    /// A folder without Git, where zed can't tell what came with it.
+    /// What nix or mise would read to set up the shell.
+    pub const START: Self = Self {
+        new: "`zed develop` would start nix or mise with files this project brings",
+        changed: "The files that `zed develop` starts nix or mise with changed since you allowed them",
+        refused: "this project brings files for nix or mise",
+        later: ASKS_AGAIN,
+        answers: Some(|approvals| &mut approvals.start),
+    };
+    /// Files that Git doesn't track, where zed can't tell what came with the project.
     pub const UNPACKED: Self = Self {
         new: "This folder already has tools or settings that `zed develop` would use",
         changed: "",
         refused: "this folder has its own tools or settings",
-        later: "Without Git, zed can't see later changes and doesn't ask again.",
+        later: "Git doesn't track it, so zed won't notice when it changes.",
         answers: None,
     };
 }
@@ -127,6 +135,10 @@ pub struct ProjectCode {
 }
 
 impl ProjectCode {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     /// Add one item. `label` is shown; every field decides the digest.
     pub fn add(&mut self, label: String, fields: &[&[u8]]) {
         self.hash(&label, fields);
@@ -164,6 +176,9 @@ pub struct Approvals {
     /// The same for what a project brings for `zed develop`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     develop: BTreeMap<String, String>,
+    /// The same for the files that nix or mise is started with.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    start: BTreeMap<String, String>,
 }
 
 impl Approvals {

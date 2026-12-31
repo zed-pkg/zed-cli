@@ -21,7 +21,7 @@ use zed_interfaces::paths::{BIN_DIR, LOCKFILE_FILE, MANIFEST_FILE, MODULES_DIR};
 
 use crate::cli::{Adapter, Globals, InstallMode};
 use crate::config::{Config, read_manifest};
-use crate::project_state::{create_folder, ensure_no_link, write_file};
+use crate::project_state::{StartFile, create_folder, ensure_no_link, write_file};
 use crate::{manifestless, ops};
 
 const DEFAULT_VENV: &str = ".zed/dev/python/venv";
@@ -245,7 +245,8 @@ fn run_cli(args: Vec<OsString>) -> Result<i32> {
 pub fn run(requested_root: &Path, cfg: &Config, options: DevelopArgs) -> Result<i32> {
     let root = project_root(requested_root);
     // Before anything of the project is used or changed.
-    let approved = crate::project_state::approve_develop(&root, &options.venv)?;
+    let approved =
+        crate::project_state::approve_develop(&root, &options.venv, &start_files(&root, &options))?;
 
     if let Some(code) = maybe_reenter_through_nix(&root, cfg, &options)? {
         return Ok(code);
@@ -524,6 +525,73 @@ fn include_project_entry(entry: &DirEntry) -> bool {
         name.as_ref(),
         ".git" | ".hg" | ".jj" | ".zed" | "node_modules" | "target" | "zed_modules"
     )
+}
+
+/// The files nix and mise would read, if `zed develop` starts them here or has
+/// already done so. The answer is the same in the zed that they start.
+fn start_files(root: &Path, options: &DevelopArgs) -> Vec<StartFile> {
+    let started = |name: &str| env::var_os(name).is_some();
+    let mut files = Vec::new();
+    let mut add = |folder: &Path, name: &OsStr| {
+        files.push(StartFile {
+            folder: folder.to_path_buf(),
+            name: name.into(),
+        });
+    };
+
+    let flake = nix_flake(root).filter(|_| {
+        started(NIX_REENTRY_ENV)
+            || (options.nix != DevNixMode::Never
+                && !started("IN_NIX_SHELL")
+                && program_available("nix"))
+    });
+    if let Some(flake) = &flake {
+        match (flake.file_name(), flake.parent()) {
+            (Some(name), Some(folder)) if name == ".nix" => add(folder, name),
+            _ => ["flake.nix", "flake.lock"]
+                .iter()
+                .for_each(|name| add(flake, OsStr::new(name))),
+        }
+    }
+
+    // Inside the nix shell there may be a mise that isn't here.
+    let mise = started(MISE_REENTRY_ENV)
+        || (options.mise != DevMiseMode::Never
+            && !started("__MISE_DIFF")
+            && (flake.is_some() || program_available("mise")));
+    if mise && mise_config(root).is_some() {
+        let boundary = mise_project_boundary(root);
+        for folder in root.ancestors() {
+            for name in mise_files(folder) {
+                add(folder, &name);
+            }
+            if folder == boundary {
+                break;
+            }
+        }
+    }
+    files
+}
+
+/// Everything in one folder that mise reads settings, tasks or versions from.
+fn mise_files(folder: &Path) -> Vec<OsString> {
+    let mut names: Vec<OsString> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
+        .filter(|name| {
+            // A disk can treat other spellings as the same name.
+            let name = name.to_string_lossy().to_lowercase();
+            let plain = name.strip_prefix('.').unwrap_or(&name);
+            plain == "mise"
+                || name == ".tool-versions"
+                || (plain.starts_with("mise.")
+                    && [".toml", ".lock"].iter().any(|end| plain.ends_with(end)))
+        })
+        .collect();
+    names.extend([".config/mise.toml", ".config/mise"].map(OsString::from));
+    names.sort();
+    names
 }
 
 fn maybe_reenter_through_nix(
