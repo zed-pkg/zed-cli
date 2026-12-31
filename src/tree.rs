@@ -20,6 +20,7 @@
 //! [`snapshot_from_disk`] touches the filesystem.
 
 use crate::names::Named;
+use crate::native_artifact_source::is_other_registry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -56,7 +57,7 @@ impl PackageKey {
         let (org, name) = crate::names::parse(key)?;
         Ok(Self {
             org: org.to_owned(),
-            name: name.to_owned(),
+            name: name.into_owned(),
         })
     }
 
@@ -207,7 +208,9 @@ pub fn snapshot_from_disk(project: &Path, include_build: bool) -> Result<Depende
             org: package.org.clone(),
             name: package.wire_name().into_owned(),
         };
-        let package_dir = modules_root.join(&package.org).join(&*package.wire_name());
+        let package_dir = modules_root
+            .join(&package.org)
+            .join(&*package.folder_name()?);
         let package_manifest = fs::read_to_string(package_dir.join(MANIFEST_FILE))
             .ok()
             .and_then(|text| Manifest::parse(&text).ok());
@@ -218,6 +221,10 @@ pub fn snapshot_from_disk(project: &Path, include_build: bool) -> Result<Depende
                 key,
                 version: Some(package.version.clone()),
                 edges: match &package_manifest {
+                    // zed installs these alone, whatever they contain.
+                    _ if materialized && is_other_registry(&package.org) => {
+                        Edges::Known(BTreeMap::new())
+                    }
                     Some(manifest) => Edges::Known(edges_from_manifest(manifest, include_build)),
                     None => Edges::Unknown,
                 },

@@ -34,6 +34,19 @@ pub fn audited_native_source(metadata: &VersionMetadata) -> Option<NativeArtifac
     Some(source)
 }
 
+/// Whether an org name stands for another package registry. Nobody can publish
+/// under these names, so what they hold never counts as a zed package.
+pub fn is_other_registry(org: &str) -> bool {
+    zed_interfaces::other_registry::OTHER_REGISTRIES.contains(&org)
+}
+
+/// Whether the package comes from another registry. The name decides, not the
+/// download address: an unexpected address must not turn the package into one
+/// whose `.zpkg.toml` and hooks count.
+pub fn is_from_other_registry(metadata: &VersionMetadata) -> bool {
+    is_other_registry(&metadata.org) || audited_native_source(metadata).is_some()
+}
+
 fn source_accepts_org(source: NativeArtifactSource, org: &str) -> bool {
     let normalized = org
         .trim()
@@ -150,7 +163,7 @@ fn is_packagist_codeload_path(path: &str) -> bool {
         .split('/')
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>();
-    if segments.len() != 4 || segments[2] != "legacy.zip" {
+    if segments.len() != 4 || !matches!(segments[2], "zip" | "legacy.zip") {
         return false;
     }
     is_safe_github_component(segments[0])
@@ -237,6 +250,15 @@ mod tests {
             assert_eq!(audited_native_download_url(url), Some(expected), "{url}");
         }
 
+        let packagist_url = format!(
+            "https://codeload.github.com/acme/widget/zip/{}",
+            "a".repeat(40)
+        );
+        assert_eq!(
+            audited_native_download_url(&packagist_url),
+            Some(NativeArtifactSource::PackagistGithub),
+        );
+
         let terraform_url = format!(
             "https://codeload.github.com/acme/terraform-module/tar.gz/{}",
             "b".repeat(40)
@@ -297,8 +319,10 @@ mod tests {
 
         metadata.org = "maven".to_string();
         assert_eq!(audited_native_source(&metadata), None);
+        assert!(is_from_other_registry(&metadata));
 
         metadata.org = "acme".to_string();
         assert_eq!(audited_native_source(&metadata), None);
+        assert!(!is_from_other_registry(&metadata));
     }
 }

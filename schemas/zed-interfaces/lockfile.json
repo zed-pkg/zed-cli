@@ -66,9 +66,10 @@
           }
         },
         "name": {
+          "description": "The package's own name. For another registry in place of the org, the\nexact name there, such as `@types/node`.",
           "type": "string",
           "minLength": 1,
-          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          "pattern": "^[A-Za-z0-9@._+~:/-]+$"
         },
         "org": {
           "type": "string",

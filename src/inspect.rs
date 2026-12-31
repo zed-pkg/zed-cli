@@ -360,11 +360,11 @@ fn inspect_project(root: &Path) -> Result<InspectReport> {
             lockfile
                 .packages
                 .iter()
-                .map(|package| {
-                    let materialized = materialization_path
-                        .join(&package.org)
-                        .join(&*package.wire_name())
-                        .exists();
+                .map(|package| -> Result<LockedPackageState> {
+                    let folder = package
+                        .folder_name()
+                        .map(|name| materialization_path.join(&package.org).join(&*name))?;
+                    let materialized = folder.exists();
                     if materialization_path.is_dir() && !materialized {
                         diagnostics.push(Diagnostic {
                             code: "PACKAGE_NOT_MATERIALIZED",
@@ -374,11 +374,7 @@ fn inspect_project(root: &Path) -> Result<InspectReport> {
                                 package.key()
                             ),
                             detail: None,
-                            location: location(
-                                &materialization_path
-                                    .join(&package.org)
-                                    .join(&*package.wire_name()),
-                            ),
+                            location: location(&folder),
                             actions: vec![install_action(
                                 root,
                                 true,
@@ -387,7 +383,7 @@ fn inspect_project(root: &Path) -> Result<InspectReport> {
                             )],
                         });
                     }
-                    LockedPackageState {
+                    Ok(LockedPackageState {
                         org: package.org.clone(),
                         name: package.wire_name().into_owned(),
                         version: package.version.clone(),
@@ -396,10 +392,11 @@ fn inspect_project(root: &Path) -> Result<InspectReport> {
                             .as_ref()
                             .map(|home| home.join(store_entry_rel(&package.sha256)).is_dir()),
                         materialized,
-                    }
+                    })
                 })
-                .collect::<Vec<_>>()
+                .collect::<Result<Vec<_>>>()
         })
+        .transpose()?
         .unwrap_or_default();
 
     let interop = InteropInspection {
