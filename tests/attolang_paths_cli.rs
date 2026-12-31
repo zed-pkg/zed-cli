@@ -146,9 +146,13 @@ fn paths_are_stable_and_only_include_attolang_packages() {
     package(&root, "acme", "zeta", true);
     package(&root, "acme", "alpha", true);
     package(&root, "acme", "js", false);
+    // Not an AttoLang package, although it has the file of one.
+    package(&root, "npm", "left-pad", true);
     index(
         &root,
         serde_json::json!([
+            {"package":"npm/left-pad","version":"1.0.0","language":"universal","ecosystem":"universal","path":"zed_modules/npm/left-pad"},
+            {"package":"crates-io/serde_json","version":"1.0.0","language":"universal","ecosystem":"universal","path":"zed_modules/crates-io/z1+abc"},
             {"package":"acme/zeta","version":"1.0.0","language":"universal","ecosystem":"universal","path":"zed_modules/acme/zeta"},
             {"package":"acme/js","version":"1.0.0","language":"nodejs","ecosystem":"npm","path":"zed_modules/acme/js"},
             {"package":"acme/alpha","version":"1.0.0","language":"universal","ecosystem":"universal","path":"zed_modules/acme/alpha"}

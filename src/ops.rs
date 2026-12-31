@@ -1750,8 +1750,7 @@ fn validate_frozen_manifest_requirements(
         let entry = lock
             .find_by_name(key)
             .with_context(|| format!("--frozen: `{key}` is not in {LOCKFILE_FILE}"))?;
-        let req = Requirement::parse(req_str);
-        if !req.matches(&entry.version) {
+        if !crate::versions::satisfies(key, req_str, &entry.version) {
             bail!(
                 "--frozen: lockfile pins {key}@{} which no longer satisfies `{req_str}`",
                 entry.version
@@ -2146,7 +2145,7 @@ fn install_locked(
                 }
             }
             if let Some(existing) = resolved.get(&key) {
-                if req.matches(&existing.version) {
+                if crate::versions::satisfies(&key, &req_str, &existing.version) {
                     continue;
                 }
                 bail!(
@@ -2162,16 +2161,21 @@ fn install_locked(
             // fails with a message that says so. Installs pinned by an
             // existing lockfile keep working because --frozen skips
             // resolution entirely.
+            crate::versions::warn_unreadable(&key, &req_str, &pkg.versions);
             let mut candidates = pkg.versions.clone();
             let mut skipped_yanked: Vec<String> = Vec::new();
             let vm = loop {
-                let resolved = version::resolve(&req, &candidates).map(str::to_string);
+                let resolved =
+                    crate::versions::resolve(&key, &req_str, &candidates).map(str::to_string);
                 let Some(version) = resolved else {
                     if !skipped_yanked.is_empty() {
                         bail!(
-                            "the only version(s) of {key} satisfying `{req_str}` are yanked \
-                             ({}); existing lockfiles keep working via `zed install --frozen`",
-                            skipped_yanked.join(", ")
+                            "`{req_str}`: {}",
+                            crate::versions::withdrawn(
+                                &key,
+                                &skipped_yanked,
+                                pkg.latest.as_deref()
+                            )
                         );
                     }
                     bail!(
@@ -3146,7 +3150,7 @@ fn configure_lifecycle_command(
     native_dependencies: &NativeDependencies,
     native_outcome: &NativeInstallOutcome,
 ) -> Result<()> {
-    command
+    crate::child_env::without_zed_secrets(command)
         .current_dir(work)
         .env("ZED_INSTALL_PHASE", phase)
         .env("ZED_INSTALL_PACKAGE", key)
@@ -3828,6 +3832,9 @@ pub(crate) fn run(project: &Path, command: &str, args: &[String]) -> Result<i32>
     };
     #[cfg(not(windows))]
     let mut child = Command::new(program);
+    if hoisted.is_some() {
+        crate::child_env::without_zed_secrets(&mut child);
+    }
     let status = child
         .args(args)
         .env("PATH", &new_path)
@@ -4063,10 +4070,7 @@ pub(crate) fn add(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
                 )
             })?;
             // Caret-range a semver-ish latest; pin an opaque tag exactly.
-            match version::parse_version(&latest) {
-                Some(_) => format!("^{latest}"),
-                None => latest,
-            }
+            crate::versions::requirement_for_latest(&crate::names::join(&org, &name), &latest)
         }
     };
     let mut manifest = read_manifest(project)?;

@@ -199,7 +199,7 @@ fn validate(
                     "incomplete lock state: direct {kind} `{package}` ({requested}) has no canonical or Git-submodule lock entry"
                 )
             })?;
-            if !Requirement::parse(requested).matches(&locked.version) {
+            if !crate::versions::satisfies(package, requested, &locked.version) {
                 bail!(
                     "direct {kind} `{package}` requires `{requested}`, but {} pins `{}`",
                     locked.authority,

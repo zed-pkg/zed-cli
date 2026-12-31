@@ -63,9 +63,7 @@ fn npm(raw: &[u8], old: Option<&[u8]>, name: &str, version: &str) -> Result<(Vec
 
 fn resolve(dir: &Path, kind: &str, raw: &[u8], name: &str, version: &str) -> Result<()> {
     let mut cmd = Command::new(if kind == "rust" { "cargo" } else { "go" });
-    cmd.current_dir(dir)
-        .env_remove("ZED_PKG_TOKEN")
-        .env_remove("ZED_PKG_SUPABASE_KEY");
+    crate::child_env::without_zed_secrets(&mut cmd).current_dir(dir);
     let text = std::str::from_utf8(raw)?;
     if kind == "rust" {
         if let Some(mode) = std::env::var_os("ZED_CARGO_RESOLVER") {

@@ -62,7 +62,9 @@ fn registry_read_and_metadata_write_operations_use_zed_client() {
 #[test]
 fn dependency_matching_uses_zed_lib_instead_of_a_cli_copy() {
     let solver = repository_file("src/install_graph/solver.rs");
-    assert!(solver.contains("use zed_lib::requirement_matches;"));
+    let versions = repository_file("src/versions.rs");
+    assert!(versions.contains("zed_lib::requirement_matches(scheme, requirement, published)"));
+    assert!(solver.contains("versions::requirement_matches("));
     assert!(!solver.contains("fn requirement_matches("));
 }
 

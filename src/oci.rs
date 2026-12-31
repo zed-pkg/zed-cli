@@ -323,7 +323,7 @@ fn load_and_validate_lock(project: &Path, manifest: &Manifest) -> Result<Option<
                 "frozen OCI plan requires `{key}` in {LOCKFILE_FILE}; run `zed install` to refresh the lock"
             )
         })?;
-        if !Requirement::parse(requirement).matches(&locked.version) {
+        if !crate::versions::satisfies(key, requirement, &locked.version) {
             bail!(
                 "frozen OCI plan rejected lock drift: `{key}` requires `{requirement}` but {LOCKFILE_FILE} pins `{}`",
                 locked.version
