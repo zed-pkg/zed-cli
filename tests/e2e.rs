@@ -836,7 +836,10 @@ fn r2g_runs_smoke_test_like_a_consumer() {
         Some(r#"test -f "$ZED_PKG_TEST_TARGET/src/lib.txt""#),
         BASE_FILES,
     );
-    let cfg = test_config(tmp.path(), &tmp.path().join("unused-registry"));
+    // A configured registry folder has to exist, even when nothing is in it.
+    let registry = tmp.path().join("unused-registry");
+    fs::create_dir(&registry).unwrap();
+    let cfg = test_config(tmp.path(), &registry);
     r2g::run(&good, &cfg, &R2gOptions::default()).unwrap();
 
     let bad = fixture_package(
