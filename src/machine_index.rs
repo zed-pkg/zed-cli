@@ -205,6 +205,9 @@ fn with_database<T>(home: &Path, work: impl Fn(&mut Connection) -> Result<T>) ->
             Ok(Some(value)) => return Ok(value),
             Ok(None) => break,
             Err(error) if attempt == 0 && is_damaged(&error) => {
+                // A journal that outlives its database would be applied to the
+                // next one.
+                let _ = fs::remove_file(home.join(format!("{DATABASE}-journal")));
                 if fs::remove_file(&path).is_err() {
                     break;
                 }
@@ -556,8 +559,11 @@ mod tests {
         let mut computer = Computer::new();
         computer.project("one", &[("acme/widget", "1.0.0")], 60);
         let database = computer.home().join(DATABASE);
+        let journal = computer.home().join(format!("{DATABASE}-journal"));
         fs::write(&database, "this is not a database, but it is long enough").unwrap();
+        fs::write(&journal, "left behind").unwrap();
         assert_eq!(computer.versions("acme/widget"), [pair("one", "1.0.0")]);
+        assert!(!journal.exists());
         assert!(fs::read(&database).unwrap().starts_with(b"SQLite format 3"));
     }
 
