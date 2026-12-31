@@ -88,6 +88,20 @@ pub(crate) fn add_audited_native_artifact(
         | NativeArtifactSource::PackagistGithub => {
             add_native_archive_artifact(store, archive, &metadata.sha256, true)?.package_dir
         }
+        NativeArtifactSource::TerraformModule => {
+            // The address ends in the full commit id, and GitHub writes the
+            // commit it packed into the archive.
+            let wanted = metadata.download_url.rsplit('/').next().unwrap_or("");
+            let packed = archived_commit(archive)?;
+            if packed.as_deref() != Some(wanted) {
+                bail!(
+                    "the archive at {} was made from commit {}, not the one in its address",
+                    metadata.download_url,
+                    packed.as_deref().unwrap_or("(none given)")
+                );
+            }
+            add_native_archive_artifact(store, archive, &metadata.sha256, true)?.package_dir
+        }
     };
     Ok(package_dir)
 }
@@ -292,6 +306,33 @@ fn extract_native_archive(archive: &Path, destination: &Path) -> Result<Extracti
     )
 }
 
+/// The commit in a `git archive` tarball, if the archive names one.
+fn archived_commit(archive: &Path) -> Result<Option<String>> {
+    let mut tar = tar::Archive::new(GzDecoder::new(fs::File::open(archive)?));
+    match tar.entries()?.next() {
+        Some(first) => git_archive_commit(&mut first?),
+        None => Ok(None),
+    }
+}
+
+/// Reads the global header that `git archive` puts first. It holds the commit
+/// id as a comment and nothing else. Any other content could change how the
+/// entries after it are read, so it does not count.
+fn git_archive_commit<R: Read>(entry: &mut tar::Entry<'_, R>) -> Result<Option<String>> {
+    if !entry.header().entry_type().is_pax_global_extensions() {
+        return Ok(None);
+    }
+    let mut record = Vec::new();
+    entry.by_ref().take(64).read_to_end(&mut record)?;
+    // "52 comment=" and a newline around a 40-character id.
+    let commit = record
+        .strip_prefix(b"52 comment=")
+        .and_then(|rest| rest.strip_suffix(b"\n"))
+        .filter(|id| id.len() == 40)
+        .filter(|id| id.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')));
+    Ok(commit.map(|id| String::from_utf8_lossy(id).into_owned()))
+}
+
 fn extract_tar_gz(file: fs::File, destination: &Path) -> Result<ExtractionStats> {
     let decoder = GzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
@@ -308,6 +349,9 @@ fn extract_tar_gz(file: fs::File, destination: &Path) -> Result<ExtractionStats>
         }
 
         let entry_type = item.header().entry_type();
+        if entries == 1 && git_archive_commit(&mut item)?.is_some() {
+            continue;
+        }
         if !(entry_type.is_file() || entry_type.is_dir()) {
             bail!("native tar contains a link or special filesystem entry");
         }
@@ -569,6 +613,90 @@ mod tests {
         );
         assert!(result.package_dir.join("package.json").is_file());
         assert_eq!(store.entry_dir(&sha).file_name().unwrap(), sha.as_str());
+    }
+
+    /// A tarball as `git archive` and GitHub write it.
+    fn write_git_archive(path: &Path, global: &[u8]) {
+        let file = fs::File::create(path).unwrap();
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut tar = tar::Builder::new(encoder);
+        let mut header = tar::Header::new_ustar();
+        header.set_entry_type(tar::EntryType::XGlobalHeader);
+        header.set_size(global.len() as u64);
+        tar.append_data(&mut header, "pax_global_header", global)
+            .unwrap();
+        let mut dir = tar::Header::new_ustar();
+        dir.set_entry_type(tar::EntryType::Directory);
+        dir.set_mode(0o775);
+        dir.set_size(0);
+        tar.append_data(&mut dir, "module-abc/", std::io::empty())
+            .unwrap();
+        let mut main = tar::Header::new_ustar();
+        main.set_mode(0o664);
+        main.set_size(2);
+        tar.append_data(&mut main, "module-abc/main.tf", &b"ok"[..])
+            .unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
+    }
+
+    fn terraform_metadata(archive: &Path, commit: &str) -> VersionMetadata {
+        serde_json::from_value(serde_json::json!({
+            "org": "terraform",
+            "name": "acme--module--aws",
+            "version": "1.0.0",
+            "sha256": digest(archive),
+            "size": 1,
+            "format": "tar.gz",
+            "vcs_tag": "v1.0.0",
+            "vcs_commit": commit,
+            "published_at": "2026-12-31T00:00:00Z",
+            "download_url":
+                format!("https://codeload.github.com/acme/module/tar.gz/{commit}"),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_terraform_module_installs_only_from_the_commit_in_its_address() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("module.tgz");
+        let commit = "b".repeat(40);
+        write_git_archive(&archive, format!("52 comment={commit}\n").as_bytes());
+        let store = Store::new(&temp.path().join("home"));
+        let install = |commit: &str| {
+            let metadata = terraform_metadata(&archive, commit);
+            let source = crate::native_artifact_source::audited_native_source(&metadata).unwrap();
+            add_audited_native_artifact(&store, &archive, &metadata, source)
+        };
+
+        let package = install(&commit).unwrap();
+        assert_eq!(fs::read_to_string(package.join("main.tf")).unwrap(), "ok");
+        assert!(!package.join("pax_global_header").exists());
+
+        // Also once the same bytes are in the store.
+        let error = install(&"c".repeat(40)).unwrap_err().to_string();
+        assert!(error.contains("not the one in its address"), "{error}");
+    }
+
+    #[test]
+    fn a_global_header_with_anything_but_a_commit_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let commit = format!("52 comment={}\n", "b".repeat(40));
+        for (index, global) in [
+            format!("{commit}18 path=../escape\n"),
+            "18 path=../escape\n".to_string(),
+            format!("52 comment={}\n", "B".repeat(40)),
+            String::new(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let archive = temp.path().join(format!("{index}.tgz"));
+            write_git_archive(&archive, global.as_bytes());
+            let store = Store::new(&temp.path().join("home"));
+            let error = add_native_artifact(&store, &archive, &digest(&archive)).unwrap_err();
+            assert!(error.to_string().contains("special filesystem entry"));
+        }
     }
 
     #[test]
