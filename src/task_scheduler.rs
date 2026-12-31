@@ -515,7 +515,7 @@ mod tests {
         let config = SchedulerConfig::from_jobs(4)?;
         assert_eq!(config.worker_count(), 4);
         assert_eq!(config.queue_capacity(), 16);
-        return Ok(());
+        Ok(())
     }
 
     #[test]
@@ -543,7 +543,7 @@ mod tests {
 
         assert!(peak.load(Ordering::SeqCst) <= scheduler.worker_count());
         scheduler.shutdown()?;
-        return Ok(());
+        Ok(())
     }
 
     #[test]
@@ -601,7 +601,7 @@ mod tests {
         assert_eq!(second.join_timeout(Duration::from_secs(1))?, 2);
         assert_eq!(third.join_timeout(Duration::from_secs(1))?, 3);
         scheduler.shutdown()?;
-        return Ok(());
+        Ok(())
     }
 
     #[test]
@@ -657,7 +657,7 @@ mod tests {
         first.join_timeout(Duration::from_secs(1))?;
         assert_eq!(queued.join_timeout(Duration::from_secs(1))?, 7);
         scheduler.shutdown()?;
-        return Ok(());
+        Ok(())
     }
 
     #[test]
@@ -703,7 +703,7 @@ mod tests {
         let parent_result = parent.join_timeout(Duration::from_secs(1))?;
         assert_eq!(parent_result?, 42);
         scheduler.shutdown()?;
-        return Ok(());
+        Ok(())
     }
 
     #[test]
@@ -721,7 +721,7 @@ mod tests {
         let value = parent.join_timeout(Duration::from_secs(1))?;
         assert_eq!(value?, 42);
         scheduler.shutdown()?;
-        return Ok(());
+        Ok(())
     }
 
     #[test]
@@ -752,7 +752,7 @@ mod tests {
             })
         );
         scheduler.shutdown()?;
-        return Ok(());
+        Ok(())
     }
 
     #[test]
@@ -769,7 +769,7 @@ mod tests {
         );
         assert_eq!(following.join_timeout(Duration::from_secs(1))?, 7);
         scheduler.shutdown()?;
-        return Ok(());
+        Ok(())
     }
 
     #[test]
@@ -789,6 +789,6 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.panicked_workers(), 1);
-        return Ok(());
+        Ok(())
     }
 }
