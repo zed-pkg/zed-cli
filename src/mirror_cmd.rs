@@ -17,14 +17,13 @@ use zed_interfaces::mirror::{
     MIRROR_BOOTSTRAP_PATH, MirrorDescriptorV1, MirrorKindV1, default_public_mirrors,
 };
 use zed_interfaces::paths::{LOCKFILE_FILE, MANIFEST_FILE};
-use zed_interfaces::registry::{self, OrgKeysRequest, OrgKeysResponse};
-use zed_interfaces::signing::{PublisherKeySetV1, PublisherKeyV1};
+use zed_interfaces::signing::PublisherKeySetV1;
 
 use crate::cli::{KeyCmd, MirrorCmd};
 use crate::config::Config;
 use crate::mirror::{MirrorClient, merge_mirrors, registry_mirror};
 use crate::publisher_keys::KeyStore;
-use crate::registry::max_artifact_bytes;
+use crate::registry::{HttpRegistry, max_artifact_bytes};
 
 pub fn run_mirror(cwd: &Path, cfg: &Config, cmd: MirrorCmd) -> Result<()> {
     match cmd {
@@ -419,19 +418,11 @@ fn enroll(cfg: &Config, store: &KeyStore, org: &str, key_id: &str) -> Result<()>
     // Send the whole set, merging the new key into whatever is already
     // enrolled. A client that could only append could never express a
     // revocation, and one that replaced blindly would drop a co-owner's key.
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(concat!("zed-cli/", env!("CARGO_PKG_VERSION")))
-        .build()?;
-    let url = format!("{}{}", cfg.registry, registry::org_keys_path(org));
-
-    let mut keys: Vec<PublisherKeyV1> = client
-        .get(&url)
-        .send()
-        .ok()
-        .filter(|response| response.status().is_success())
-        .and_then(|response| response.json::<OrgKeysResponse>().ok())
-        .map(|response| response.keys)
-        .unwrap_or_default();
+    // So the current set must be known: stop when it cannot be read.
+    let registry = HttpRegistry::new(cfg.registry.clone())?;
+    let mut keys = registry
+        .org_keys(org)
+        .with_context(|| format!("could not read the keys of `{org}`, so nothing was changed"))?;
     let public = stored.public();
     if let Some(existing) = keys.iter_mut().find(|key| key.key_id == public.key_id) {
         ensure!(
@@ -451,16 +442,9 @@ fn enroll(cfg: &Config, store: &KeyStore, org: &str, key_id: &str) -> Result<()>
     };
     set.validate().map_err(|error| anyhow!(error))?;
 
-    let response = client
-        .put(&url)
-        .bearer_auth(token)
-        .json(&OrgKeysRequest { keys })
-        .send()?;
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().unwrap_or_default();
-        bail!("enrolling `{org}/{key_id}` failed with HTTP {status}: {body}");
-    }
+    registry
+        .set_org_keys(org, keys, &token)
+        .with_context(|| format!("enrolling `{org}/{key_id}`"))?;
     println!("enrolled `{org}/{key_id}`");
     println!();
     println!("Consumers pin this key the first time they resolve one of your packages.");
