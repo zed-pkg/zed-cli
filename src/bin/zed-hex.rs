@@ -427,6 +427,9 @@ fn write_new_file(destination: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn unpack_artifact(bytes: &[u8], format: &str, destination: &Path) -> Result<()> {
+    if !matches!(format, "tar.gz" | "zip") {
+        bail!("unsupported artifact format for --unpack: {format}");
+    }
     match fs::symlink_metadata(destination) {
         Ok(_) => bail!(
             "refusing to unpack into existing path {}; choose a new directory",
@@ -667,9 +670,19 @@ mod tests {
             header.set_entry_type(*entry_type);
             header.set_mode(0o644);
             header.set_size(bytes.len() as u64);
+            // Builder::append_data validates paths, so it cannot construct the
+            // hostile archives this test must deliver to the real extractor.
+            let name = header
+                .as_mut_bytes()
+                .get_mut(..100)
+                .context("tar name field")?;
+            name.fill(0);
+            name.get_mut(..path.len())
+                .context("fixture tar path is too long")?
+                .copy_from_slice(path.as_bytes());
             header.set_cksum();
             builder
-                .append_data(&mut header, *path, Cursor::new(*bytes))
+                .append(&header, Cursor::new(*bytes))
                 .with_context(|| format!("append tar fixture {path}"))?;
         }
         let encoder = builder.into_inner().context("finish tar fixture")?;
@@ -722,6 +735,17 @@ mod tests {
             "failed extraction must be cleaned up"
         );
         assert!(!destination.with_file_name("escape.txt").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_format_does_not_create_a_destination() -> Result<()> {
+        let destination = unique_temp_path("unsupported-format")?;
+        let error = unpack_artifact(b"", "unknown", &destination)
+            .err()
+            .context("unsupported format must be rejected")?;
+        assert!(error.to_string().contains("unsupported artifact format"));
+        assert!(!destination.exists());
         Ok(())
     }
 
