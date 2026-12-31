@@ -181,6 +181,7 @@ the legacy version route by default or the additive target-qualified route with
 | `zed install [<org>/<name>[@req] ...]` (`zed i`) | Resolve, download once into the store, and install; package operands create a durable consumer manifest when one is missing |
 | `zed install --cli <tool> [--cli <tool> ...]` | Resolve exact project-owned CLI runtimes into `.zed/environment.lock.toml` and copy their complete runtime roots below `.zed/tools`; built-ins are `nodejs` and `python3` |
 | `zed install --frozen` | Install exactly what the manifest/lock pair pins; a manifestless lock-only restore additionally requires `--do-not-write-new-manifest` |
+| `zed ci` | The install for automated builds and containers: check `.zpkg.toml` and `.zpkg.lock`, then install exactly what the lock pins, as copies, without changing either file |
 | `zed uninstall [<org>/<name> ...]` (`zed un`) | Transactionally remove all or selected materialized packages while retaining the manifest and lockfile for a frozen reinstall |
 | `zed local register\|unregister\|list\|enable\|disable\|prune\|scan\|resolve\|path\|doctor` | Manage the machine-wide registry of local project checkouts that `zed install` may resolve from this filesystem instead of the network; entries are keyed by canonical path, so several checkouts of one package can coexist and are chosen by explicit priority |
 | `zed install --local-registry off\|auto\|prefer\|only` | Choose how much authority those registrations have: remote only, local-first for ordinary installs (default), local-first including `--frozen`, or fully offline |
@@ -676,6 +677,27 @@ non-interactive use, pass `--password-stdin` or inject
 `~/.zed-pkg/auth/sessions.toml`; the directory is mode `0700` and the file is
 mode `0600` on Unix. `zed logout` attempts revocation at both authorities and
 always removes the local session.
+
+## GitHub Actions
+
+```yaml
+- uses: actions/checkout@v7
+- uses: zed-pkg/zed-cli@main   # pin a commit for real builds
+  with:
+    version: v0.3.0            # or leave it out for the newest release
+- run: zed ci
+```
+
+The action downloads a released `zed` for Linux, macOS or Windows, checks it
+against the release's SHA-256 file, and puts it on `PATH`. It installs nothing
+else.
+
+`zed ci` is the same command in a container build. It stops before downloading
+anything if a file is missing or the two disagree, ignores checkouts registered
+with `zed local`, and doesn't ask questions when there is no terminal. Code from
+packages or from the project runs only when allowed with `--allow-build`,
+`--allow-install-hooks` or `--allow-project-code`. It is newer than release
+0.3.0; until the next one, use `zed install --frozen --install-mode copy`.
 
 ## Containers & OCI
 

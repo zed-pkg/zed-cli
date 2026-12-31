@@ -8,6 +8,7 @@ pub mod attolang;
 pub mod auth;
 pub mod binary_archive;
 pub mod cargo_vendor;
+pub mod ci;
 pub mod cli;
 pub mod cli_model;
 pub mod cli_oci;
