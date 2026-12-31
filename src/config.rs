@@ -289,9 +289,13 @@ impl Credentials {
     }
 
     pub fn token_for(&self, registry: &str) -> Option<String> {
-        self.registries
-            .get(registry.trim_end_matches('/'))
-            .map(|r| r.token.clone())
+        let saved = |key: &str| self.registries.get(key).map(|r| r.token.clone());
+        saved(registry.trim_end_matches('/')).or_else(|| {
+            // Tokens for the public registry used to be saved under this address.
+            crate::registry::is_public_registry(registry)
+                .then(|| saved(crate::registry::WEBSITE_URL))
+                .flatten()
+        })
     }
 
     pub fn set_token(&mut self, registry: &str, token: String) {
@@ -753,7 +757,7 @@ url = "https://localhost/manifestless/consumer"
         creds.set_token("https://reg.example.com/", "tok-a".to_string());
         creds.save(home.path()).unwrap();
 
-        let loaded = Credentials::load(home.path()).unwrap();
+        let mut loaded = Credentials::load(home.path()).unwrap();
         assert_eq!(
             loaded.token_for("https://reg.example.com").as_deref(),
             Some("tok-a")
@@ -763,6 +767,20 @@ url = "https://localhost/manifestless/consumer"
             Some("tok-a")
         );
         assert_eq!(loaded.token_for("https://other.example.com"), None);
+
+        // Saved before the public registry had an address of its own.
+        assert_eq!(loaded.token_for("https://registry.zpkg.net"), None);
+        loaded.set_token("https://zpkg.net", "old".into());
+        assert_eq!(
+            loaded.token_for("https://registry.zpkg.net").as_deref(),
+            Some("old")
+        );
+        assert_eq!(loaded.token_for("https://other.example.com"), None);
+        loaded.set_token("https://registry.zpkg.net", "new".into());
+        assert_eq!(
+            loaded.token_for("https://registry.zpkg.net").as_deref(),
+            Some("new")
+        );
     }
 
     #[test]

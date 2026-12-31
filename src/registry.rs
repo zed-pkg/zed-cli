@@ -216,15 +216,33 @@ pub fn is_final_answer(error: &anyhow::Error) -> bool {
 
 /// The website's address, which older defaults and lockfiles name as the
 /// registry. No registry answers there.
-const WEBSITE_URL: &str = "https://zpkg.net";
+pub const WEBSITE_URL: &str = "https://zpkg.net";
 const PUBLIC_REGISTRY_URL: &str = "https://registry.zpkg.net";
 
 pub fn canonical_registry_url(url: &str) -> &str {
-    if matches!(url.trim_end_matches('/'), WEBSITE_URL | PUBLIC_REGISTRY_URL) {
+    if is_public_registry(url) {
         PUBLIC_REGISTRY_URL
     } else {
         url
     }
+}
+
+/// Compares the parsed address, so another spelling of it, such as one that
+/// names port 443, does not count as another registry.
+pub fn is_public_registry(url: &str) -> bool {
+    reqwest::Url::parse(url.trim()).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.port_or_known_default() == Some(443)
+            && matches!(
+                url.host_str().map(|host| host.trim_end_matches('.')),
+                Some("zpkg.net" | "registry.zpkg.net")
+            )
+            && url.path().trim_matches('/').is_empty()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
 }
 
 pub fn registry_for(url: &str) -> Result<Box<dyn Registry>> {
@@ -247,13 +265,22 @@ fn the_website_stands_for_the_public_registry() {
         "https://zpkg.net/",
         "https://registry.zpkg.net",
         "https://registry.zpkg.net/",
+        "https://zpkg.net:443",
+        "https://ZPKG.net./",
+        "https://registry.zpkg.net:443/",
     ] {
         assert_eq!(canonical_registry_url(url), "https://registry.zpkg.net");
     }
-    assert_eq!(
-        canonical_registry_url("https://registry.example.test"),
-        "https://registry.example.test"
-    );
+    for url in [
+        "https://registry.example.test",
+        "https://zpkg.net.example.test",
+        "https://zpkg.net:8443",
+        "https://zpkg.net/mirror",
+        "https://user@zpkg.net",
+        "http://zpkg.net",
+    ] {
+        assert_eq!(canonical_registry_url(url), url);
+    }
 }
 
 /// Pick the highest stable version satisfying `req`.
@@ -817,6 +844,7 @@ fn url_is_loopback(url: &reqwest::Url) -> bool {
     matches!(url.host_str(), Some(host) if host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost"))
         || url
             .host_str()
+            .map(|host| host.trim_matches(['[', ']']))
             .and_then(|host| host.parse::<std::net::IpAddr>().ok())
             .is_some_and(|address| address.is_loopback())
 }
@@ -939,6 +967,19 @@ impl HttpRegistry {
         } else {
             Err(anyhow!("registry error ({status})"))
         }
+    }
+
+    /// Add the token, which may only travel over https or stay on this machine.
+    fn authorize(
+        &self,
+        request: reqwest::blocking::RequestBuilder,
+        token: &str,
+    ) -> Result<reqwest::blocking::RequestBuilder> {
+        let base = reqwest::Url::parse(&self.base).context("registry URL is valid")?;
+        if base.scheme() != "https" && !url_is_loopback(&base) {
+            bail!("refusing to send a token to {base}: the registry address must use https");
+        }
+        Ok(request.bearer_auth(token))
     }
 
     /// The registry hands us a `download_url` (possibly a presigned S3/R2
@@ -1070,7 +1111,7 @@ impl Registry for HttpRegistry {
             )))
             .multipart(form);
         if let Some(token) = token {
-            request = request.bearer_auth(token);
+            request = self.authorize(request, token)?;
         }
         Ok(Self::check(request.send()?)?.json()?)
     }
@@ -1137,7 +1178,7 @@ impl Registry for HttpRegistry {
             )))
             .multipart(form);
         if let Some(token) = token {
-            request = request.bearer_auth(token);
+            request = self.authorize(request, token)?;
         }
         let metadata: BinaryArtifactMetadataV1 = Self::check(request.send()?)?.json()?;
         metadata.validate()?;
@@ -1178,7 +1219,7 @@ impl Registry for HttpRegistry {
             request = request.query(&[("limit", limit.to_string())]);
         }
         if let Some(token) = token {
-            request = request.bearer_auth(token);
+            request = self.authorize(request, token)?;
         }
         Ok(Self::check(request.send()?)?.json()?)
     }
@@ -1191,6 +1232,50 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{HttpRegistry, Registry, file_registry_path, file_url_for_path};
+
+    #[test]
+    fn a_token_never_travels_in_the_clear() {
+        let token = "keep-me-secret";
+        // Reserved for documentation; nothing answers there.
+        let registry = HttpRegistry::new("http://192.0.2.1".into()).unwrap();
+        let package = serde_json::json!({
+            "org": "acme", "name": "kit", "version": "1.0.0",
+            "repository": {"vcs": "git", "url": "https://github.com/acme/kit"},
+        });
+        let meta = serde_json::from_value(serde_json::json!({
+            "manifest": {"package": package},
+            "sha256": "0".repeat(64), "size": 1, "vcs_tag": "v1.0.0",
+        }))
+        .unwrap();
+        let artifact = tempfile::NamedTempFile::new().unwrap();
+        for error in [
+            registry.audit_log("acme", None, Some(token)).unwrap_err(),
+            registry
+                .publish(&meta, artifact.path(), Some(token))
+                .unwrap_err(),
+        ] {
+            let error = format!("{error:#}");
+            assert!(error.contains("must use https"), "{error}");
+            assert!(!error.contains(token), "{error}");
+        }
+
+        for (base, allowed) in [
+            ("http://registry.example.test", false),
+            ("http://localhost.example.test", false),
+            ("https://registry.example.test", true),
+            ("http://127.0.0.1:8080", true),
+            ("http://[::1]:8080", true),
+            ("http://localhost:8080", true),
+        ] {
+            let registry = HttpRegistry::new(base.into()).unwrap();
+            let request = registry.client.get(base);
+            assert_eq!(
+                registry.authorize(request, token).is_ok(),
+                allowed,
+                "{base}"
+            );
+        }
+    }
 
     #[test]
     fn remote_file_registry_authority_is_rejected() {
