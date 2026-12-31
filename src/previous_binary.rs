@@ -1,28 +1,34 @@
 //! A way back from `zed self-update`.
 //!
 //! Before an update may replace the running program, a copy of it is kept in
-//! `<zed home>/previous-zed`. `zed self-update --rollback` puts the most recent
-//! copy of another version back, without a network. The program being replaced
-//! is kept too, so a rollback can itself be undone.
+//! `.previous-zed` beside the program. `zed self-update --rollback` puts the
+//! most recent copy of another version back, without a network. The program
+//! being replaced is kept too, so a rollback can itself be undone.
 //!
-//! The file name of a copy records its version and SHA-256. A copy that no
-//! longer matches either is never installed.
+//! The copies are beside the program, not in the zed home, because a rollback
+//! runs them: whoever can write there could already replace zed itself, while
+//! the zed home may belong to somebody else, as it can under `sudo`. For the
+//! same reason the folder and each copy must be private to the current user.
+//!
+//! The file name of a copy records its version and SHA-256. That finds damage;
+//! it says nothing about who made the copy.
 
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use zed_interfaces::manifest::is_sha256_hex;
 
-const DIRECTORY: &str = "previous-zed";
+const DIRECTORY: &str = ".previous-zed";
 /// Enough for the version before this one, and the one before that.
 const KEEP: usize = 3;
+const LEFTOVER_AGE: Duration = Duration::from_secs(60 * 60);
 /// Arguments with which `self-update` never replaces the program.
 const READ_ONLY: [&str; 4] = ["--check", "--dry-run", "--help", "-h"];
 
@@ -53,7 +59,8 @@ fn rollback_command(options: &[OsString], version: &str) -> Result<()> {
         options.len() == 1,
         "`--rollback` cannot be combined with other self-update arguments"
     );
-    let directory = directory()?;
+    let exe = running_program()?;
+    let directory = directory_beside(&exe)?;
     let copy = newest_other_version(&directory, version)?.with_context(|| {
         format!(
             "no other version of zed is kept in {}; to install a specific one, run `zed self-update VERSION`",
@@ -61,29 +68,54 @@ fn rollback_command(options: &[OsString], version: &str) -> Result<()> {
         )
     })?;
 
-    let exe = env::current_exe().context("locating the running zed")?;
-    let staging = tempfile::tempdir().context("creating a staging directory")?;
+    let staging = tempfile::tempdir_in(&directory).context("creating a staging directory")?;
     let staged = staging.path().join(program_name());
     stage(&copy, &staged)?;
     ensure_reports_version(&staged, &copy.version)?;
 
     keep(&directory, &exe, version)?;
-    self_replace::self_replace(&staged).with_context(|| format!("replacing {}", exe.display()))?;
+    replace(&exe, &staged).with_context(|| format!("replacing {}", exe.display()))?;
     println!("zed {version} replaced by zed {}", copy.version);
     Ok(())
 }
 
-fn keep_running_program(version: &str) -> Result<()> {
-    let exe = env::current_exe().context("locating the running zed")?;
-    keep(&directory()?, &exe, version)
+/// Replace the program at `exe`, which has its links resolved already.
+#[cfg(unix)]
+fn replace(exe: &Path, staged: &Path) -> Result<()> {
+    let permissions = fs::metadata(exe)?.permissions();
+    let folder = exe.parent().context("the running zed has no folder")?;
+    let new = tempfile::Builder::new()
+        .prefix(".zed-new-")
+        .tempfile_in(folder)?;
+    fs::copy(staged, new.path())?;
+    fs::set_permissions(new.path(), permissions)?;
+    new.as_file().sync_all()?;
+    new.persist(exe)?;
+    Ok(())
 }
 
-fn directory() -> Result<PathBuf> {
-    let home = match env::var_os("ZED_PKG_HOME").filter(|home| !home.is_empty()) {
-        Some(home) => PathBuf::from(home),
-        None => crate::config::default_zed_home()?,
-    };
-    Ok(home.join(DIRECTORY))
+/// Windows can't replace a running program directly.
+#[cfg(not(unix))]
+fn replace(_exe: &Path, staged: &Path) -> Result<()> {
+    self_replace::self_replace(staged)?;
+    Ok(())
+}
+
+fn keep_running_program(version: &str) -> Result<()> {
+    let exe = running_program()?;
+    keep(&directory_beside(&exe)?, &exe, version)
+}
+
+/// The program itself, also when it was started through a link.
+fn running_program() -> Result<PathBuf> {
+    env::current_exe()
+        .and_then(fs::canonicalize)
+        .context("locating the running zed")
+}
+
+fn directory_beside(program: &Path) -> Result<PathBuf> {
+    let folder = program.parent().context("the running zed has no folder")?;
+    Ok(folder.join(DIRECTORY))
 }
 
 fn program_name() -> &'static str {
@@ -110,13 +142,11 @@ fn parse_name(name: &str) -> Option<(semver::Version, String)> {
 
 /// Every copy in the directory, the most recently kept one first.
 fn copies(directory: &Path) -> Result<Vec<KeptCopy>> {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("reading {}", directory.display()));
-        }
-    };
+    if !is_private_directory(directory)? {
+        return Ok(Vec::new());
+    }
+    let entries =
+        fs::read_dir(directory).with_context(|| format!("reading {}", directory.display()))?;
     let mut found = Vec::new();
     for entry in entries {
         let entry = entry?;
@@ -154,6 +184,7 @@ fn keep(directory: &Path, program: &Path, version: &str) -> Result<()> {
     let bytes = fs::read(program).with_context(|| format!("reading {}", program.display()))?;
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
     create_private_directory(directory)?;
+    remove_leftovers(directory)?;
 
     // Written under a temporary name first, so an interrupted copy is never
     // mistaken for a complete one.
@@ -171,20 +202,118 @@ fn keep(directory: &Path, program: &Path, version: &str) -> Result<()> {
     Ok(())
 }
 
-fn create_private_directory(directory: &Path) -> Result<()> {
-    fs::create_dir_all(directory).with_context(|| format!("creating {}", directory.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
-            .with_context(|| format!("protecting {}", directory.display()))?;
+/// Remove what an update or rollback left behind when it was killed. One that
+/// may still be running is left alone.
+fn remove_leftovers(directory: &Path) -> Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let metadata = fs::symlink_metadata(entry.path())?;
+        let old = metadata.modified()?.elapsed().unwrap_or_default() > LEFTOVER_AGE;
+        if !old || !entry.file_name().as_encoded_bytes().starts_with(b".tmp") {
+            continue;
+        }
+        if metadata.is_dir() {
+            fs::remove_dir_all(entry.path())
+        } else {
+            fs::remove_file(entry.path())
+        }
+        .with_context(|| format!("removing {}", entry.path().display()))?;
     }
     Ok(())
 }
 
+/// Create the directory, or accept an existing one that is safe to use. An
+/// unsafe one is refused before anything about it is changed.
+fn create_private_directory(directory: &Path) -> Result<()> {
+    if is_private_directory(directory)? {
+        return Ok(());
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(directory)
+        .with_context(|| format!("creating {}", directory.display()))
+}
+
+/// `false` if there is nothing at this path, an error if it can't be trusted.
+fn is_private_directory(directory: &Path) -> Result<bool> {
+    // Not following a link: it would let somebody else choose the directory.
+    let metadata = match fs::symlink_metadata(directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(error).with_context(|| format!("reading {}", directory.display()));
+        }
+    };
+    ensure!(
+        metadata.is_dir(),
+        "{} is not a folder; refusing to use it",
+        directory.display()
+    );
+    ensure_private(directory, &metadata)?;
+    Ok(true)
+}
+
+/// Only the current user may own or write what a rollback runs.
+#[cfg(unix)]
+fn ensure_private(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+    ensure_private_to(path, metadata, rustix::process::geteuid().as_raw())
+}
+
+#[cfg(unix)]
+fn ensure_private_to(path: &Path, metadata: &fs::Metadata, user: u32) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    ensure!(
+        metadata.uid() == user,
+        "{} belongs to another user; refusing to use it",
+        path.display()
+    );
+    ensure!(
+        metadata.mode() & 0o022 == 0,
+        "{} can be changed by other users; refusing to use it",
+        path.display()
+    );
+    Ok(())
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn ensure_private(_path: &Path, _metadata: &fs::Metadata) -> Result<()> {
+    Ok(())
+}
+
+/// Read a copy through one handle, so the file that was checked is the file
+/// that is read.
+fn read_private(path: &Path) -> Result<Vec<u8>> {
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        // Not waiting either, in case it is a pipe.
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed());
+    }
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file(),
+        "{} is not a plain file; refusing to install it",
+        path.display()
+    );
+    ensure_private(path, &metadata)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .with_context(|| format!("reading {}", path.display()))?;
+    Ok(bytes)
+}
+
 /// Write the checked bytes themselves, so what runs is what was checked.
 fn stage(copy: &KeptCopy, staged: &Path) -> Result<()> {
-    let bytes = fs::read(&copy.path).with_context(|| format!("reading {}", copy.path.display()))?;
+    let bytes = read_private(&copy.path)?;
     let actual = format!("{:x}", Sha256::digest(&bytes));
     ensure!(
         actual == copy.sha256,
@@ -218,7 +347,6 @@ fn ensure_reports_version(program: &Path, expected: &semver::Version) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn kept(directory: &Path) -> Vec<String> {
         copies(directory)
@@ -290,6 +418,24 @@ mod tests {
     }
 
     #[test]
+    fn files_of_a_killed_update_are_removed_later() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(DIRECTORY);
+        keep_at(&directory, "0.3.0", b"three", 1);
+        let (old, recent) = (directory.join(".tmpOld"), directory.join(".tmpNew"));
+        fs::write(&recent, b"part").unwrap();
+        let long_ago = SystemTime::now() - LEFTOVER_AGE * 2;
+        fs::File::create(&old)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        keep_at(&directory, "0.4.0", b"four", 2);
+        assert!(!old.exists());
+        assert!(recent.exists());
+        assert_eq!(kept(&directory), ["0.4.0", "0.3.0"]);
+    }
+
+    #[test]
     fn a_changed_copy_is_refused() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join(DIRECTORY);
@@ -316,5 +462,59 @@ mod tests {
         assert!(newest_other_version(&directory, "0.4.0").unwrap().is_none());
         let mode = fs::metadata(&directory).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_others_control_is_refused_and_left_alone() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("program");
+        fs::write(&program, b"three").unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        let target = root.path().join("target");
+        fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        let link = root.path().join("link");
+        symlink(&target, &link).unwrap();
+
+        let shared = root.path().join("shared");
+        keep_at(&shared, "0.3.0", b"three", 1);
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o770)).unwrap();
+
+        for (directory, before) in [(&link, 0o755), (&shared, 0o770)] {
+            assert!(keep(directory, &program, "0.4.0").is_err());
+            assert!(newest_other_version(directory, "0.4.0").is_err());
+            assert_eq!(mode(directory), before);
+        }
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&shared).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_others_control_is_refused() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(DIRECTORY);
+        let path = keep_at(&directory, "0.3.0", b"three", 1);
+        let copy = newest_other_version(&directory, "0.4.0").unwrap().unwrap();
+        let staged = root.path().join("staged");
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o620)).unwrap();
+        assert!(stage(&copy, &staged).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let metadata = fs::metadata(&path).unwrap();
+        assert!(ensure_private_to(&path, &metadata, metadata.uid()).is_ok());
+        assert!(ensure_private_to(&path, &metadata, metadata.uid() + 1).is_err());
+
+        // Replaced by a link after it was found.
+        let moved = root.path().join("moved");
+        fs::rename(&path, &moved).unwrap();
+        symlink(&moved, &path).unwrap();
+        assert!(stage(&copy, &staged).is_err());
+        assert!(!staged.exists());
     }
 }

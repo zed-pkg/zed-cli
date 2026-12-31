@@ -170,7 +170,8 @@ jobs:
             filename="$(basename "$checksum")"
             (cd "$directory" && sha256sum --check "$filename")
           done
-          # `zed update` in released versions reads this combined file.
+          # `zed update` in released versions reads this combined file. It
+          # finds damaged downloads, not a tampered release.
           (
             cd dist
             cat -- *.sha256 | sort -k2 > SHA256SUMS
@@ -181,4 +182,6 @@ jobs:
         with:
           files: dist/*
           fail_on_unmatched_files: true
+          # v0.5.0-rc.1 must not be offered as the newest version.
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
