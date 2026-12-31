@@ -16,6 +16,7 @@ use zed_interfaces::registry::{
     self, AuditLogResponse, ClaimOrgResponse, PackageMetadata, PublishMeta, PublishResponse,
     SearchResponse, VersionMetadata, YankResponse,
 };
+use zed_interfaces::signing::PublisherKeyV1;
 
 /// Hard ceiling on artifact download size (bytes); the registry-reported
 /// size is advisory and attacker-influencable, so a static cap backs it up.
@@ -840,13 +841,30 @@ fn same_url_origin(left: &reqwest::Url, right: &reqwest::Url) -> bool {
         && left.port_or_known_default() == right.port_or_known_default()
 }
 
-fn url_is_loopback(url: &reqwest::Url) -> bool {
-    matches!(url.host_str(), Some(host) if host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost"))
+/// Only `localhost` and loopback addresses. Some systems look up other names
+/// under `.localhost` in DNS.
+pub(crate) fn url_is_loopback(url: &reqwest::Url) -> bool {
+    matches!(url.host_str(), Some(host) if host.eq_ignore_ascii_case("localhost"))
         || url
             .host_str()
             .map(|host| host.trim_matches(['[', ']']))
             .and_then(|host| host.parse::<std::net::IpAddr>().ok())
             .is_some_and(|address| address.is_loopback())
+}
+
+/// A client for this address. What goes to this machine must not pass through
+/// a proxy that the environment names.
+pub(crate) fn client_for(url: &reqwest::Url) -> reqwest::blocking::ClientBuilder {
+    let builder = reqwest::blocking::Client::builder()
+        .user_agent(concat!("zed-cli/", env!("CARGO_PKG_VERSION")))
+        // Authenticated API requests must never replay bearer headers
+        // or multipart bodies through a redirect.
+        .redirect(reqwest::redirect::Policy::none());
+    if url_is_loopback(url) {
+        builder.no_proxy()
+    } else {
+        builder
+    }
 }
 
 fn ensure_url_has_no_userinfo(url: &reqwest::Url) -> Result<()> {
@@ -892,12 +910,7 @@ impl HttpRegistry {
         Ok(Self {
             base,
             shared,
-            client: reqwest::blocking::Client::builder()
-                .user_agent(concat!("zed-cli/", env!("CARGO_PKG_VERSION")))
-                // Authenticated API requests must never replay bearer headers
-                // or multipart bodies through a redirect.
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
+            client: client_for(&parsed).build()?,
             download_client: reqwest::blocking::Client::builder()
                 .user_agent(concat!("zed-cli/", env!("CARGO_PKG_VERSION")))
                 .redirect(reqwest::redirect::Policy::custom(move |attempt| {
@@ -937,9 +950,31 @@ impl HttpRegistry {
     fn shared_with_token(&self, token: Option<&str>) -> Result<zed_client::Client> {
         let client = zed_client::Client::new(self.base.clone()).map_err(anyhow::Error::new)?;
         Ok(match token {
-            Some(token) => client.with_token(token),
+            Some(token) => {
+                self.ensure_token_may_travel()?;
+                client.with_token(token)
+            }
             None => client,
         })
+    }
+
+    /// The signing keys enrolled for an organization. An error is not the same
+    /// as an organization without keys.
+    pub fn org_keys(&self, org: &str) -> Result<Vec<PublisherKeyV1>> {
+        let response = self
+            .client
+            .get(self.url(&registry::org_keys_path(org)))
+            .send()?;
+        let answer: registry::OrgKeysResponse = Self::check(response)?.json()?;
+        Ok(answer.keys)
+    }
+
+    /// Replace the signing keys of an organization.
+    pub fn set_org_keys(&self, org: &str, keys: Vec<PublisherKeyV1>, token: &str) -> Result<()> {
+        let request = self.client.put(self.url(&registry::org_keys_path(org)));
+        let request = self.authorize(request, token)?;
+        Self::check(request.json(&registry::OrgKeysRequest { keys }).send()?)?;
+        Ok(())
     }
 
     fn url(&self, path: &str) -> String {
@@ -969,17 +1004,22 @@ impl HttpRegistry {
         }
     }
 
-    /// Add the token, which may only travel over https or stay on this machine.
     fn authorize(
         &self,
         request: reqwest::blocking::RequestBuilder,
         token: &str,
     ) -> Result<reqwest::blocking::RequestBuilder> {
+        self.ensure_token_may_travel()?;
+        Ok(request.bearer_auth(token))
+    }
+
+    /// A token may only travel over https or stay on this machine.
+    fn ensure_token_may_travel(&self) -> Result<()> {
         let base = reqwest::Url::parse(&self.base).context("registry URL is valid")?;
         if base.scheme() != "https" && !url_is_loopback(&base) {
             bail!("refusing to send a token to {base}: the registry address must use https");
         }
-        Ok(request.bearer_auth(token))
+        Ok(())
     }
 
     /// The registry hands us a `download_url` (possibly a presigned S3/R2
@@ -1234,6 +1274,34 @@ mod tests {
     use super::{HttpRegistry, Registry, file_registry_path, file_url_for_path};
 
     #[test]
+    fn unreadable_signing_keys_are_an_error_and_not_an_empty_list() {
+        for (answer, readable) in [
+            ("HTTP/1.1 200 OK", Some(r#"{"keys":[]}"#)),
+            ("HTTP/1.1 200 OK", None),
+            ("HTTP/1.1 503 Service Unavailable", None),
+            ("HTTP/1.1 404 Not Found", None),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0_u8; 4096]).unwrap();
+                let body = readable.unwrap_or(r#"{"message":"later"}"#);
+                write!(
+                    stream,
+                    "{answer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            let registry = HttpRegistry::new(format!("http://{address}")).unwrap();
+            let keys = registry.org_keys("acme");
+            assert_eq!(keys.is_ok(), readable.is_some(), "{answer}: {keys:?}");
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
     fn a_token_never_travels_in_the_clear() {
         let token = "keep-me-secret";
         // Reserved for documentation; nothing answers there.
@@ -1250,6 +1318,13 @@ mod tests {
         let artifact = tempfile::NamedTempFile::new().unwrap();
         for error in [
             registry.audit_log("acme", None, Some(token)).unwrap_err(),
+            registry.claim_org("acme", Some(token)).unwrap_err(),
+            registry
+                .yank("acme", "kit", "1.0.0", true, Some(token))
+                .unwrap_err(),
+            registry
+                .set_org_keys("acme", Vec::new(), token)
+                .unwrap_err(),
             registry
                 .publish(&meta, artifact.path(), Some(token))
                 .unwrap_err(),
@@ -1262,6 +1337,10 @@ mod tests {
         for (base, allowed) in [
             ("http://registry.example.test", false),
             ("http://localhost.example.test", false),
+            ("http://registry.localhost", false),
+            ("http://registry", false),
+            ("http://registry.internal", false),
+            ("http://10.0.0.1", false),
             ("https://registry.example.test", true),
             ("http://127.0.0.1:8080", true),
             ("http://[::1]:8080", true),
