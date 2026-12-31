@@ -31,8 +31,8 @@ pub use core::{
 };
 
 pub(crate) use core::{
-    GitLockFinalizeError, detect_adapter, detect_native_manifest_target, detect_structure_target,
-    detect_target,
+    GitLockFinalizeError, declared_folders, detect_adapter, detect_native_manifest_target,
+    detect_structure_target, detect_target,
 };
 
 #[cfg(test)]

@@ -307,7 +307,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 return zed_cli::attolang::layers::print_plan(inventory, profile);
             }
             AttolangCmd::Paths { json } => {
-                let paths = zed_cli::attolang::installed_paths(&cwd)?;
+                let paths =
+                    zed_cli::attolang::installed_paths(&Config::from_globals(&cli.globals)?, &cwd)?;
                 // ATTO_PATH takes absolute folders only, so the value still
                 // means the same after `cd`.
                 let here = std::path::absolute(&cwd)?;
