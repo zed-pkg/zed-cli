@@ -48,6 +48,21 @@ fn package(root: &Path, org: &str, name: &str, marker: bool) {
     }
 }
 
+/// The ATTO_PATH value: absolute folders inside the project, links not followed.
+fn value(root: &Path, slots: &[&str]) -> String {
+    let root = if cfg!(windows) {
+        root.to_path_buf()
+    } else {
+        root.canonicalize().unwrap()
+    };
+    let folders = slots.iter().map(|slot| {
+        slot.split('/')
+            .fold(root.clone(), |folder, part| folder.join(part))
+    });
+    let joined = std::env::join_paths(folders).unwrap();
+    joined.into_string().unwrap()
+}
+
 #[test]
 fn paths_are_stable_and_only_include_attolang_packages() {
     let temp = tempfile::tempdir().unwrap();
@@ -71,10 +86,7 @@ fn paths_are_stable_and_only_include_attolang_packages() {
         "{:?}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let native_value = std::env::join_paths(["zed_modules/acme/alpha", "zed_modules/acme/zeta"])
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
+    let native_value = value(&root, &["zed_modules/acme/alpha", "zed_modules/acme/zeta"]);
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
         format!("{native_value}\n")
@@ -86,7 +98,7 @@ fn paths_are_stable_and_only_include_attolang_packages() {
         String::from_utf8_lossy(&json.stderr)
     );
     let doc: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(doc["env"], "ATTO_PATHS");
+    assert_eq!(doc["env"], "ATTO_PATH");
     assert_eq!(doc["legacy_env"], "ORES_PATHS");
     assert_eq!(
         doc["paths"],
@@ -108,7 +120,7 @@ fn paths_are_stable_and_only_include_attolang_packages() {
 }
 
 #[test]
-fn nested_invocation_projects_paths_relative_to_current_directory() {
+fn a_nested_folder_prints_the_same_absolute_value() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     add_project(root);
@@ -128,7 +140,11 @@ fn nested_invocation_projects_paths_relative_to_current_directory() {
     );
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
-        "../../zed_modules/acme/math\n"
+        format!("{}\n", value(root, &["zed_modules/acme/math"]))
+    );
+    assert_eq!(
+        zed_cli::attolang::installed_paths(&root.join("src/nested")).unwrap(),
+        ["../../zed_modules/acme/math"]
     );
 }
 
@@ -223,7 +239,7 @@ fn paths_support_store_symlinks_without_following_outside_index_paths() {
     );
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
-        "zed_modules/acme/math\n"
+        format!("{}\n", value(&root, &["zed_modules/acme/math"]))
     );
 }
 
@@ -442,7 +458,7 @@ fn native_zpkg_project_marker_without_legacy_root_marker_is_supported() {
     );
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
-        "zed_modules/acme/math\n"
+        format!("{}\n", value(root, &["zed_modules/acme/math"]))
     );
     assert!(
         !root.join(".zpkg.lock").exists(),
@@ -484,7 +500,7 @@ fn canonical_project_and_mixed_native_package_markers_roundtrip() {
         String::from_utf8_lossy(&result.stderr)
     );
     let doc: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(doc["env"], "ATTO_PATHS");
+    assert_eq!(doc["env"], "ATTO_PATH");
     assert_eq!(
         doc["paths"],
         serde_json::json!(["zed_modules/acme/legacy", "zed_modules/acme/modern"])
@@ -602,6 +618,7 @@ fn library_and_cli_path_admission_agree_across_startup_phases() {
     fs::write(invalid.path().join(".atto.pkg.toml"), "").unwrap();
 
     let expected = vec!["zed_modules/acme/math".to_owned()];
+    let expected_value = &format!("{}\n", value(root, &["zed_modules/acme/math"]));
     assert_eq!(zed_cli::attolang::installed_paths(root).unwrap(), expected);
     let error = zed_cli::attolang::installed_paths(invalid.path()).unwrap_err();
     assert!(
@@ -631,7 +648,7 @@ fn library_and_cli_path_admission_agree_across_startup_phases() {
                 let accepted = match phase {
                     "valid paths" => {
                         output.status.success()
-                            && output.stdout == b"zed_modules/acme/math\n"
+                            && output.stdout == expected_value.as_bytes()
                     }
                     "ambiguous paths" => {
                         !output.status.success()
@@ -664,4 +681,108 @@ fn rejects_redirected_index() {
     let out = invoke(root, &["attolang", "paths"]);
     assert!(!out.status.success() && out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("regular Zed package index"));
+}
+
+#[cfg(unix)]
+#[test]
+fn backslash_component_cannot_be_reinterpreted_as_traversal_on_export() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    add_project(root);
+
+    // Unix accepts backslashes as literal filename bytes, but an exporter
+    // that converts them to slashes would turn the validated slot below into
+    // an ORES_PATHS string containing an unvalidated parent traversal.
+    let modules = "zed_modules\\..\\outside";
+    let slot = root.join(modules).join("acme/math");
+    fs::create_dir_all(&slot).unwrap();
+    fs::write(slot.join(".ores.pkg.toml"), b"[package]\nname = 'math'\n").unwrap();
+    fs::write(
+        root.join(".zed/paths.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "modules_dir": modules,
+            "packages": [
+                {"package":"acme/math","version":"1.0.0","language":"attolang","path":format!("{modules}/acme/math")}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    for args in [
+        &["attolang", "paths"][..],
+        &["oreslang", "paths", "--json"][..],
+    ] {
+        let output = invoke(root, args);
+        assert!(
+            !output.status.success(),
+            "accepted rewritten traversal: {args:?}"
+        );
+        assert!(output.stdout.is_empty(), "never emit unsafe import paths");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("unsafe ORES_PATHS character"),
+            "{:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn alternate_separators_and_controls_fail_before_projection() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    add_project(root);
+    package(root, "acme", "math", true);
+
+    for poisoned in [
+        "zed_modules\\acme\\math",
+        "zed_modules/acme/math\\..\\..\\outside",
+        "zed_modules/acme/math\tspoof",
+        "zed_modules/acme/math\u{7f}",
+    ] {
+        index(
+            root,
+            serde_json::json!([
+                {"package":"acme/math","version":"1.0.0","language":"attolang","path":poisoned}
+            ]),
+        );
+        let output = invoke(root, &["attolang", "paths"]);
+        assert!(
+            !output.status.success(),
+            "accepted poisoned index path: {poisoned:?}"
+        );
+        assert!(output.stdout.is_empty(), "never print partial ORES_PATHS");
+    }
+}
+
+#[test]
+fn a_three_level_package_is_found_in_its_own_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    add_project(root);
+    package(root, "acme", "net.http_cli", true);
+    let slot = "zed_modules/acme/net.http_cli";
+    let entry = |name: &str, path: &str| {
+        index(
+            root,
+            serde_json::json!([{"package": name, "version": "1.0.0", "language": "attolang", "path": path}]),
+        );
+        invoke(root, &["attolang", "paths"])
+    };
+    let found = entry("@acme.net.http_cli", slot);
+    assert_eq!(
+        String::from_utf8(found.stdout).unwrap(),
+        format!("{}\n", value(root, &[slot]))
+    );
+    for (name, path) in [
+        ("@acme.net.other", slot),
+        ("@acme.net", slot),
+        ("@acme.net.http.cli", slot),
+        ("@acme.'net'.http_cli", "zed_modules/acme/net.http_cli/.."),
+        ("@acme.net.http_cli", "zed_modules/other/net.http_cli"),
+    ] {
+        let refused = entry(name, path);
+        assert!(!refused.status.success(), "{name} at {path}");
+        assert!(refused.stdout.is_empty(), "{name} at {path}");
+    }
 }

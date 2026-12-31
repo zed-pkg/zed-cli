@@ -783,7 +783,7 @@ pub enum AttolangCmd {
         #[arg(long, env = "ZED_PKG_ATTOLANG_PROFILE", value_parser = ["core", "alloc", "std"])]
         profile: String,
     },
-    /// Export installed AttoLang package paths as ATTO_PATHS (or JSON)
+    /// Export installed AttoLang package paths as ATTO_PATH (or JSON)
     Paths {
         /// Emit a machine-readable object containing env, paths, and value
         #[arg(long, env = "ZED_PKG_ATTOLANG_JSON")]

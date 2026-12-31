@@ -1513,7 +1513,8 @@ fn write_paths_index(project: &Path, modules_dir: &str, packages: &[WiredPackage
                 "version": p.version,
                 "language": p.language.as_str(),
                 "ecosystem": p.ecosystem.as_str(),
-                "path": relative_to(project, &p.path),
+                // The same text on every system: readers refuse a backslash.
+                "path": relative_to(project, &p.path).replace(std::path::MAIN_SEPARATOR, "/"),
             })
         })
         .collect();
