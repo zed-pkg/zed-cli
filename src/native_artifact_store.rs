@@ -224,13 +224,14 @@ fn add_native_file_artifact(
     let package_dir = staging.path().join(STORE_PKG_DIR);
     fs::create_dir(&package_dir)?;
 
-    let filename = format!(
-        "{}-{}.{}",
-        metadata.wire_name(),
-        metadata.version,
-        extension
-    );
-    if filename.contains('/') || filename.contains('\\') {
+    // The name the registry gives the file, such as `commons-lang3-3.14.0.jar`.
+    // Build tools read the version from it.
+    let filename = metadata.download_url.rsplit('/').next().unwrap_or("");
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "._+-".contains(c);
+    if filename.starts_with('.')
+        || !filename.chars().all(is_plain)
+        || !filename.ends_with(&format!(".{extension}"))
+    {
         bail!("native file artifact produced an unsafe filename");
     }
     fs::copy(archive, package_dir.join(filename))?;
@@ -558,6 +559,8 @@ fn touch_last_used(store: &Store, sha256: &str) {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
+
+    use zed_interfaces::other_registry::encode_other_registry_name;
 
     use super::*;
 
@@ -899,7 +902,7 @@ mod tests {
         let sha = digest(&archive);
         let meta = metadata(
             "https://repo1.maven.org/maven2/com/acme/demo/1.0.0/demo-1.0.0.jar",
-            "demo",
+            &encode_other_registry_name("com.acme:demo").unwrap(),
             "1.0.0",
             sha,
         );
