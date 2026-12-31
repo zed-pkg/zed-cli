@@ -1,5 +1,8 @@
 use super::*;
 use crate::names::Named;
+use crate::native_artifact_source::{
+    NativeArtifactSource, audited_native_source, is_from_other_registry,
+};
 
 pub(super) fn worker_loop(
     queue: Arc<TaskQueue>,
@@ -61,7 +64,7 @@ pub(super) fn prefetch_one(
     let (package_dir, downloaded) = ensure_artifact(registry, store, &task.version)
         .with_context(|| format!("prefetching {}@{}", task.key, task.version.version))?;
     let manifest_path = package_dir.join(MANIFEST_FILE);
-    let dependencies = if manifest_path.is_file() {
+    let dependencies = if !is_from_other_registry(&task.version) && manifest_path.is_file() {
         let manifest = read_manifest(&package_dir).with_context(|| {
             format!(
                 "reading dependency manifest for {}@{} from {}",
@@ -83,6 +86,7 @@ pub(super) fn prefetch_one(
     } else {
         // Keep legacy manifestless artifacts installable as leaves, but never
         // hide a malformed or identity-mismatched manifest when one is present.
+        // A package of another registry is a leaf whatever it contains.
         BTreeMap::new()
     };
     Ok(FetchResult {
@@ -108,12 +112,17 @@ pub(crate) fn ensure_artifact(
         &version.wire_name(),
         &version.version,
     )?;
-    if store.has(&version.sha256) {
+    // A Terraform module must come from the commit in its address, also when the
+    // store already has these bytes. Only the archive says which commit it is.
+    let source = audited_native_source(version);
+    let reusable =
+        || source != Some(NativeArtifactSource::TerraformModule) && store.has(&version.sha256);
+    if reusable() {
         return Ok((store.pkg_dir(&version.sha256), false));
     }
 
     let _artifact_lock = ArtifactProcessLock::acquire(store.home(), &version.sha256)?;
-    if store.has(&version.sha256) {
+    if reusable() {
         return Ok((store.pkg_dir(&version.sha256), false));
     }
 
@@ -142,9 +151,16 @@ pub(crate) fn ensure_artifact(
 }
 
 fn add_to_store(store: &Store, cached: &Path, version: &VersionMetadata) -> Result<PathBuf> {
-    if let Some(source) = crate::native_artifact_source::audited_native_source(version) {
+    if let Some(source) = audited_native_source(version) {
         return crate::native_artifact_store::add_audited_native_artifact(
             store, cached, version, source,
+        );
+    }
+    if is_from_other_registry(version) {
+        bail!(
+            "`{}` is not an address where {} keeps its packages",
+            version.download_url,
+            version.org
         );
     }
     store.add_artifact(cached, &version.sha256)

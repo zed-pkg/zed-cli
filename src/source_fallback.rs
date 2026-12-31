@@ -41,6 +41,7 @@ use zed_interfaces::source::{
 use zed_interfaces::vcs::Vcs;
 
 use crate::names::Named;
+use crate::native_artifact_source::is_other_registry;
 use crate::registry::{HttpRegistry, Registry, is_outage};
 
 const DEFAULT_MAX_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024;
@@ -331,6 +332,10 @@ impl FallbackRegistry {
     }
 
     fn resolve_github_identity(&self, org: &str, name: &str) -> Result<GithubIdentity> {
+        // `npm/x` is a package on npm. The GitHub account `npm` is someone else.
+        if is_other_registry(org) {
+            bail!("{org} packages do not come from GitHub repositories");
+        }
         if !github_guess_is_safe(org, name) {
             bail!(
                 "refusing unsafe GitHub fallback identity `{package}`",
@@ -883,6 +888,7 @@ impl Registry for FallbackRegistry {
         match self.inner.get_package(org, name) {
             Ok(package) => Ok(package),
             Err(error) if !is_outage(&error) => Err(error),
+            Err(error) if is_other_registry(org) => Err(error),
             Err(error) if !self.config.allow_unverified => {
                 Err(error.context(needs_registry(&crate::names::join(org, name))))
             }
@@ -905,6 +911,7 @@ impl Registry for FallbackRegistry {
         match self.inner.get_version(org, name, version) {
             Ok(metadata) => Ok(metadata),
             Err(error) if !is_outage(&error) => Err(error),
+            Err(error) if is_other_registry(org) => Err(error),
             Err(error) if !self.config.allow_unverified => {
                 Err(error.context(needs_registry(&format!(
                     "{package}@{version}",

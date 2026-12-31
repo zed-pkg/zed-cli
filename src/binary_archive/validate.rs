@@ -357,7 +357,7 @@ fn parse_exact_spec(spec: &str) -> Result<(String, String, String)> {
             }),
         "package version is not a safe registry path segment"
     );
-    Ok((org.to_owned(), name.to_owned(), version.to_owned()))
+    Ok((org.to_owned(), name.into_owned(), version.to_owned()))
 }
 
 fn validate_binary_target(target: &str) -> Result<()> {

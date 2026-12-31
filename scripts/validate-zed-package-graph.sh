@@ -79,7 +79,7 @@ for public_crate in ("zed-interfaces", "zed-lib"):
 expected_sources = {
     "zed-interfaces": (
         "https://github.com/zed-pkg/zed-interfaces.git",
-        "9aa495b561515fe79c720599d9c2f43266e59f22",
+        "58290a301d3fd7dc91000e7765953b51845185dc",
     ),
     "zed-client": (
         "https://github.com/zed-pkg/zed-clients.git",

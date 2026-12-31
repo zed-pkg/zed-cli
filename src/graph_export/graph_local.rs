@@ -6,6 +6,7 @@
 //! artifact just to discover its manifest. Older/file registries can use an
 //! explicit verified artifact-manifest fallback when requested.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -31,6 +32,7 @@ use zed_lib::requirement_matches;
 use crate::config::{Config, read_manifest};
 use crate::install_graph::ensure_artifact;
 use crate::names::Named;
+use crate::native_artifact_source::is_from_other_registry;
 use crate::registry::{Registry, registry_for};
 use crate::store::Store;
 
@@ -437,6 +439,9 @@ impl<'a> AnalyzerSource<'a> {
                 )
             })?;
         self.stats.artifact_downloads += usize::from(downloaded);
+        if is_from_other_registry(version) {
+            return Ok(Vec::new());
+        }
         let manifest_path = package_dir.join(MANIFEST_FILE);
         if !manifest_path.is_file() {
             self.stats.artifact_manifest_fallbacks += 1;
@@ -866,14 +871,17 @@ fn render_conflict(
     lines.join("\n")
 }
 
-/// The graph document has no place for a project yet. Refuse a three-level name
-/// rather than draw it as another package.
+/// The graph document has no place for a project or for another registry's
+/// exact name yet. Refuse those rather than draw them as another package.
 fn two_levels(key: &str) -> Result<(&str, &str)> {
     ensure!(
         !key.starts_with('@'),
         "dependency graphs do not support three-level names yet, so `{key}` cannot be drawn"
     );
-    crate::names::parse(key)
+    match crate::names::parse(key)? {
+        (org, Cow::Borrowed(name)) => Ok((org, name)),
+        _ => bail!("dependency graphs cannot draw `{key}` yet"),
+    }
 }
 
 fn build_graph(
@@ -1156,8 +1164,8 @@ mod tests {
                 .entry(key.to_string())
                 .or_insert_with(|| PackageMetadata {
                     org: org.to_string(),
-                    project: crate::names::levels(name).0,
-                    name: crate::names::levels(name).1,
+                    project: crate::names::levels(&name).0,
+                    name: crate::names::levels(&name).1,
                     description: None,
                     vcs: Vcs::Git,
                     repo_url: format!("https://example.invalid/{key}"),

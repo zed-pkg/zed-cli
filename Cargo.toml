@@ -39,7 +39,7 @@ path = "src/lib.rs"
 [dependencies]
 # One exact contract, behavior, and transport stack is shared with every Rust
 # SDK consumer. zed-cli keeps only CLI-only publication/binary/fallback edges.
-zed-interfaces = { git = "https://github.com/zed-pkg/zed-interfaces.git", rev = "9aa495b561515fe79c720599d9c2f43266e59f22" }
+zed-interfaces = { git = "https://github.com/zed-pkg/zed-interfaces.git", rev = "58290a301d3fd7dc91000e7765953b51845185dc" }
 zed-lib = { git = "https://github.com/zed-pkg/zed-lib-core.git", rev = "a4ba0a6b68285dd9638a68a0b52b00d7a3c69a21" }
 # Unified graph admission: the merged client, direct interfaces crate,
 # and direct behavior crate all resolve through one immutable Rust type authority.
