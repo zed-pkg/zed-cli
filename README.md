@@ -461,11 +461,12 @@ A declined answer, EOF, or redirected stdin fails closed.
 
 Install and uninstall protect project-tree changes with durable UUID-v4
 transactions under `.zpkg-staging/<uuid>/`. Replaced paths are renamed into
-the staging area before mutation. Normal errors restore them immediately; a
-hard exit leaves the transaction metadata in place, and the next Zed
-lifecycle invocation recovers it before starting new work. Successful
-transactions remove their staging directory, and packing always excludes
-`.zpkg-staging/**`.
+the staging area before mutation. Normal errors restore them immediately. After
+a hard exit, the next Zed lifecycle invocation recovers them before starting new
+work, using a record in the zed home (`transactions/`). Staged files without
+such a record, for example in a copied or cloned project, are not touched: zed
+stops and says which folder to look at. Successful transactions remove their
+staging directory, and packing always excludes `.zpkg-staging/**`.
 
 ### Monorepo workspaces
 
