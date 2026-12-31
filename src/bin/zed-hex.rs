@@ -91,6 +91,7 @@ enum PackageCommand {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     validate_registry_url(&cli.registry)?;
+    let registry = zed_cli::registry::canonical_registry_url(&cli.registry);
     let client = Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .build()
@@ -103,7 +104,7 @@ fn main() -> Result<()> {
             organization,
         } => info(
             &client,
-            &cli.registry,
+            registry,
             cli.json,
             package.as_deref(),
             version.as_deref(),
@@ -115,7 +116,7 @@ fn main() -> Result<()> {
             limit,
         } => search(
             &client,
-            &cli.registry,
+            registry,
             cli.json,
             &query,
             organization.as_deref(),
@@ -130,7 +131,7 @@ fn main() -> Result<()> {
                 unpack,
             } => fetch_package(
                 &client,
-                &cli.registry,
+                registry,
                 &package,
                 version.as_deref(),
                 organization.as_deref(),

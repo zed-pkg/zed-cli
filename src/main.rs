@@ -232,7 +232,10 @@ fn native_options(cli: &Cli) -> anyhow::Result<()> {
     anyhow::ensure!(
         !cli.globals.interactive
             && !cli.globals.git_submodules
-            && cli.globals.registry == zed_interfaces::registry::DEFAULT_REGISTRY_URL,
+            && zed_cli::registry::canonical_registry_url(&cli.globals.registry)
+                == zed_cli::registry::canonical_registry_url(
+                    zed_interfaces::registry::DEFAULT_REGISTRY_URL
+                ),
         "native commands require public sources and no interactive or Git mode"
     );
     Ok(())
