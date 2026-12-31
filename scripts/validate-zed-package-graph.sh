@@ -83,7 +83,7 @@ expected_sources = {
     ),
     "zed-client": (
         "https://github.com/zed-pkg/zed-clients.git",
-        "d9138c4239825534b23726d7c0204faba8ab365a",
+        "d0178f94ed6dbe30c4cd19070d6cd59bebbf7d8f",
     ),
     "zed-lib": (
         "https://github.com/zed-pkg/zed-lib-core.git",

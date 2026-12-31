@@ -2381,7 +2381,7 @@ dependencies = [
 [[package]]
 name = "zed-client"
 version = "0.1.1"
-source = "git+https://github.com/zed-pkg/zed-clients.git?rev=d9138c4239825534b23726d7c0204faba8ab365a#d9138c4239825534b23726d7c0204faba8ab365a"
+source = "git+https://github.com/zed-pkg/zed-clients.git?rev=d0178f94ed6dbe30c4cd19070d6cd59bebbf7d8f#d0178f94ed6dbe30c4cd19070d6cd59bebbf7d8f"
 dependencies = [
  "hex",
  "percent-encoding",

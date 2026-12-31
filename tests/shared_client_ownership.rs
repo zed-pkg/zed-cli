@@ -1,6 +1,6 @@
 use std::{fs, path::PathBuf};
 
-const ZED_CLIENT_SHA: &str = "d9138c4239825534b23726d7c0204faba8ab365a";
+const ZED_CLIENT_SHA: &str = "d0178f94ed6dbe30c4cd19070d6cd59bebbf7d8f";
 const ZED_INTERFACES_SHA: &str = "58290a301d3fd7dc91000e7765953b51845185dc";
 const RETIRED_INTERFACES_SHA: &str = "0c51d732cb01a377b2bc00e8d945b355e41961c1";
 
