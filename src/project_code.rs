@@ -53,6 +53,9 @@ fn policy() -> Policy {
     })
 }
 
+const ASKS_AGAIN: &str =
+    "Zed asks again when it changes, but does not track other scripts it calls.";
+
 type Answers = fn(&mut Approvals) -> &mut BTreeMap<String, String>;
 
 /// What zed asks about. The answers are kept apart, because each covers its
@@ -61,6 +64,8 @@ pub struct Question {
     new: &'static str,
     changed: &'static str,
     refused: &'static str,
+    /// What happens after a yes.
+    later: &'static str,
     /// Where the answer is kept; `None` leaves that to the caller.
     answers: Option<Answers>,
 }
@@ -70,12 +75,14 @@ impl Question {
         new: "This project runs its own code when you use zed",
         changed: "This project's own code changed since you allowed it",
         refused: "this project runs its own code",
+        later: ASKS_AGAIN,
         answers: Some(|approvals| &mut approvals.projects),
     };
     pub const DEVELOP: Self = Self {
         new: "This project brings tools or settings that `zed develop` would use",
         changed: "The tools or settings this project brings for `zed develop` changed since you allowed them",
         refused: "this project brings its own tools or settings",
+        later: ASKS_AGAIN,
         answers: Some(|approvals| &mut approvals.develop),
     };
     /// A folder without Git, where zed can't tell what came with it.
@@ -83,6 +90,7 @@ impl Question {
         new: "This folder already has tools or settings that `zed develop` would use",
         changed: "",
         refused: "this folder has its own tools or settings",
+        later: "Without Git, zed can't see later changes and doesn't ask again.",
         answers: None,
     };
 }
@@ -280,9 +288,10 @@ fn decide<R: BufRead, W: Write>(
     }
     write!(
         output,
-        "{reason}:\n{}\nIt can do anything you can. Zed asks again when it changes, but does not track other scripts it calls.\n\
+        "{reason}:\n{}\nIt can do anything you can. {}\n\
          Allow it in {}? [y/N] ",
         listing(code),
+        question.later,
         printable(&key)
     )?;
     output.flush()?;
