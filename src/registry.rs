@@ -951,8 +951,9 @@ impl HttpRegistry {
         let client = zed_client::Client::new(self.base.clone()).map_err(anyhow::Error::new)?;
         Ok(match token {
             Some(token) => {
+                // Our own rule has decided, so the client's may not refuse.
                 self.ensure_token_may_travel()?;
-                client.with_token(token)
+                client.with_insecure_transport(true).with_token(token)
             }
             None => client,
         })

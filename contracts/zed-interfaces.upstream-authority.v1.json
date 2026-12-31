@@ -1,7 +1,7 @@
 {
   "schema": "ores.contract-authority-binding/v1",
   "repository": "zed-pkg/zed-interfaces",
-  "commit": "58290a301d3fd7dc91000e7765953b51845185dc",
+  "commit": "87f49636b779998f14d311f47e58dd954f48a661",
   "path": "contracts/",
   "mode": "external-pinned"
 }
