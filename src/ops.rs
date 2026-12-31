@@ -247,6 +247,24 @@ fn workspace_member_for_dependency<'a>(
     workspace?.members.get(key)
 }
 
+/// The local folders that a project's own manifests name: path dependencies
+/// and workspace members.
+pub(crate) fn declared_folders(project: &Path) -> Result<BTreeMap<String, PathBuf>> {
+    let mut folders = find_workspace(project)
+        .map(|workspace| workspace.members)
+        .unwrap_or_default();
+    let paths = crate::local_overrides::read(project)?;
+    if !paths.is_empty() {
+        let manifest = read_manifest(project)?;
+        folders.extend(crate::local_overrides::resolve(
+            project,
+            manifest.modules_dir(),
+            &paths,
+        )?);
+    }
+    Ok(folders)
+}
+
 /// Reconstruct every dependency that is materialized from live source rather
 /// than from an immutable registry artifact.
 ///
@@ -2374,6 +2392,7 @@ fn install_locked(
             },
             None => link_src,
         };
+        crate::atto_manifest::check_name(&link_src, &key)?;
         let dest = modules.join(&vm.org).join(&*vm.wire_name());
         link_or_copy(&link_src, &dest, mode)?;
         if let Some(pm) = &pkg_manifest {
@@ -2519,6 +2538,7 @@ fn install_locked(
             bail!("{problem}");
         }
 
+        crate::atto_manifest::check_name(&link_source, key)?;
         let dest = modules.join(&org).join(&name);
         // A workspace package with lifecycle commands is copied from its
         // temporary finalized staging tree; a plain workspace package keeps

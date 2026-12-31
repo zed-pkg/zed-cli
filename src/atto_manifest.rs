@@ -501,6 +501,43 @@ fn parse(file: &'static str, text: &str) -> Result<Package> {
     })
 }
 
+/// Fail if the package in `dir` calls itself something else than the name it is
+/// published and installed as. The compilers read the name from this manifest.
+/// Packages with an older two-level name may keep a plain one.
+pub(crate) fn check_name(dir: &Path, published: &str) -> Result<()> {
+    for file in [LIBRARY_FILE, ".ores.pkg.toml"] {
+        let path = dir.join(file);
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("reading {}", path.display()));
+            }
+        };
+        ensure!(
+            metadata.is_file() && metadata.len() <= MAX_MANIFEST_BYTES,
+            "{} must be a file of at most 1 MiB",
+            path.display()
+        );
+        let text =
+            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let document: Table = toml::from_str(&text)
+            .with_context(|| format!("invalid manifest {}", path.display()))?;
+        for table in ["package", "project"] {
+            let Some(name) = document.get(table).and_then(|about| about.get("name")) else {
+                continue;
+            };
+            let name = name.as_str().unwrap_or_default();
+            let plain = !name.is_empty() && !name.contains(['@', '.', '/', '\'', '"']);
+            ensure!(
+                name == published || (plain && !published.starts_with('@')),
+                "{file} in package {published} says that its name is `{name}`"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn parse_name(text: &str) -> Result<Name> {
     if text.starts_with('@') {
         let (org, project, name) = split_full(text)?;

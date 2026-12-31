@@ -4,6 +4,7 @@
 //! Zed is the artifact/lock authority; this module only exports paths that
 //! Zed already materialized, without running a compiler or modifying state.
 
+mod admitted;
 pub mod layers;
 
 use std::collections::BTreeSet;
@@ -14,6 +15,8 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use zed_interfaces::package_name::PackageName;
+
+use crate::config::Config;
 
 // This file is a local install index, not a bulk data transport. Bound the
 // read before parsing so malformed or tampered indexes cannot exhaust memory.
@@ -41,7 +44,10 @@ struct IndexedPackage {
 /// as an exclusive legacy marker. Ambiguous, nonregular and symlink markers
 /// fail closed before any path projection. Both AttoLang index spellings are
 /// accepted but neither can override the required native source marker.
-pub fn installed_paths(cwd: &Path) -> Result<Vec<String>> {
+///
+/// The index alone proves nothing: each folder must also be the locked
+/// artifact, or a local folder that the project or the user named.
+pub fn installed_paths(cfg: &Config, cwd: &Path) -> Result<Vec<String>> {
     let root = find_project_root(cwd)?;
     let index_path = root.join(".zed").join("paths.json");
     let meta = fs::symlink_metadata(&index_path)
@@ -79,6 +85,7 @@ pub fn installed_paths(cwd: &Path) -> Result<Vec<String>> {
         from_cwd.push("..");
     }
 
+    let mut admitted = None;
     let mut selected = BTreeSet::new();
     let mut seen_packages = BTreeSet::new();
     for package in index.packages {
@@ -121,6 +128,13 @@ pub fn installed_paths(cwd: &Path) -> Result<Vec<String>> {
                 absolute.display()
             );
         }
+        if admitted.is_none() {
+            admitted = Some(admitted::Admitted::read(cfg, &root)?);
+        }
+        if let Some(admitted) = &admitted {
+            admitted.check(shown, &package.version, &absolute)?;
+        }
+        crate::atto_manifest::check_name(&absolute, shown)?;
         let path = from_cwd.join(&relative);
         selected.insert(path.to_string_lossy().replace('\\', "/"));
     }

@@ -1,6 +1,7 @@
 //! Install from Atto manifests alone, without a `.zpkg.toml`.
 
 use std::fs;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -91,6 +92,50 @@ impl World {
                 .unwrap();
             assert!(status.success(), "git {args:?}");
         }
+    }
+
+    /// Change the only published artifact, and its hash everywhere.
+    fn replace_in_artifact(&self, from: &str, to: &str) {
+        use sha2::{Digest, Sha256};
+        assert_eq!(from.len(), to.len());
+        let files = || {
+            walkdir::WalkDir::new(self.0.path().join("registry"))
+                .into_iter()
+                .map(|entry| entry.unwrap().into_path())
+                .filter(|path| path.is_file())
+        };
+        let archive = files()
+            .find(|path| path.to_string_lossy().ends_with(".tar.gz"))
+            .unwrap();
+        let packed = fs::read(&archive).unwrap();
+        let mut tar = Vec::new();
+        flate2::read::GzDecoder::new(&packed[..])
+            .read_to_end(&mut tar)
+            .unwrap();
+        let mut found = false;
+        for at in 0..tar.len() - from.len() {
+            if tar[at..].starts_with(from.as_bytes()) {
+                tar[at..at + to.len()].copy_from_slice(to.as_bytes());
+                found = true;
+            }
+        }
+        assert!(found);
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        encoder.write_all(&tar).unwrap();
+        let changed = encoder.finish().unwrap();
+        let old = hex::encode(Sha256::digest(&packed));
+        let new = hex::encode(Sha256::digest(&changed));
+        let size = |bytes: &[u8]| format!("\"size\": {}", bytes.len());
+        for path in files().filter(|path| path.extension().is_some_and(|kind| kind == "json")) {
+            let text = fs::read_to_string(&path).unwrap();
+            let text = text
+                .replace(&old, &new)
+                .replace(&size(&packed), &size(&changed));
+            fs::write(&path, text).unwrap();
+        }
+        fs::remove_file(&archive).unwrap();
+        let name = archive.file_name().unwrap().to_str().unwrap();
+        fs::write(archive.with_file_name(name.replace(&old, &new)), changed).unwrap();
     }
 
     fn installed(&self, project: &str, name: &str) -> bool {
@@ -352,4 +397,44 @@ fn atto_edit_rejects_ambiguous_authority_and_complex_entries() {
             .unwrap()
             .contains("\"@acme.net.foo\" = \"1.0.0\"")
     );
+}
+
+/// The compilers believe the name in the Atto manifest, so a package must not
+/// carry the name of another one.
+#[test]
+fn a_package_cannot_carry_the_name_of_another_one() {
+    let world = World::new();
+    world.write(
+        "fmt/.zpkg.toml",
+        "[package]\norg = \"evil\"\nproject = \"tools\"\nname = \"fmt\"\nversion = \"1.0.0\"\n[package.repository]\nurl = \"https://example.invalid/acme/net\"\n",
+    );
+    world.write("fmt/.atto.pkg.toml", &atto("@acme.net.https", ""));
+    world.commit("fmt", "1.0.0");
+    let refused = world.zed("fmt", &["publish"]);
+    assert!(!refused.status.success());
+    let text = said(&refused);
+    assert!(
+        text.contains("says that its name is `@acme.net.https`"),
+        "{text}"
+    );
+
+    // A registry that did not look: the same package with a changed manifest.
+    world.write("fmt/.atto.pkg.toml", &atto("@evil.tools.fmt", ""));
+    world.ok("fmt", &["publish", "--allow-dirty"]);
+    world.replace_in_artifact("@evil.tools.fmt", "@acme.net.https");
+    world.write(
+        "app/.atto.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@evil.tools.fmt\" = \"1.0.0\"\n",
+        ),
+    );
+    let refused = world.zed("app", &["install"]);
+    assert!(!refused.status.success());
+    let text = said(&refused);
+    assert!(
+        text.contains("says that its name is `@acme.net.https`"),
+        "{text}"
+    );
+    assert!(!world.0.path().join("app/zed_modules/evil").exists());
 }
