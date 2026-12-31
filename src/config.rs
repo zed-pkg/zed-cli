@@ -72,7 +72,9 @@ impl Config {
                 .context("could not determine current directory")?
                 .join(configured_home)
         };
-        let registry = globals.registry.trim_end_matches('/').to_string();
+        let registry = crate::registry::canonical_registry_url(&globals.registry)
+            .trim_end_matches('/')
+            .to_string();
         let auth_url = globals
             .auth_url
             .clone()
