@@ -72,10 +72,7 @@ fn cli_install_refuses_a_symlinked_project_state_directory() {
         ],
     );
     assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("project CLI state directory `.zed` must be a real directory")
-    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("is a link"));
     assert!(!outside.path().join("environment.lock.toml").exists());
 }
 

@@ -15,6 +15,7 @@ fn write_plan(root: &Path, body: &str) {
 fn run(root: &Path, args: &[&str]) -> Output {
     Command::new(binary())
         .current_dir(root)
+        .env("ZED_PKG_HOME", root.join("zed-home"))
         .args(args)
         .env_remove("ZED_TASK_PLAN")
         .env_remove("ZED_TASK_JSON")

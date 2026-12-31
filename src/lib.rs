@@ -150,6 +150,7 @@ pub mod preflight;
 pub mod project_boundary;
 pub mod project_code;
 pub mod project_lock;
+pub mod project_state;
 pub mod provider_admission;
 pub(crate) mod publish_ignore;
 pub mod publisher_keys;

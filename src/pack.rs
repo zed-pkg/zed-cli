@@ -477,6 +477,12 @@ fn pack_format_with_ignore_rules(
     }
     included.sort();
 
+    if let Ok(relative) = out_path.strip_prefix(project)
+        && relative.starts_with(".zed")
+    {
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        crate::project_state::ensure_no_link(project, &relative)?;
+    }
     fs::create_dir_all(&out_dir)?;
 
     match format {

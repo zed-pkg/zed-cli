@@ -249,12 +249,7 @@ fn write_export(request: MiseWriteRequest<'_>) -> Result<MiseExportReport> {
         fs::write(output_path, candidate.as_bytes())
             .with_context(|| format!("writing mise export {}", output_path.display()))?;
     }
-    fs::create_dir_all(
-        state_path
-            .parent()
-            .context("mise export state must have a parent")?,
-    )?;
-    fs::write(&state_path, encoded_state)
+    crate::project_state::write_file(root, EXPORT_STATE_PATH, encoded_state)
         .with_context(|| format!("writing mise export state {}", state_path.display()))?;
     transaction.commit()?;
 

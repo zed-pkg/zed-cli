@@ -21,6 +21,7 @@ use zed_interfaces::paths::{BIN_DIR, LOCKFILE_FILE, MANIFEST_FILE, MODULES_DIR};
 
 use crate::cli::{Adapter, Globals, InstallMode};
 use crate::config::{Config, read_manifest};
+use crate::project_state::{create_folder, ensure_no_link, write_file};
 use crate::{manifestless, ops};
 
 const DEFAULT_VENV: &str = ".zed/dev/python/venv";
@@ -243,6 +244,8 @@ fn run_cli(args: Vec<OsString>) -> Result<i32> {
 /// failures exactly.
 pub fn run(requested_root: &Path, cfg: &Config, options: DevelopArgs) -> Result<i32> {
     let root = project_root(requested_root);
+    // Before anything of the project is used or changed.
+    let approved = crate::project_state::approve_develop(&root, &options.venv)?;
 
     if let Some(code) = maybe_reenter_through_nix(&root, cfg, &options)? {
         return Ok(code);
@@ -258,6 +261,7 @@ pub fn run(requested_root: &Path, cfg: &Config, options: DevelopArgs) -> Result<
     prepare_cargo_adapter(&root)?;
 
     let venv = ensure_python_venv(&root, &options)?;
+    approved.refresh(&root, &options.venv)?;
     let environment = managed_environment(&root, &options, venv.as_deref())?;
 
     if options.print_env {
@@ -577,6 +581,7 @@ fn maybe_reenter_through_nix(
         .env("ZED_PKG_REGISTRY", &cfg.registry)
         .env("ZED_PKG_HOME", &cfg.home)
         .env("ZED_PKG_AUTH_URL", &cfg.auth_url)
+        .args(crate::project_code::flag())
         .current_dir(root);
 
     if let Some(token) = &cfg.token {
@@ -711,6 +716,7 @@ fn maybe_reenter_through_mise(
         .env("ZED_PKG_REGISTRY", &cfg.registry)
         .env("ZED_PKG_HOME", &cfg.home)
         .env("ZED_PKG_AUTH_URL", &cfg.auth_url)
+        .args(crate::project_code::flag())
         .current_dir(root);
 
     let boundary = mise_project_boundary(root);
@@ -719,16 +725,8 @@ fn maybe_reenter_through_mise(
     }
 
     if options.frozen {
-        let config_dir = root.join(".zed/dev/mise/config");
-        let system_config_dir = root.join(".zed/dev/mise/system-config");
-        fs::create_dir_all(&config_dir)
-            .with_context(|| format!("creating isolated mise config {}", config_dir.display()))?;
-        fs::create_dir_all(&system_config_dir).with_context(|| {
-            format!(
-                "creating isolated mise system config {}",
-                system_config_dir.display()
-            )
-        })?;
+        let config_dir = create_folder(root, ".zed/dev/mise/config")?;
+        let system_config_dir = create_folder(root, ".zed/dev/mise/system-config")?;
         let config_filename = config
             .file_name()
             .context("mise configuration path has no file name")?;
@@ -850,38 +848,32 @@ fn program_available(program: &str) -> bool {
 }
 
 fn prepare_directories(root: &Path, isolated_home: bool) -> Result<()> {
-    let dev = root.join(".zed/dev");
     let mut directories = vec![
-        dev.join("bin"),
-        dev.join("cargo/home/bin"),
-        dev.join("cargo/target"),
-        dev.join("go/bin"),
-        dev.join("go/cache"),
-        dev.join("go/pkg/mod"),
-        dev.join("go/path"),
-        dev.join("node/cache"),
-        dev.join("node/corepack"),
-        dev.join("node/pnpm"),
-        dev.join("node/prefix/bin"),
-        dev.join("python/cache/pip"),
-        dev.join("python/cache/uv"),
-        dev.join("dart/pub-cache"),
-        dev.join("java/gradle"),
-        dev.join("ruby/gems/bin"),
-        dev.join("xdg/cache"),
-        dev.join("xdg/state"),
-        dev.join("profiles/ai/bin"),
+        "bin",
+        "cargo/home/bin",
+        "cargo/target",
+        "go/bin",
+        "go/cache",
+        "go/pkg/mod",
+        "go/path",
+        "node/cache",
+        "node/corepack",
+        "node/pnpm",
+        "node/prefix/bin",
+        "python/cache/pip",
+        "python/cache/uv",
+        "dart/pub-cache",
+        "java/gradle",
+        "ruby/gems/bin",
+        "xdg/cache",
+        "xdg/state",
+        "profiles/ai/bin",
     ];
     if isolated_home {
-        directories.extend([
-            dev.join("home"),
-            dev.join("xdg/config"),
-            dev.join("xdg/data"),
-        ]);
+        directories.extend(["home", "xdg/config", "xdg/data"]);
     }
     for directory in directories {
-        fs::create_dir_all(&directory)
-            .with_context(|| format!("creating development directory {}", directory.display()))?;
+        create_folder(root, &format!(".zed/dev/{directory}"))?;
     }
     Ok(())
 }
@@ -941,29 +933,21 @@ fn install_declared_tools(root: &Path, cfg: &Config, options: &DevelopArgs) -> R
 }
 
 fn prepare_cargo_adapter(root: &Path) -> Result<()> {
-    let source = root.join(".zed/cargo-paths.toml");
+    let source = ensure_no_link(root, ".zed/cargo-paths.toml")?;
     if !source.is_file() {
         return Ok(());
     }
-    let destination = root.join(".zed/dev/cargo/home/config.toml");
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("creating managed Cargo home {}", parent.display()))?;
-    }
-
     let source_text = fs::read_to_string(&source)
         .with_context(|| format!("reading Rust adapter {}", source.display()))?;
     let mut config: toml::Value = toml::from_str(&source_text)
         .with_context(|| format!("parsing Rust adapter {}", source.display()))?;
+    // Only what `zed install` writes; other Cargo settings can start programs.
+    if let Some(table) = config.as_table_mut() {
+        table.retain(|key, _| ["paths", "patch"].contains(&key));
+    }
     anchor_cargo_adapter_paths(root, &mut config)?;
     let rendered = toml::to_string_pretty(&config).context("serializing managed Cargo adapter")?;
-    fs::write(&destination, rendered).with_context(|| {
-        format!(
-            "writing Rust adapter {} from {}",
-            destination.display(),
-            source.display()
-        )
-    })?;
+    write_file(root, ".zed/dev/cargo/home/config.toml", rendered)?;
     Ok(())
 }
 

@@ -169,7 +169,8 @@ pub struct Globals {
     )]
     pub allow_unverified_github: bool,
 
-    /// Run the project's own hooks and conformance checker without asking.
+    /// Run the project's own hooks and conformance checker, and use the tools
+    /// it brings for `zed develop`, without asking.
     /// `--allow-project-code=false` never runs them. Without the flag, zed
     /// asks once per project and again when that code changes, and stops if there is no terminal, as in CI.
     #[arg(

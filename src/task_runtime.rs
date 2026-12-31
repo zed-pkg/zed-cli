@@ -29,7 +29,8 @@ use zed_interfaces::{
 };
 
 const CACHE_SCHEMA: u32 = 1;
-const CACHE_ROOT: &str = ".zed/task-cache/v1";
+/// In the zed home, with one folder per project.
+const CACHE_ROOT: &str = "task-cache/v1";
 const MAX_HASHED_ENTRIES: usize = 100_000;
 const MAX_HASHED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -912,7 +913,7 @@ impl<'a> CacheContext<'a> {
             task_name,
             task,
             input_sha256,
-            path: runtime.root.join(CACHE_ROOT).join(cache_name),
+            path: cache_folder(&runtime.root)?.join(cache_name),
         })
     }
 
@@ -948,7 +949,7 @@ impl<'a> CacheContext<'a> {
             output_sha256: hash_paths(&self.runtime.root, &outputs)?,
             outputs: relative_names(&self.runtime.root, &outputs)?,
         };
-        write_cache_record(&self.runtime.root, &self.path, &record)
+        write_cache_record(&self.path, &record)
     }
 }
 
@@ -1009,64 +1010,30 @@ fn read_cache_record(path: &Path) -> Result<Option<TaskCacheRecord>> {
     Ok(Some(record))
 }
 
-fn write_cache_record(root: &Path, path: &Path, record: &TaskCacheRecord) -> Result<()> {
-    let cache_root = root.join(CACHE_ROOT);
-    ensure_safe_cache_directory(root, &cache_root)?;
-    let file_name = path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .context("task cache path has no UTF-8 file name")?;
-    let temporary = cache_root.join(format!(".{file_name}.{}.tmp", std::process::id()));
-    let result = (|| -> Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .with_context(|| format!("creating task cache staging `{}`", temporary.display()))?;
-        let mut bytes = serde_json::to_vec_pretty(record)?;
-        bytes.push(b'\n');
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        if path.exists() {
-            fs::remove_file(path)
-                .with_context(|| format!("replacing task cache `{}`", path.display()))?;
-        }
-        fs::rename(&temporary, path)
-            .with_context(|| format!("committing task cache `{}`", path.display()))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+fn cache_folder(root: &Path) -> Result<PathBuf> {
+    let root = fs::canonicalize(root)
+        .with_context(|| format!("resolving project root {}", root.display()))?;
+    let project = sha256_bytes(root.as_os_str().as_encoded_bytes());
+    Ok(cache_home()?.join(CACHE_ROOT).join(project))
 }
 
-fn ensure_safe_cache_directory(root: &Path, cache_root: &Path) -> Result<()> {
-    let mut current = root.to_path_buf();
-    for component in Path::new(CACHE_ROOT).components() {
-        let Component::Normal(component) = component else {
-            bail!("invalid task cache root `{CACHE_ROOT}`");
-        };
-        current.push(component);
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) => ensure!(
-                metadata.is_dir() && !metadata.file_type().is_symlink(),
-                "task cache component `{}` must be a real directory",
-                current.display()
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&current).with_context(|| {
-                    format!("creating task cache directory `{}`", current.display())
-                })?;
-            }
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("inspecting task cache `{}`", current.display()));
-            }
-        }
-    }
-    ensure!(current == cache_root, "task cache path mismatch");
-    Ok(())
+#[cfg(not(test))]
+fn cache_home() -> Result<PathBuf> {
+    crate::project_code::home()
+}
+
+#[cfg(test)]
+fn cache_home() -> Result<PathBuf> {
+    static HOME: std::sync::LazyLock<tempfile::TempDir> =
+        std::sync::LazyLock::new(|| tempfile::tempdir().unwrap());
+    Ok(HOME.path().to_path_buf())
+}
+
+fn write_cache_record(path: &Path, record: &TaskCacheRecord) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(record)?;
+    bytes.push(b'\n');
+    crate::project_code::replace_file(path, &bytes)
+        .with_context(|| format!("committing task cache `{}`", path.display()))
 }
 
 fn expand_patterns(

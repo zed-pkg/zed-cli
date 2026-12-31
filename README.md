@@ -610,7 +610,7 @@ actual CLI never drift, so it is always authoritative:
 | `--r2-public-key` | `ZED_PKG_R2_PUBLIC_KEY` | optional hostname, `https://…`, or Cloudflare `pub-<id>` |
 | `--source-fallback` | `ZED_PKG_SOURCE_FALLBACK` | on; while the HTTP registry is down, fetch locked packages from public R2 and GitHub and check them against the locked hash (`file://` and loopback stay hermetic) |
 | `--allow-unverified-github` | `ZED_PKG_ALLOW_UNVERIFIED_GITHUB` | off; while the registry is down, also accept packages that are not locked, with the version and hash GitHub reports |
-| `--allow-project-code` | `ZED_PKG_ALLOW_PROJECT_CODE` | ask once per project, and again when its hooks or conformance checker change; without a terminal, CI included, it must be passed; `false` never runs them |
+| `--allow-project-code` | `ZED_PKG_ALLOW_PROJECT_CODE` | ask once per project, and again when its hooks or conformance checker change, or the tools and settings it brings for `zed develop`; without a terminal, CI included, it must be passed; `false` never runs them |
 | (env only) | `ZED_PKG_SOURCE_FALLBACK_ALLOW_LOOPBACK` | off; test-org canaries that bind mocks to `127.0.0.1` must set this |
 | (env only) | `ZED_PKG_COPIES_URL` | the GitHub copies of zpkg.net packages, tried first in an outage; used only for zpkg.net unless set, and empty turns it off |
 | `--home` | `ZED_PKG_HOME` | `~/.zed-pkg` |
