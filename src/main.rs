@@ -304,6 +304,26 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         native_options(&cli)?;
         return zed_cli::native_install::run(&cwd, mode, install_bin.as_deref(), *go_offline);
     }
+    if let Cmd::Install {
+        specs,
+        cli: tools,
+        adapter: zed_cli::cli::Adapter::Auto,
+        allow_build: false,
+        allow_native_deps: false,
+        allow_install_hooks: false,
+        native_manager: None,
+        target: None,
+        frozen,
+        ..
+    } = &cli.cmd
+        && specs.is_empty()
+        && tools.is_empty()
+        && !cli.globals.interactive
+        && !cli.globals.git_submodules
+        && zed_cli::native_install::plain(&cwd, *frozen)?
+    {
+        return Ok(());
+    }
     if let Cmd::Attolang { cmd } = &cli.cmd {
         match cmd {
             AttolangCmd::Layers { inventory, profile } => {

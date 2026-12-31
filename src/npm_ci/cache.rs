@@ -1,7 +1,8 @@
 //! Project-local by default, opt-in private per-user cache. Hold directory handles throughout acquisition, including
 //! publication, so redirecting a parent symlink cannot redirect an open or write.
+use super::plan::Source;
 #[cfg(unix)]
-use super::bounded;
+use super::{bounded, registry};
 use anyhow::Result;
 #[cfg(unix)]
 use anyhow::{Context, ensure};
@@ -21,7 +22,7 @@ use std::{
 };
 
 #[cfg(unix)]
-const MAX_BYTES: u64 = 8 << 20;
+const MAX_BYTES: u64 = 512 << 20;
 
 #[cfg(unix)]
 fn directory(parent: impl AsFd, name: &str, offline: bool) -> Result<OwnedFd> {
@@ -56,7 +57,9 @@ fn cache_dir(offline: bool) -> Result<OwnedFd> {
     use std::path::{Component, Path};
 
     let Some(value) = std::env::var_os("ZED_NATIVE_CACHE") else {
-        return directory(directory(CWD, ".zed", offline)?, "npm", offline);
+        let dir = directory(directory(CWD, ".zed", offline)?, "npm", offline)?;
+        ignore_in_git(&dir)?;
+        return Ok(dir);
     };
     // Never create the caller's base or follow any symlink along the walk.
     // Keep using the opened directory even if a pathname gets renamed.
@@ -78,6 +81,17 @@ fn cache_dir(offline: bool) -> Result<OwnedFd> {
     let npm = directory(root, "npm", offline)?;
     private_directory(&npm)?;
     Ok(npm)
+}
+
+/// Keep the archives in a project out of its Git repository.
+#[cfg(unix)]
+fn ignore_in_git(dir: &OwnedFd) -> Result<()> {
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+    match openat(dir, ".gitignore", flags, Mode::RUSR | Mode::WUSR) {
+        Ok(file) => Ok(File::from(file).write_all(b"*\n")?),
+        // Also when a read-only cache is used offline.
+        Err(_) => Ok(()),
+    }
 }
 
 #[cfg(unix)]
@@ -115,12 +129,10 @@ fn publish(dir: &OwnedFd, name: &str, data: &[u8]) -> Result<()> {
     result
 }
 
+/// The bytes of a locked archive, from the cache or from the registry.
 #[cfg(unix)]
-pub(super) fn acquire(
-    url: &str,
-    digest: &[u8],
-    client: &reqwest::blocking::Client,
-) -> Result<Vec<u8>> {
+pub(super) fn acquire(source: &Source, client: &reqwest::blocking::Client) -> Result<Vec<u8>> {
+    let digest = source.digest.as_slice();
     ensure!(digest.len() == 64, "invalid digest");
     let offline = std::env::var_os("ZED_NPM_OFFLINE").is_some();
     let dir = cache_dir(offline)?;
@@ -129,21 +141,17 @@ pub(super) fn acquire(
         return Ok(data);
     }
     ensure!(!offline, "offline cache miss");
-    let response = client.get(url).send()?;
-    ensure!(
-        response.status().as_u16() == 200,
-        "registry download failed"
-    );
-    let data = bounded(response, MAX_BYTES)?;
+    let data = registry::get(client, &source.url, "*/*", MAX_BYTES)?
+        .context("the registry does not have this version")?;
     ensure!(
         Sha512::digest(&data)[..] == digest[..],
         "integrity mismatch"
     );
     publish(&dir, &name, &data)?;
-    read_verified(&dir, &name, digest)?.context("published npm cache entry disappeared")
+    Ok(data)
 }
 
 #[cfg(not(unix))]
-pub(super) fn acquire(_: &str, _: &[u8], _: &reqwest::blocking::Client) -> Result<Vec<u8>> {
+pub(super) fn acquire(_: &Source, _: &reqwest::blocking::Client) -> Result<Vec<u8>> {
     anyhow::bail!("npm cache currently requires Unix")
 }

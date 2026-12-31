@@ -450,7 +450,7 @@ env = "ZED_PKG_NPM"
 aliases = ["npm"]
 type = "bool"
 default = "false"
-help = "Restore supported npm v3 locked packages without running scripts."
+help = "Install the npm packages of package-lock.json without running scripts."
 
 [commands.install.flags.local_registry]
 env = "ZED_PKG_LOCAL_REGISTRY"

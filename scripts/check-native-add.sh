@@ -23,18 +23,14 @@ sha256sum -c before
 mv clean package-lock.json
 PATH="" "$zed" add npm:debug@2.6.9
 node -e 'const a=require("node:assert/strict"); const lock=require("./package-lock.json"); a.deepEqual(lock.packages["node_modules/ms"],JSON.parse(require("fs").readFileSync("first")).packages["node_modules/ms"])'
-sha256sum package*.json > before
-if PATH="" "$zed" add npm:redux-thunk@3.1.0 2>err; then exit 1; fi
-grep 'requires an explicit root dependency' err
-sha256sum -c before
 cp package-lock.json prior
-PATH="" ZED_NPM_AUTO_PEERS=1 "$zed" add npm:redux-thunk@3.1.0
+PATH="" "$zed" add npm:redux-thunk@3.1.0
 node <<'JS'
 const assert = require('node:assert/strict')
 const lock = require('./package-lock.json').packages
 const deps = require('./package.json').dependencies
-assert.match(deps.redux, /^5\.\d+\.\d+$/)
-assert.equal(lock['node_modules/redux'].version, deps.redux)
+assert.equal(deps.redux, undefined)
+assert.match(lock['node_modules/redux'].version, /^5\.\d+\.\d+$/)
 assert.deepEqual(lock[''].dependencies, deps)
 for (const [key, entry] of Object.entries(JSON.parse(require('fs').readFileSync('prior')).packages)) {
   if (key) assert.deepEqual(lock[key], entry)
@@ -56,7 +52,7 @@ mkdir "$root/conflict"
 cd "$root/conflict"
 echo '{"devDependencies":{"redux":"4.2.1"}}' > package.json
 cp package.json before
-if PATH="" ZED_NPM_AUTO_PEERS=1 "$zed" add npm:redux-thunk@3.1.0 2>err; then exit 1; fi
+if PATH="" "$zed" add npm:redux-thunk@3.1.0 2>err; then exit 1; fi
 grep 'incompatible peer redux' err || { cat err >&2; exit 1; }
 cmp package.json before
 test ! -e package-lock.json

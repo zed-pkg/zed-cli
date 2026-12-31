@@ -890,11 +890,13 @@ MIT
 
 ### Locked native projects
 
-Use `zed install --ecosystem auto` in the directory containing one supported manifest and lock pair. For mixed projects select `npm`, `rust` or `go` explicitly. Bare `zed install` keeps the existing Zed behavior. These modes always use locked inputs and do not create or update lockfiles.
+In an npm project without a Zed or Atto manifest, plain `zed install` installs the packages of `package.json` into `node_modules`, and writes `package-lock.json` when there is none. See [npm projects](docs/npm.md).
+
+For the other languages, use `zed install --ecosystem auto` in the directory containing one supported manifest and lock pair. For mixed projects select `npm`, `rust` or `go` explicitly. The `--ecosystem` modes always use locked inputs and do not create or update lockfiles.
 
 | Mode | Inputs | Result |
 |---|---|---|
-| npm | package.json and package-lock.json v3 | Fresh node_modules without scripts, same as --npm |
+| npm | package.json and package-lock.json v2/v3 | New node_modules without scripts, same as --npm |
 | rust | Cargo.toml and Cargo.lock v3/v4 | Fresh zed-vendor with verified crates.io sources |
 | go | go.mod and go.sum | Verified public leaf archives in .zed-go-cache |
 

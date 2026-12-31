@@ -31,6 +31,32 @@ sha256sum package*.json > before
 ZED_NPM_OFFLINE=1 PATH="" "$zed" install --ecosystem auto --frozen
 node -e 'require("node:assert/strict").equal(require("ms")("42s"),42000)'
 sha256sum -c before
+mkdir -p "$tmp/plain/packages/tool"
+cd "$tmp/plain"
+echo '{"name":"plain","private":true,"workspaces":["packages/*"],"dependencies":{"express":"^4.19.0","react-dom":"^18.0.0"},"devDependencies":{"typescript":"~5.6.0"}}' > package.json
+echo '{"name":"tool","version":"1.0.0","bin":"cli.js","dependencies":{"semver":"^6.0.0"}}' > packages/tool/package.json
+printf '#!/usr/bin/env node\nconsole.log(require("semver").major("42.0.0"))\n' > packages/tool/cli.js
+reject 'needs a package-lock.json' --frozen
+"$zed" install
+test ! -e .zpkg.toml
+sha256sum package*.json > before
+node -e 'require("react-dom/server"); require("node:assert/strict").equal(typeof require("express")(), "function")'
+test "$(node_modules/.bin/tsc --version | cut -d. -f1)" = 'Version 5'
+test "$(node_modules/.bin/tool)" = 42
+"$zed" install --frozen
+sha256sum -c before
+npm ci --ignore-scripts --no-audit --no-fund
+npm ls --all >/dev/null
+rm -rf node_modules
+mkdir -p node_modules/.pnpm/other
+touch node_modules/.modules.yaml
+reject 'was not made by zed or npm'
+test -d node_modules/.pnpm/other
+rm -r node_modules package-lock.json
+touch yarn.lock
+reject 'zed cannot read yarn.lock yet'
+test ! -e package-lock.json
+echo 'PASS plain install of an npm project'
 cd "$tmp/rust"
 cat > Cargo.lock <<'LOCK'
 version = 4

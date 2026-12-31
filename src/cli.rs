@@ -406,8 +406,8 @@ pub enum Cmd {
     /// Resolve and install dependencies into the selected project
     #[command(alias = "i")]
     Install {
-        /// Restore package-lock.json v3 in a clean project. Always frozen.
-        /// Accepts stable exact, caret and tilde triples. Never runs scripts.
+        /// Install the npm packages of package-lock.json into node_modules.
+        /// Always frozen. Never runs scripts.
         #[arg(long, env = "ZED_PKG_NPM", conflicts_with_all = ["specs", "cli", "cli_target", "cli_install_mode", "install_mode", "adapter", "allow_build", "allow_native_deps", "allow_install_hooks", "native_manager", "target", "allow_no_manifest", "allow_ecosystem_mismatch", "local_registry"])]
         npm: bool,
         /// Locked manifest to consume. Auto requires one unambiguous ecosystem.
@@ -441,7 +441,8 @@ pub enum Cmd {
             default_value = "copy"
         )]
         cli_install_mode: InstallMode,
-        /// Install exactly what .zpkg.lock pins; fail on any drift
+        /// Install exactly what .zpkg.lock pins (package-lock.json in an npm
+        /// project); fail on any drift
         #[arg(long, env = "ZED_PKG_FROZEN")]
         frozen: bool,
         #[arg(
