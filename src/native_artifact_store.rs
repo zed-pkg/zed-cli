@@ -25,6 +25,8 @@ use crate::store::{Store, require_sha256};
 
 const DEFAULT_MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 200_000;
+/// Real gems have about five: the package, its metadata, and signatures.
+const MAX_GEM_MEMBERS: usize = 64;
 const COPY_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +69,9 @@ pub(crate) fn add_audited_native_artifact(
     source: NativeArtifactSource,
 ) -> Result<PathBuf> {
     let package_dir = match source {
+        NativeArtifactSource::RubyGems => {
+            add_native_archive(store, archive, &metadata.sha256, false, extract_gem)?.package_dir
+        }
         NativeArtifactSource::MavenCentral | NativeArtifactSource::Clojars => {
             add_native_file_artifact(store, archive, metadata, "jar")?
         }
@@ -112,6 +117,17 @@ fn add_native_archive_artifact(
     expected_sha256: &str,
     strip_single_root: bool,
 ) -> Result<NativeArtifactResult> {
+    let extract = extract_native_archive;
+    add_native_archive(store, archive, expected_sha256, strip_single_root, extract)
+}
+
+fn add_native_archive(
+    store: &Store,
+    archive: &Path,
+    expected_sha256: &str,
+    strip_single_root: bool,
+    extract: impl FnOnce(&Path, &Path) -> Result<ExtractionStats>,
+) -> Result<NativeArtifactResult> {
     require_sha256(expected_sha256)?;
     verify_sha256(archive, expected_sha256)?;
 
@@ -153,7 +169,7 @@ fn add_native_archive_artifact(
     let raw = staging.path().join("raw");
     fs::create_dir(&raw)?;
 
-    let stats = extract_native_archive(archive, &raw)?;
+    let stats = extract(archive, &raw)?;
     let layout = normalize_root(&raw, staging.path(), strip_single_root)?;
     let package_dir = staging.path().join(STORE_PKG_DIR);
     if !package_dir.is_dir() {
@@ -305,6 +321,35 @@ fn extract_native_archive(archive: &Path, destination: &Path) -> Result<Extracti
         "unsupported native artifact format in {}; expected gzip-compressed tar or zip",
         archive.display()
     )
+}
+
+/// A gem is a tar file with the package in `data.tar.gz`, next to its metadata
+/// and checksums.
+fn extract_gem(archive: &Path, destination: &Path) -> Result<ExtractionStats> {
+    // The caller made this folder for us, and nothing else is beside it.
+    let payload = destination.with_file_name("data.tar.gz");
+    let mut found = false;
+    let mut gem = tar::Archive::new(fs::File::open(archive)?);
+    for (index, member) in gem.entries()?.enumerate() {
+        let mut member = member?;
+        if index >= MAX_GEM_MEMBERS {
+            bail!("a gem has more than {MAX_GEM_MEMBERS} members");
+        }
+        if member.path()? != Path::new("data.tar.gz") {
+            continue;
+        }
+        if found || !member.header().entry_type().is_file() {
+            bail!("a gem must hold one regular file named `data.tar.gz`");
+        }
+        std::io::copy(&mut member, &mut fs::File::create(&payload)?)?;
+        found = true;
+    }
+    if !found {
+        bail!("the gem has no `data.tar.gz`");
+    }
+    let stats = extract_tar_gz(fs::File::open(&payload)?, destination)?;
+    fs::remove_file(&payload)?;
+    Ok(stats)
 }
 
 /// The commit in a `git archive` tarball, if the archive names one.
@@ -886,6 +931,42 @@ mod tests {
                 .unwrap();
         assert!(package.join("lib/net8.0/demo.dll").is_file());
         assert!(!package.join("net8.0/demo.dll").exists());
+    }
+
+    fn write_gem(path: &Path, members: &[(&str, &[u8])]) {
+        let mut gem = tar::Builder::new(fs::File::create(path).unwrap());
+        for (name, bytes) in members {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o444);
+            gem.append_data(&mut header, name, *bytes).unwrap();
+        }
+        gem.finish().unwrap();
+    }
+
+    #[test]
+    fn a_gem_installs_what_is_in_its_data_archive() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data.tar.gz");
+        // A single folder is the package's own, not a wrapper around it.
+        write_tar_gz(&data, &[("lib/demo.rb", b"ok")]);
+        let data = fs::read(data).unwrap();
+        let add = |members: &[(&str, &[u8])]| {
+            let archive = temp.path().join("demo.gem");
+            write_gem(&archive, members);
+            let url = "https://rubygems.org/downloads/demo-1.0.0.gem";
+            let meta = metadata(url, "demo", "1.0.0", digest(&archive));
+            let store = Store::new(&temp.path().join("home"));
+            add_audited_native_artifact(&store, &archive, &meta, NativeArtifactSource::RubyGems)
+        };
+        let package = add(&[("metadata.gz", b"meta"), ("data.tar.gz", &data)]).unwrap();
+        assert!(package.join("lib/demo.rb").is_file());
+        assert!(!package.join("metadata.gz").exists());
+        assert!(!package.with_file_name("data.tar.gz").exists());
+
+        assert!(add(&[("metadata.gz", b"meta")]).is_err());
+        assert!(add(&[("data.tar.gz", &data), ("data.tar.gz", &data)]).is_err());
+        assert!(add(&vec![("metadata.gz", b"".as_slice()); MAX_GEM_MEMBERS + 1]).is_err());
     }
 
     #[test]
