@@ -1,18 +1,17 @@
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use reqwest::Url;
-use reqwest::blocking::{Client, Response};
+use reqwest::blocking::Response;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
-use reqwest::redirect::Policy;
 use zed_interfaces::{DEPENDENCY_GRAPH_AUTHORITATIVE_HEADER, DEPENDENCY_GRAPH_DIGEST_HEADER};
 
 use super::coordinate::PackageCoordinate;
 use super::format::{GraphFormat, RouteKind};
+use crate::registry::{client_for, url_is_loopback};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -36,10 +35,8 @@ pub(super) struct DownloadedGraph {
 
 pub(super) fn download(options: DownloadRequest<'_>) -> Result<DownloadedGraph> {
     let url = graph_url(options.registry, options.coordinate, options.format)?;
-    let client = Client::builder()
-        .redirect(Policy::none())
+    let client = client_for(&url)
         .timeout(REQUEST_TIMEOUT)
-        .user_agent(concat!("zed-cli/", env!("CARGO_PKG_VERSION")))
         .build()
         .context("building dependency graph HTTP client")?;
     let mut request = client.get(url).header(ACCEPT, options.format.media_type());
@@ -86,7 +83,7 @@ pub(super) fn graph_url(
         "registry URL may not contain a query or fragment"
     );
     ensure!(
-        url.scheme() == "https" || registry_host_is_loopback(&url),
+        url.scheme() == "https" || url_is_loopback(&url),
         "dependency graph registry URLs must use HTTPS (HTTP is allowed only on loopback)"
     );
 
@@ -115,19 +112,6 @@ pub(super) fn graph_url(
             .append_pair("format", format.name());
     }
     Ok(url)
-}
-
-fn registry_host_is_loopback(url: &Url) -> bool {
-    url.host_str().is_some_and(|host| {
-        let host = host
-            .strip_prefix('[')
-            .and_then(|host| host.strip_suffix(']'))
-            .unwrap_or(host);
-        host.eq_ignore_ascii_case("localhost")
-            || host
-                .parse::<IpAddr>()
-                .is_ok_and(|address| address.is_loopback())
-    })
 }
 
 fn consume_response(

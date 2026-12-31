@@ -10,7 +10,6 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -33,7 +32,7 @@ use crate::config::{Config, read_manifest};
 use crate::install_graph::ensure_artifact;
 use crate::names::Named;
 use crate::native_artifact_source::is_from_other_registry;
-use crate::registry::{Registry, registry_for};
+use crate::registry::{Registry, client_for, registry_for, url_is_loopback};
 use crate::store::Store;
 
 const ANALYSIS_SCHEMA: &str = "zpkg/local-dependency-graph/v1";
@@ -235,9 +234,7 @@ impl<'a> AnalyzerSource<'a> {
             registry: registry_for(&cfg.registry)?,
             store: Store::new(&cfg.home),
             token: cfg.resolve_token()?,
-            http: reqwest::blocking::Client::builder()
-                .user_agent(concat!("zed-cli/", env!("CARGO_PKG_VERSION")))
-                .redirect(reqwest::redirect::Policy::none())
+            http: http_client(&cfg.registry)
                 .timeout(METADATA_REQUEST_TIMEOUT)
                 .build()?,
             runtime_only,
@@ -530,14 +527,12 @@ impl SolveSource for AnalyzerSource<'_> {
     }
 }
 
-fn url_is_loopback(url: &reqwest::Url) -> bool {
-    match url.host_str() {
-        Some(host) if host.eq_ignore_ascii_case("localhost") => true,
-        Some(host) => host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback()),
-        None => false,
-    }
+/// A registry in a folder has no address, and gets no requests either.
+fn http_client(registry: &str) -> reqwest::blocking::ClientBuilder {
+    reqwest::Url::parse(registry).map_or_else(
+        |_| reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()),
+        |url| client_for(&url),
+    )
 }
 
 fn manifest_dependencies(manifest: &Manifest, runtime_only: bool) -> Vec<DependencySpec> {

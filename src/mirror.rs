@@ -26,6 +26,7 @@
 //! answer against. See [`crate::publisher_keys`].
 
 use crate::names::Named;
+use crate::registry::url_is_loopback;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -513,14 +514,6 @@ fn local_path(url: &str) -> Option<std::path::PathBuf> {
         Some(_) => return None,
     }
     parsed.to_file_path().ok()
-}
-
-fn url_is_loopback(url: &reqwest::Url) -> bool {
-    matches!(url.host_str(), Some(host) if host.eq_ignore_ascii_case("localhost"))
-        || url
-            .host_str()
-            .and_then(|host| host.parse::<std::net::IpAddr>().ok())
-            .is_some_and(|address| address.is_loopback())
 }
 
 /// A mirror URL must be public and anonymous. Userinfo is rejected outright:
