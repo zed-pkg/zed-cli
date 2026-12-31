@@ -25,6 +25,7 @@ use crate::interactive;
 use crate::local_registry::{self, LinkDecision, LocalIndex, LocalRegistryMode};
 use crate::names::Named;
 use crate::native::{self, NativeInstallOutcome, NativeRequirement};
+use crate::native_artifact_source::{is_from_other_registry, is_other_registry};
 use crate::pack::{self, PackResult};
 use crate::registry::Registry;
 use crate::store::{Store, human_size, require_sha256};
@@ -476,13 +477,38 @@ fn package_install_metadata(
     ))
 }
 
-fn read_artifact_manifest(dir: &Path, key: &str) -> Result<Manifest> {
-    read_manifest(dir).with_context(|| {
+/// The package's own manifest. A package of another registry has none for zed:
+/// it is plain files, and a `.zpkg.toml` found in one may not add dependencies,
+/// hooks or commands.
+fn read_artifact_manifest(dir: &Path, version: &VersionMetadata) -> Result<Option<Manifest>> {
+    if is_from_other_registry(version) {
+        return Ok(None);
+    }
+    read_manifest(dir).map(Some).with_context(|| {
         format!(
-            "artifact for `{key}` is missing a valid {MANIFEST_FILE} at {}",
+            "artifact for `{}` is missing a valid {MANIFEST_FILE} at {}",
+            version.key(),
             dir.display()
         )
     })
+}
+
+/// Say what zed leaves out for packages of other registries.
+fn note_missing_dependencies<'a>(resolved: impl IntoIterator<Item = &'a VersionMetadata>) {
+    let mut alone = Vec::new();
+    for version in resolved {
+        // A Terraform module fetches what it needs itself.
+        if is_from_other_registry(version) && version.org != "terraform" {
+            alone.push(version.key());
+        }
+    }
+    if !alone.is_empty() {
+        eprintln!(
+            "note: installed without the packages they need themselves, which zed does not \
+             look up in other registries yet: {}",
+            alone.join(", ")
+        );
+    }
 }
 
 fn ensure_artifact(reg: &dyn Registry, store: &Store, vm: &VersionMetadata) -> Result<PathBuf> {
@@ -1584,7 +1610,7 @@ fn ecosystem_mismatch(
     );
     let suggestions = sibling_suggestions(dep_name, dep_language, project);
     if !suggestions.is_empty() {
-        let (org, _) = crate::names::split(dep_key).unwrap_or(("", dep_key));
+        let org = crate::names::split(dep_key).map_or("", |(org, _)| org);
         let listed: Vec<String> = suggestions
             .iter()
             .map(|name| crate::names::join(org, name))
@@ -2163,8 +2189,8 @@ fn install_locked(
             };
             let pkg_dir = ensure_artifact(reg.as_ref(), store, &vm)?;
             resolved.insert(key.clone(), vm);
-            let sub_manifest = read_artifact_manifest(&pkg_dir, &key)?;
-            for (sub_key, sub_req) in sub_manifest.dependencies {
+            let sub_manifest = read_artifact_manifest(&pkg_dir, &resolved[&key])?;
+            for (sub_key, sub_req) in sub_manifest.map(|m| m.dependencies).unwrap_or_default() {
                 let (sub_org, sub_name) = split_key(&sub_key)?;
                 queue.push_back((sub_org, sub_name, sub_req));
             }
@@ -2182,6 +2208,8 @@ fn install_locked(
         }
     }
 
+    note_missing_dependencies(resolved.values());
+
     // Resolve and validate every package's install metadata before touching the
     // consumer project. Native host packages are installed as one graph-wide
     // operation so manager conflicts and missing consent fail before a project
@@ -2198,7 +2226,7 @@ fn install_locked(
 
     for (key, vm) in &resolved {
         let dir = ensure_artifact(reg.as_ref(), store, vm)?;
-        let package_manifest = Some(read_artifact_manifest(&dir, key)?);
+        let package_manifest = read_artifact_manifest(&dir, vm)?;
         let (native_dependencies, hooks) =
             package_install_metadata(package_manifest.as_ref(), resolved_target.as_deref())?;
         let dep_build = package_manifest
@@ -2303,7 +2331,7 @@ fn install_locked(
                 &project
                     .join("node_modules")
                     .join(format!("@{}", locked.org))
-                    .join(&*locked.wire_name()),
+                    .join(&*locked.folder_name()?),
             )?;
         }
     }
@@ -2393,7 +2421,7 @@ fn install_locked(
             None => link_src,
         };
         crate::atto_manifest::check_name(&link_src, &key)?;
-        let dest = modules.join(&vm.org).join(&*vm.wire_name());
+        let dest = modules.join(&vm.org).join(&*vm.folder_name()?);
         link_or_copy(&link_src, &dest, mode)?;
         if let Some(pm) = &pkg_manifest {
             for (bin_name, rel_target) in &pm.bin {
@@ -2416,7 +2444,7 @@ fn install_locked(
                 let node_dest = project
                     .join("node_modules")
                     .join(format!("@{}", vm.org))
-                    .join(&*vm.wire_name());
+                    .join(&*vm.folder_name()?);
                 transaction.backup(&node_dest)?;
                 link_or_copy(&link_src, &node_dest, mode)?;
             }
@@ -2800,15 +2828,16 @@ pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Resul
     for key in &targets {
         interactive::confirm(cfg.interactive, &format!("unmaterialize {key}"))?;
         let (org, name) = split_key(key)?;
+        let name = crate::names::folder(&name);
         if !uninstall_all {
-            transaction.backup(&modules.join(&org).join(&name))?;
+            transaction.backup(&modules.join(&org).join(&*name))?;
         }
         if had_node_adapter {
             transaction.backup(
                 &project
                     .join("node_modules")
                     .join(format!("@{org}"))
-                    .join(&name),
+                    .join(&*name),
             )?;
         }
     }
@@ -2827,13 +2856,15 @@ pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Resul
         let mut mode = InstallMode::Copy;
         let mut jars = Vec::new();
         for package in &remaining {
-            let installed = modules.join(&package.org).join(&*package.wire_name());
+            let installed = modules.join(&package.org).join(&*package.folder_name()?);
             if fs::symlink_metadata(&installed)
                 .is_ok_and(|metadata| metadata.file_type().is_symlink())
             {
                 mode = InstallMode::Symlink;
             }
-            if let Ok(package_manifest) = read_manifest(&installed) {
+            if !is_other_registry(&package.org)
+                && let Ok(package_manifest) = read_manifest(&installed)
+            {
                 for (name, target) in package_manifest.bin {
                     bins.insert(name, installed.join(target));
                 }
@@ -3502,7 +3533,7 @@ pub(crate) fn build_cmd(
             );
         }
         let source = ensure_artifact(reg.as_ref(), &store, &vm)?;
-        let package_manifest = Some(read_artifact_manifest(&source, &locked.key())?);
+        let package_manifest = read_artifact_manifest(&source, &vm)?;
         let key = locked.key();
         let (native_dependencies, hooks) =
             package_install_metadata(package_manifest.as_ref(), resolved_target.as_deref())?;

@@ -414,7 +414,7 @@ fn resolve_direct_dependencies(
                 let package = registry
                     .as_ref()
                     .expect("registry exists when an unversioned spec exists")
-                    .get_package(org, name)?;
+                    .get_package(org, &name)?;
                 let latest = package
                     .latest
                     .with_context(|| format!("{key} has no published versions"))?;

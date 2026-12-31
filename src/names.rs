@@ -1,10 +1,14 @@
 //! Package names inside the CLI.
 //!
 //! A package is `org/name` (two levels) or `@org.project.name` (three). The
-//! registry's addresses, the store and the linked folders have room for an
+//! registry's addresses and the linked folders have room for an
 //! organization and one more part, so there a three-level package is the pair
 //! `(org, "project.name")`. This module calls that second part the wire name. A
 //! two-level name never contains a dot, so the two kinds cannot be confused.
+//! A package of another registry, such as `npm/@types/node`, keeps its exact
+//! name everywhere else; its wire name is that name encoded, `z1_...`. Its
+//! folder is spelled another way, [`Named::folder_name`], because encoded names
+//! can differ in letter case alone.
 //!
 //! Never pair `org` with a bare `.name` from a manifest, lockfile or registry
 //! answer: for `@acme.net.http` that is `acme/http`, a different package.
@@ -13,7 +17,11 @@ use std::borrow::Cow;
 
 use anyhow::{Result, bail};
 use zed_interfaces::manifest::{PackageSection, is_slug};
-use zed_interfaces::package_name::is_package_name_part;
+use zed_interfaces::other_registry::{
+    OTHER_REGISTRIES, decode_other_registry_name, encode_other_registry_name,
+    is_other_registry_name, other_registry_folder_name,
+};
+use zed_interfaces::package_name::{is_package_name_part, package_folder_name};
 use zed_interfaces::registry::{
     PackageMetadata, PackageSummary, PublishResponse, VersionMetadata, YankResponse,
 };
@@ -33,6 +41,19 @@ pub trait Named {
     fn key(&self) -> String {
         let (org, project, name) = self.levels();
         package_identity(org, project, name)
+    }
+
+    /// The package's folder inside its org's folder. An error for a malformed
+    /// name, which could point anywhere on disk.
+    fn folder_name(&self) -> Result<Cow<'_, str>> {
+        if !self.has_valid_name() {
+            bail!(
+                "invalid package name `{}`; refusing to use it as a folder",
+                self.key()
+            );
+        }
+        let (_, project, name) = self.levels();
+        Ok(package_folder_name(project, name))
     }
 
     /// Every level is well formed, so the name is safe in a path.
@@ -79,30 +100,43 @@ named!(
     IndexAttestationV1,
 );
 
-/// Split `org/name` or `@org.project.name` into the organization and the wire
-/// name.
-pub fn split(key: &str) -> Option<(&str, &str)> {
+/// Split `org/name`, `@org.project.name` or another registry's exact name into
+/// the organization and the wire name.
+pub fn split(key: &str) -> Option<(&str, Cow<'_, str>)> {
     let (org, name) = match key.strip_prefix('@') {
         Some(rest) => rest.split_once('.').filter(|(_, name)| name.contains('.')),
-        None => key.split_once('/').filter(|(_, name)| !name.contains('.')),
+        None => {
+            let (org, name) = key.split_once('/')?;
+            if !is_slug(name) {
+                let wire = is_other_registry_name(org, name)
+                    .then(|| encode_other_registry_name(name))??;
+                return Some((org, Cow::Owned(wire)));
+            }
+            Some((org, name))
+        }
     }?;
-    is_pair(org, name).then_some((org, name))
+    is_pair(org, name).then_some((org, Cow::Borrowed(name)))
 }
 
 /// [`split`], with an error that says what was expected.
-pub fn parse(key: &str) -> Result<(&str, &str)> {
+pub fn parse(key: &str) -> Result<(&str, Cow<'_, str>)> {
     let Some(pair) = split(key) else {
-        bail!("invalid package spec `{key}` (expected `@org.project.name` or `org/name`)");
+        bail!(
+            "invalid package spec `{key}` (expected `@org.project.name`, `org/name`, or another registry's exact name, as in `npm/@types/node`)"
+        );
     };
     Ok(pair)
 }
 
 /// Split `acme/http@1.0.0` or `@acme.net.http@1.0.0` at the version's `@`,
-/// which is never the first character.
+/// which never starts the text or a part after a slash, as in `npm/@types/node`.
 pub fn split_version(text: &str) -> (&str, Option<&str>) {
-    let found = text.char_indices().skip(1).find(|(_, c)| *c == '@');
+    let found = text
+        .match_indices('@')
+        .map(|(at, _)| at)
+        .find(|at| *at > 0 && !text[..*at].ends_with('/'));
     match found {
-        Some((at, _)) => (&text[..at], Some(&text[at + 1..])),
+        Some(at) => (&text[..at], Some(&text[at + 1..])),
         None => (text, None),
     }
 }
@@ -129,12 +163,26 @@ pub fn join(org: &str, wire_name: &str) -> String {
 pub fn levels(wire_name: &str) -> (Option<String>, String) {
     match wire_name.split_once('.') {
         Some((project, name)) => (Some(project.to_string()), name.to_string()),
-        None => (None, wire_name.to_string()),
+        None => (
+            None,
+            decode_other_registry_name(wire_name).unwrap_or_else(|| wire_name.to_string()),
+        ),
     }
+}
+
+/// The folder for a wire name from [`split`]; see [`Named::folder_name`].
+pub fn folder(wire_name: &str) -> Cow<'_, str> {
+    decode_other_registry_name(wire_name)
+        .and_then(|name| other_registry_folder_name(&name))
+        .map_or(Cow::Borrowed(wire_name), Cow::Owned)
 }
 
 /// Whether both parts are well formed, and so safe in a path or an address.
 pub fn is_pair(org: &str, wire_name: &str) -> bool {
+    if OTHER_REGISTRIES.contains(&org) {
+        let name = decode_other_registry_name(wire_name);
+        return is_other_registry_name(org, name.as_deref().unwrap_or(wire_name));
+    }
     match wire_name.split_once('.') {
         Some((project, name)) => [org, project, name].into_iter().all(is_package_name_part),
         None => is_slug(org) && is_slug(wire_name),
@@ -146,12 +194,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_kinds_split_and_join() {
+    fn a_malformed_name_never_becomes_a_folder() {
+        let version = |org: &str, name: &str| -> VersionMetadata {
+            serde_json::from_value(serde_json::json!({
+                "org": org, "name": name, "version": "1.0.0", "sha256": "0".repeat(64),
+                "size": 1, "format": "tar.gz", "vcs_tag": "1.0.0", "download_url": "",
+                "published_at": "2026-12-31T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        for (org, name) in [
+            ("npm", "../../etc"),
+            ("npm", "a/../b"),
+            ("acme", "../../etc"),
+            ("acme", "@types/node"),
+            ("..", "http"),
+            ("", "http"),
+        ] {
+            let error = version(org, name).folder_name().unwrap_err().to_string();
+            assert!(error.contains("refusing to use it"), "{error}");
+        }
+        for key in ["npm/@types/node", "acme/http", "crates-io/serde_json"] {
+            let (org, wire) = split(key).unwrap();
+            let name = key.split_once('/').unwrap().1;
+            assert_eq!(version(org, name).folder_name().unwrap(), folder(&wire));
+        }
+        assert_eq!(folder("net.http"), "net.http");
+    }
+
+    #[test]
+    fn every_kind_splits_and_joins() {
         for (key, org, name) in [
             ("acme/http-cli", "acme", "http-cli"),
             ("@acme.net.http_cli", "acme", "net.http_cli"),
+            ("npm/left-pad", "npm", "left-pad"),
+            ("npm/@types/node", "npm", "z1_QHR5cGVzL25vZGU"),
+            ("cran/data.table", "cran", "z1_ZGF0YS50YWJsZQ"),
         ] {
-            assert_eq!(split(key), Some((org, name)));
+            assert_eq!(split(key), Some((org, name.into())));
             assert_eq!(join(org, name), key);
         }
     }
@@ -163,6 +243,8 @@ mod tests {
             ("acme/http@^1.2", "acme/http", Some("^1.2")),
             ("@acme.net.http", "@acme.net.http", None),
             ("@acme.net.http@ 1.0.0", "@acme.net.http", Some("1.0.0")),
+            ("npm/@types/node", "npm/@types/node", None),
+            ("npm/@types/node@^22", "npm/@types/node", Some("^22")),
         ] {
             assert_eq!(parse_spec(spec).unwrap(), (key, requirement));
         }
@@ -187,6 +269,12 @@ mod tests {
             "../x",
             "@Acme.net.http",
             "@acme.'n.t'.http",
+            "acme/@types/node",
+            "npm/../node",
+            "npm/z1_QHR5cGVzL25vZGU",
+            "npm/foo/bar",
+            "maven/guava",
+            "pypi/foo_bar",
             "",
         ] {
             assert_eq!(split(key), None, "{key}");

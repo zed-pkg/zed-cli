@@ -421,7 +421,9 @@ fn parse_install_specs(specs: &[String]) -> Result<Vec<(String, String)>> {
 
 fn profile_root(cfg: &Config, key: &str) -> Result<PathBuf> {
     let (org, name) = crate::names::parse(key)?;
-    Ok(profiles_root(cfg).join(org).join(name))
+    Ok(profiles_root(cfg)
+        .join(org)
+        .join(&*crate::names::folder(&name)))
 }
 
 fn install(cfg: &Config, bin_dir: &Path, options: GlobalInstallArgs) -> Result<i32> {

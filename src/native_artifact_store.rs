@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
+use zed_interfaces::other_registry::decode_other_registry_name;
 use zed_interfaces::paths::STORE_PKG_DIR;
 use zed_interfaces::registry::VersionMetadata;
 use zed_lock::{LockClass, LockManager, LockRequest};
@@ -37,6 +38,15 @@ pub enum NativeArtifactLayout {
     ArchiveRoot,
 }
 
+/// What to do with the folder that an archive keeps its files in.
+enum ArchiveRoot {
+    Keep,
+    /// Leave out the top folder if it is the only one.
+    StripSingle,
+    /// Leave out exactly this folder, which every file must be in.
+    Strip(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeArtifactResult {
     pub package_dir: PathBuf,
@@ -50,7 +60,7 @@ pub(crate) fn add_native_artifact(
     archive: &Path,
     expected_sha256: &str,
 ) -> Result<NativeArtifactResult> {
-    add_native_archive_artifact(store, archive, expected_sha256, true)
+    add_native_archive_artifact(store, archive, expected_sha256, ArchiveRoot::StripSingle)
 }
 
 /// Materialize an artifact only after the caller has classified its exact
@@ -71,22 +81,34 @@ pub(crate) fn add_audited_native_artifact(
             add_native_file_artifact(store, archive, metadata, "jar")?
         }
         NativeArtifactSource::NuGet => {
-            add_native_archive_artifact(store, archive, &metadata.sha256, false)?.package_dir
+            add_native_archive_artifact(store, archive, &metadata.sha256, ArchiveRoot::Keep)?
+                .package_dir
         }
         NativeArtifactSource::PyPi => {
-            let strip_single_root = metadata.download_url.ends_with(".tar.gz");
-            add_native_archive_artifact(store, archive, &metadata.sha256, strip_single_root)?
-                .package_dir
+            let root = if metadata.download_url.ends_with(".tar.gz") {
+                ArchiveRoot::StripSingle
+            } else {
+                ArchiveRoot::Keep
+            };
+            add_native_archive_artifact(store, archive, &metadata.sha256, root)?.package_dir
         }
         NativeArtifactSource::Npm
         | NativeArtifactSource::CratesIo
-        | NativeArtifactSource::GoProxy
         | NativeArtifactSource::Hackage
         | NativeArtifactSource::Cpan
         | NativeArtifactSource::Cran
         | NativeArtifactSource::Jsr
         | NativeArtifactSource::PackagistGithub => {
-            add_native_archive_artifact(store, archive, &metadata.sha256, true)?.package_dir
+            add_native_archive_artifact(store, archive, &metadata.sha256, ArchiveRoot::StripSingle)?
+                .package_dir
+        }
+        NativeArtifactSource::GoProxy => {
+            // Go puts every file below `<module>@<version>/`, and the module
+            // name has slashes of its own.
+            let module = decode_other_registry_name(&metadata.wire_name())
+                .unwrap_or_else(|| metadata.wire_name().to_string());
+            let root = ArchiveRoot::Strip(format!("{module}@{}", metadata.version));
+            add_native_archive_artifact(store, archive, &metadata.sha256, root)?.package_dir
         }
         NativeArtifactSource::TerraformModule => {
             // The address ends in the full commit id, and GitHub writes the
@@ -100,7 +122,8 @@ pub(crate) fn add_audited_native_artifact(
                     packed.as_deref().unwrap_or("(none given)")
                 );
             }
-            add_native_archive_artifact(store, archive, &metadata.sha256, true)?.package_dir
+            add_native_archive_artifact(store, archive, &metadata.sha256, ArchiveRoot::StripSingle)?
+                .package_dir
         }
     };
     Ok(package_dir)
@@ -110,7 +133,7 @@ fn add_native_archive_artifact(
     store: &Store,
     archive: &Path,
     expected_sha256: &str,
-    strip_single_root: bool,
+    root: ArchiveRoot,
 ) -> Result<NativeArtifactResult> {
     require_sha256(expected_sha256)?;
     verify_sha256(archive, expected_sha256)?;
@@ -154,7 +177,7 @@ fn add_native_archive_artifact(
     fs::create_dir(&raw)?;
 
     let stats = extract_native_archive(archive, &raw)?;
-    let layout = normalize_root(&raw, staging.path(), strip_single_root)?;
+    let layout = normalize_root(&raw, staging.path(), &root)?;
     let package_dir = staging.path().join(STORE_PKG_DIR);
     if !package_dir.is_dir() {
         bail!("native artifact normalization did not produce `{STORE_PKG_DIR}/`");
@@ -224,13 +247,14 @@ fn add_native_file_artifact(
     let package_dir = staging.path().join(STORE_PKG_DIR);
     fs::create_dir(&package_dir)?;
 
-    let filename = format!(
-        "{}-{}.{}",
-        metadata.wire_name(),
-        metadata.version,
-        extension
-    );
-    if filename.contains('/') || filename.contains('\\') {
+    // The name the registry gives the file, such as `commons-lang3-3.14.0.jar`.
+    // Build tools read the version from it.
+    let filename = metadata.download_url.rsplit('/').next().unwrap_or("");
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "._+-".contains(c);
+    if filename.starts_with('.')
+        || !filename.chars().all(is_plain)
+        || !filename.ends_with(&format!(".{extension}"))
+    {
         bail!("native file artifact produced an unsafe filename");
     }
     fs::copy(archive, package_dir.join(filename))?;
@@ -447,11 +471,12 @@ fn extract_zip<R: Read + Seek>(reader: R, destination: &Path) -> Result<Extracti
     })
 }
 
-fn normalize_root(
-    raw: &Path,
-    staging: &Path,
-    strip_single_root: bool,
-) -> Result<NativeArtifactLayout> {
+fn normalize_root(raw: &Path, staging: &Path, root: &ArchiveRoot) -> Result<NativeArtifactLayout> {
+    if let ArchiveRoot::Strip(root) = root {
+        strip_known_root(raw, root)?;
+        fs::rename(raw, staging.join(STORE_PKG_DIR))?;
+        return Ok(NativeArtifactLayout::SingleRoot);
+    }
     let mut top_level = fs::read_dir(raw)?
         .map(|entry| entry.map(|value| value.path()))
         .collect::<std::io::Result<Vec<_>>>()?;
@@ -473,7 +498,7 @@ fn normalize_root(
     let package = staging.join(STORE_PKG_DIR);
     fs::create_dir(&package)?;
 
-    if strip_single_root && top_level.len() == 1 && top_level[0].is_dir() {
+    if matches!(root, ArchiveRoot::StripSingle) && top_level.len() == 1 && top_level[0].is_dir() {
         move_directory_contents(&top_level[0], &package)?;
         return Ok(NativeArtifactLayout::SingleRoot);
     }
@@ -485,6 +510,28 @@ fn normalize_root(
         fs::rename(&path, package.join(name))?;
     }
     Ok(NativeArtifactLayout::ArchiveRoot)
+}
+
+/// Moves what is below `root` up to `raw`. Anything beside that folder means
+/// the archive isn't the package it should be.
+fn strip_known_root(raw: &Path, root: &str) -> Result<()> {
+    let root = safe_relative_path(Path::new(root))?;
+    let mut folder = raw.to_path_buf();
+    for part in root.components() {
+        let names = fs::read_dir(&folder)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        if names != [part.as_os_str()] {
+            bail!("the archive has files outside `{}`", root.display());
+        }
+        folder.push(part);
+    }
+    // Moved out first: the package may hold a folder named like the root.
+    let inner = raw.with_file_name("inner");
+    fs::rename(&folder, &inner)?;
+    fs::remove_dir_all(raw)?;
+    fs::rename(&inner, raw)?;
+    Ok(())
 }
 
 fn move_directory_contents(source: &Path, destination: &Path) -> Result<()> {
@@ -558,6 +605,8 @@ fn touch_last_used(store: &Store, sha256: &str) {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
+
+    use zed_interfaces::other_registry::encode_other_registry_name;
 
     use super::*;
 
@@ -886,6 +935,30 @@ mod tests {
     }
 
     #[test]
+    fn a_go_module_loses_exactly_its_own_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("module.zip");
+        let add = |files: &[(&str, &[u8])]| {
+            write_zip(&archive, files);
+            let meta = metadata(
+                "https://proxy.golang.org/example.com/!acme/demo/@v/v1.0.0.zip",
+                &encode_other_registry_name("example.com/Acme/demo").unwrap(),
+                "v1.0.0",
+                digest(&archive),
+            );
+            let store = Store::new(&temp.path().join("home"));
+            add_audited_native_artifact(&store, &archive, &meta, NativeArtifactSource::GoProxy)
+        };
+        // The module's only folder stays, whatever its name.
+        let inner = "example.com/Acme/demo@v1.0.0/example.com/demo.go";
+        let package = add(&[(inner, b"package demo")]).unwrap();
+        assert!(package.join("example.com/demo.go").is_file());
+
+        assert!(add(&[(inner, b"a"), ("example.com/other.go", b"b")]).is_err());
+        assert!(add(&[("example.com/Acme/demo@v1.0.1/demo.go", b"c")]).is_err());
+    }
+
+    #[test]
     fn audited_maven_keeps_jar_as_file() {
         let temp = tempfile::tempdir().unwrap();
         let archive = temp.path().join("demo.jar");
@@ -899,7 +972,7 @@ mod tests {
         let sha = digest(&archive);
         let meta = metadata(
             "https://repo1.maven.org/maven2/com/acme/demo/1.0.0/demo-1.0.0.jar",
-            "demo",
+            &encode_other_registry_name("com.acme:demo").unwrap(),
             "1.0.0",
             sha,
         );

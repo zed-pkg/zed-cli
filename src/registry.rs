@@ -1115,17 +1115,45 @@ impl HttpRegistry {
     }
 }
 
+/// The registry answers with the encoded name of another registry's package.
+fn use_exact_name(name: &mut String) {
+    if let Some(exact) = zed_interfaces::other_registry::decode_other_registry_name(name) {
+        *name = exact;
+    }
+}
+
+/// Some registries answer to several spellings of a name. A pin or a block on
+/// one of them must not miss the package, so take only the one asked for.
+fn check_same_package(answer: &impl Named, org: &str, name: &str) -> Result<()> {
+    if !answer.is(org, name) {
+        bail!(
+            "asked for `{}`, and the registry answered with `{}`; refusing it",
+            crate::names::join(org, name),
+            answer.key()
+        );
+    }
+    Ok(())
+}
+
 impl Registry for HttpRegistry {
     fn get_package(&self, org: &str, name: &str) -> Result<PackageMetadata> {
-        self.shared
+        let mut package = self
+            .shared
             .get_package(org, name)
-            .map_err(anyhow::Error::new)
+            .map_err(anyhow::Error::new)?;
+        use_exact_name(&mut package.name);
+        check_same_package(&package, org, name)?;
+        Ok(package)
     }
 
     fn get_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata> {
-        self.shared
+        let mut version = self
+            .shared
             .get_version(org, name, version)
-            .map_err(anyhow::Error::new)
+            .map_err(anyhow::Error::new)?;
+        use_exact_name(&mut version.name);
+        check_same_package(&version, org, name)?;
+        Ok(version)
     }
 
     fn download(&self, version: &VersionMetadata, dest: &Path) -> Result<()> {
