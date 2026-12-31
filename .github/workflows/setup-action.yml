@@ -1,0 +1,57 @@
+name: setup action
+
+on:
+  pull_request:
+    paths:
+      - action.yml
+      - scripts/setup-action.sh
+      - .github/workflows/setup-action.yml
+  push:
+    branches: [main]
+    paths:
+      - action.yml
+      - scripts/setup-action.sh
+      - .github/workflows/setup-action.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setup-action-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install a chosen release
+        uses: ./
+        with:
+          version: v0.3.0
+      - run: test "$(zed --version)" = "zed 0.3.0"
+      - name: Install the newest release
+        id: newest
+        uses: ./
+      - env:
+          TAG: ${{ steps.newest.outputs.version }}
+        run: test "$(zed --version)" = "zed ${TAG#v}"
+      - name: Refuse something that is not a release tag
+        id: refused
+        continue-on-error: true
+        uses: ./
+        with:
+          version: ../main
+      - if: steps.refused.outcome != 'failure'
+        run: exit 1

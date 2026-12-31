@@ -1,0 +1,18 @@
+name: Set up zed
+description: Put a checksum-verified release of the zed package manager on PATH.
+inputs:
+  version:
+    description: Release tag such as v0.3.0. Empty means the newest release.
+    default: ""
+outputs:
+  version:
+    description: The release tag that was installed.
+    value: ${{ steps.setup.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - id: setup
+      shell: bash
+      env:
+        ZED_SETUP_VERSION: ${{ inputs.version }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/setup-action.sh"

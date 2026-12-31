@@ -522,6 +522,30 @@ pub enum Cmd {
         )]
         local_registry: LocalRegistryMode,
     },
+    /// Install exactly what .zpkg.lock pins, for automated builds and
+    /// containers. Checks both files first, never changes them, and copies
+    /// packages into the project so it can be moved between container stages.
+    Ci {
+        #[arg(long, value_enum, env = "ZED_PKG_INSTALL_MODE", default_value = "copy")]
+        install_mode: InstallMode,
+        /// Run dependencies' [build] commands
+        #[arg(
+            long,
+            env = "ZED_PKG_ALLOW_BUILD",
+            num_args = 0..=1,
+            default_missing_value = "true",
+            default_value = "false",
+            value_parser = clap::builder::BoolishValueParser::new(),
+            action = clap::ArgAction::Set
+        )]
+        allow_build: bool,
+        /// Install host-native prerequisites declared by packages
+        #[arg(long, env = "ZED_PKG_ALLOW_NATIVE_DEPS")]
+        allow_native_deps: bool,
+        /// Run package-authored pre-install and post-install commands
+        #[arg(long, env = "ZED_PKG_ALLOW_INSTALL_HOOKS")]
+        allow_install_hooks: bool,
+    },
     /// Remove installed dependency trees while retaining .zpkg.toml and
     /// .zpkg.lock so `zed install --frozen` can restore them exactly.
     #[command(alias = "un")]

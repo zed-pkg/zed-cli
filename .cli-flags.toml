@@ -462,6 +462,9 @@ help = "Authority of `zed local` registrations over resolution: off, auto, prefe
 [commands.overtake]
 help = "Adopt Git submodule packages into .zpkg.toml and .zpkg.lock."
 
+[commands.ci]
+help = "Install exactly what .zpkg.lock pins, for automated builds and containers."
+
 [commands.uninstall]
 aliases = ["un"]
 help = "Remove materialized dependencies while retaining the lockfile."
