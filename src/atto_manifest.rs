@@ -272,12 +272,105 @@ pub(crate) fn publish_text(dir: &Path) -> Result<Option<String>> {
     package.to_zed(dependencies, BTreeMap::new()).map(Some)
 }
 
+/// The manifest as it is published: a dependency with a path and a version
+/// keeps only the version, because the path means nothing elsewhere. None when
+/// there is nothing to change, so that other manifests keep their exact text.
+pub(crate) fn without_paths(text: &str) -> Result<Option<String>> {
+    let mut document: Table = toml::from_str(text)?;
+    let mut changed = false;
+    if let Some(dependencies) = document
+        .get_mut("dependencies")
+        .and_then(Value::as_table_mut)
+    {
+        for (_, dependency) in dependencies.iter_mut() {
+            if let Some(table) = dependency.as_table_mut() {
+                changed |= table.remove("path").is_some();
+            }
+        }
+    }
+    changed
+        .then(|| toml::to_string(&document).context("rewriting the published manifest"))
+        .transpose()
+}
+
 /// What other packages can import from the library in this folder.
 pub(crate) fn public_namespaces(dir: &Path) -> Result<Vec<String>> {
     if authority(dir) != Some(LIBRARY_FILE) {
         return Ok(Vec::new());
     }
     Ok(read_library(dir)?.namespaces)
+}
+
+/// What `.atto.lock` must cover for the packages of one folder.
+#[derive(Default)]
+pub(crate) struct LockRequest {
+    /// Every package of the folder as `name@version`, sorted, with commas.
+    pub(crate) root: String,
+    /// The packages that must come from the lock.
+    pub(crate) wanted: Vec<Wanted>,
+}
+
+/// One version dependency, and the package that asks for it.
+#[derive(Clone)]
+pub(crate) struct Wanted {
+    pub(crate) by: String,
+    pub(crate) name: String,
+    /// In Zed's spelling, such as `=1.4.2`.
+    pub(crate) requirement: String,
+}
+
+/// An installed library as the compilers read it.
+pub(crate) struct Library {
+    pub(crate) name: String,
+    pub(crate) version: String,
+    /// Exact versions, by package name.
+    pub(crate) dependencies: BTreeMap<String, String>,
+}
+
+/// None when the folder has no Atto manifest.
+pub(crate) fn lock_request(dir: &Path) -> Result<Option<LockRequest>> {
+    let packages = read_packages(dir)?;
+    if packages.is_empty() {
+        return Ok(None);
+    }
+    let mut roots = packages
+        .iter()
+        .map(Package::identity)
+        .collect::<Result<Vec<_>>>()?;
+    roots.sort();
+    let mut wanted: Vec<Wanted> = packages.iter().flat_map(Package::wanted).collect();
+    // A folder used by path is not locked, but what it asks for is.
+    for folder in local_paths(dir, &packages)?.values() {
+        wanted.extend(read_library(&dir.join(folder))?.wanted());
+    }
+    Ok(Some(LockRequest {
+        root: roots.join(","),
+        wanted,
+    }))
+}
+
+/// The library in an installed folder, if a compiler can use it from a lock.
+pub(crate) fn locked_library(dir: &Path) -> Result<Library> {
+    let library = read_library(dir)?;
+    let dependencies = library
+        .dependencies
+        .iter()
+        .map(|(name, dependency)| match dependency {
+            Dependency {
+                version: Some(version),
+                path: None,
+            } => Ok((name.clone(), version.clone())),
+            _ => bail!(
+                "{} uses {name} by path, which a published package cannot do",
+                library.raw_name()
+            ),
+        })
+        .collect::<Result<_>>()?;
+    Ok(Library {
+        name: library.raw_name().to_owned(),
+        version: library.version.clone().unwrap_or_default(),
+        dependencies,
+    })
 }
 
 struct Package {
@@ -325,6 +418,39 @@ impl Dependency {
 }
 
 impl Package {
+    /// The name as the manifest spells it.
+    fn raw_name(&self) -> &str {
+        self.about
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
+    /// `name@version`, as a compiler reads it from this manifest.
+    fn identity(&self) -> Result<String> {
+        let name = self.raw_name();
+        ensure!(
+            split_full(name).is_ok() || split_full(&format!("@a.b.{name}")).is_ok(),
+            "{} calls the package `{name}`; write @org.project.package",
+            self.file
+        );
+        let version = self.version.as_deref().filter(|version| is_exact(version));
+        let version =
+            version.with_context(|| format!("{} needs a version, such as \"1.0.0\"", self.file))?;
+        Ok(format!("{name}@{version}"))
+    }
+
+    fn wanted(&self) -> impl Iterator<Item = Wanted> + '_ {
+        self.dependencies
+            .iter()
+            .filter(|(_, dependency)| dependency.path.is_none())
+            .map(|(name, dependency)| Wanted {
+                by: self.raw_name().to_owned(),
+                name: name.clone(),
+                requirement: dependency.requirement(),
+            })
+    }
+
     fn to_zed(
         &self,
         dependencies: BTreeMap<String, String>,

@@ -214,7 +214,7 @@ fn find_project_root(cwd: &Path) -> Result<PathBuf> {
 
 /// The folder of a package below the modules folder: `acme/http` for the older
 /// two-level name `acme/http`, and `acme/net.http` for `@acme.net.http`.
-fn module_slot(name: &str) -> Option<PathBuf> {
+pub(crate) fn module_slot(name: &str) -> Option<PathBuf> {
     if name.starts_with('@') {
         let name = PackageName::parse(name).ok()?;
         return Some(Path::new(name.org()).join(format!("{}.{}", name.project(), name.package())));
