@@ -420,6 +420,7 @@ fn pack_format_with_ignore_rules(
     format: ArtifactFormat,
     ignore_rules: &[String],
 ) -> Result<PackResult> {
+    crate::atto_manifest::check_name(project, &manifest.full_name())?;
     let excludes = glob_set(&crate::publish_ignore::effective_artifact_excludes(
         manifest,
         ignore_rules,
