@@ -7,9 +7,13 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+const MANIFEST: &str = "[package]\norg = \"acme\"\nname = \"app\"\nversion = \"1.0.0\"\n\n\
+    [package.repository]\nurl = \"https://example.invalid/acme/app\"\n";
+
 struct Project {
     temp: tempfile::TempDir,
     root: PathBuf,
+    helpers: PathBuf,
 }
 
 impl Project {
@@ -18,7 +22,12 @@ impl Project {
         let root = temp.path().join("project");
         fs::create_dir(&root).unwrap();
         fs::create_dir(temp.path().join("outside")).unwrap();
-        let project = Self { temp, root };
+        let helpers = temp.path().join("none");
+        let project = Self {
+            temp,
+            root,
+            helpers,
+        };
         project.write("package.json", "{}");
         project
     }
@@ -71,6 +80,9 @@ impl Project {
             .env("HOME", &home)
             .env("ZED_PKG_HOME", home.join("zed"))
             .env("ZED_PKG_REGISTRY", "http://127.0.0.1:9")
+            .env("PATH", format!("{}:/usr/bin:/bin", self.helpers.display()))
+            .env_remove("IN_NIX_SHELL")
+            .env_remove("__MISE_DIFF")
             .output()
             .unwrap()
     }
@@ -99,6 +111,17 @@ impl Project {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+/// A folder with a program that says `started` and then stops. macOS takes
+/// seconds to check a new program, so the projects of a test share it.
+fn helper(name: &str) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    let script = "#!/bin/sh\ntest \"$1\" = --version || echo started\n";
+    let program = folder.path().join(name);
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    folder
 }
 
 fn is_empty(folder: &Path) -> bool {
@@ -134,9 +157,117 @@ fn a_folder_without_git_needs_an_answer_only_for_what_was_there() {
 fn tools_made_in_a_checkout_need_no_answer() {
     let project = Project::new();
     project.commit();
+    assert!(!project.develop(&[]).status.success(), "no such tool yet");
     project.tool("node_modules/.bin/mytool", "ran");
     project.tool(".zed/dev/cargo/home/bin/other", "ran");
     project.assert_runs(&[]);
+}
+
+#[test]
+fn untracked_tools_from_before_zed_need_an_answer() {
+    let project = Project::new();
+    project.commit();
+    project.tool("node_modules/.bin/mytool", "ran");
+    project.assert_refused("This folder already has tools or settings");
+    project.assert_runs(&["--allow-project-code"]);
+}
+
+#[test]
+fn nix_and_mise_start_only_after_an_answer() {
+    let files = [
+        ("nix", "flake.nix"),
+        ("nix", ".nix/flake.nix"),
+        ("nix", "../flake.nix"),
+        ("mise", "mise.toml"),
+        ("mise", ".mise.toml"),
+    ];
+    let (nix, mise) = (helper("nix"), helper("mise"));
+    for (program, file) in files {
+        for checkout in [false, true] {
+            let mut project = Project::new();
+            project.helpers = if program == "nix" { &nix } else { &mise }.path().into();
+            project.write(file, "");
+            if checkout {
+                project.commit();
+            }
+            let develop = ["develop", "--print-env"];
+            let output = project.zed(&develop);
+            let message = String::from_utf8_lossy(&output.stderr);
+            assert!(message.contains("start nix or mise"), "{file}: {message}");
+            assert!(output.stdout.is_empty(), "{file}");
+            assert!(!project.root.join(".zed").exists());
+
+            let output = project.zed(&["develop", "--print-env", "--allow-project-code"]);
+            assert_eq!(output.stdout, b"started\n", "{file}");
+
+            let never = [
+                "develop",
+                "--print-env",
+                "--nix",
+                "never",
+                "--mise",
+                "never",
+            ];
+            assert!(project.zed(&never).status.success(), "{file}");
+        }
+    }
+}
+
+#[test]
+fn the_question_lists_all_files_of_mise() {
+    let helper = helper("mise");
+    let mut project = Project::new();
+    project.helpers = helper.path().into();
+    for file in [
+        "mise.toml",
+        "mise.local.toml",
+        ".tool-versions",
+        ".mise/tasks/a",
+    ] {
+        project.write(file, "");
+    }
+    let output = project.zed(&["develop", "--print-env"]);
+    let message = String::from_utf8_lossy(&output.stderr);
+    for file in [
+        "mise.toml",
+        "mise.local.toml",
+        ".tool-versions",
+        ".mise/tasks/a",
+    ] {
+        assert!(message.contains(&format!("  {file}\n")), "{message}");
+    }
+}
+
+#[test]
+fn git_settings_of_a_project_start_nothing() {
+    let project = Project::new();
+    project.commit();
+    let marker = project.outside().join("marker");
+    let settings = fs::read_to_string(project.root.join(".git/config")).unwrap();
+    let hook = format!("touch '{}'", marker.display());
+    fs::write(
+        project.root.join(".git/config"),
+        format!("{settings}[core]\n\tfsmonitor = \"{hook}; false\"\n"),
+    )
+    .unwrap();
+    let _ = project.develop(&[]);
+    assert!(!marker.exists());
+}
+
+#[test]
+fn the_lock_file_is_not_written_through_a_link() {
+    let project = Project::new();
+    let target = project.outside().join("file");
+    fs::write(&target, "mine").unwrap();
+    project.write(".zpkg.toml", MANIFEST);
+    fs::create_dir(project.root.join(".zed")).unwrap();
+    symlink(&target, project.root.join(".zed/operation.lock")).unwrap();
+    for arguments in [&["install"][..], &["add", "acme/widget"][..]] {
+        let output = project.zed(arguments);
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(message.contains("is a link"), "{arguments:?}: {message}");
+        assert_eq!(fs::read(&target).unwrap(), b"mine");
+    }
 }
 
 #[test]
@@ -198,11 +329,7 @@ fn an_installed_package_index_is_not_written_through_a_link() {
     let project = Project::new();
     let target = project.outside().join("file");
     fs::write(&target, "mine").unwrap();
-    project.write(
-        ".zpkg.toml",
-        "[package]\norg = \"acme\"\nname = \"app\"\nversion = \"1.0.0\"\n\n\
-         [package.repository]\nurl = \"https://example.invalid/acme/app\"\n",
-    );
+    project.write(".zpkg.toml", MANIFEST);
     fs::create_dir(project.root.join(".zed")).unwrap();
     symlink(&target, project.root.join(".zed/paths.json")).unwrap();
     let output = project.zed(&["install"]);

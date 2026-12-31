@@ -4,14 +4,14 @@
 //! generated settings from `.zed/`. That is fine for files this computer made,
 //! but a project can also bring them along, so zed asks before it uses those.
 //!
-//! In a Git checkout, tracked files came with the project. In any other folder
-//! zed can't tell, so everything did, unless zed made `.zed/` there itself. It
+//! In a Git checkout, tracked files came with the project. For all other files
+//! zed can't tell, so they did too, unless zed made `.zed/` there itself. It
 //! then left a random token in it and a copy of the token in the zed home.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -111,33 +111,49 @@ pub struct Approved {
     tracked: bool,
 }
 
-/// Return only if the files that came with the project may be used.
-pub fn approve_develop(project: &Path, venv: &Path) -> Result<Approved> {
-    ensure_real_folder(project)?;
-    if let Some(tracked) = tracked_files(project) {
-        // Reading everything is only worth it if the answer can depend on it.
-        if project_code::allowed_everywhere() {
-            return Ok(Approved { tracked: false });
-        }
-        let code = tracked_code(project, venv, &tracked)?;
-        project_code::ensure_answered(project, &code, &Question::DEVELOP)?;
-        return Ok(Approved { tracked: true });
-    }
+/// A file or folder that `zed develop` starts nix or mise with. It can be in a
+/// folder above the project.
+pub struct StartFile {
+    pub folder: PathBuf,
+    pub name: PathBuf,
+}
 
-    let present = present_inputs(project, Some(venv));
-    if !present.is_empty() && !made_here(project) {
-        let mut code = ProjectCode::default();
-        for input in present {
-            code.add(input, &[]);
-        }
-        project_code::ensure_answered(project, &code, &Question::UNPACKED)?;
-        if project_code::allowed_everywhere() {
-            return Ok(Approved { tracked: false });
-        }
-        remember_origin(project, &project_code::home()?)?;
+/// Return only if the files that came with the project may be used.
+pub fn approve_develop(project: &Path, venv: &Path, start_files: &[StartFile]) -> Result<Approved> {
+    ensure_real_folder(project)?;
+    // Reading everything is only worth it if the answer can depend on it.
+    if project_code::allowed_everywhere() {
+        start(project);
+        return Ok(Approved { tracked: false });
     }
-    start(project);
-    Ok(Approved { tracked: false })
+    let code = start_code(project, start_files)?;
+    project_code::ensure_answered(project, &code, &Question::START)?;
+
+    let tracked = tracked_files(project).unwrap_or_default();
+    let code = tracked_code(project, venv, &tracked)?;
+    project_code::ensure_answered(project, &code, &Question::DEVELOP)?;
+
+    if !made_here(project) {
+        let mut code = ProjectCode::default();
+        let known: BTreeSet<&Path> = tracked.iter().map(PathBuf::as_path).collect();
+        for input in present_inputs(project, Some(venv)) {
+            if holds_untracked(project, Path::new(&input), &known) {
+                code.add(input, &[]);
+            }
+        }
+        if code.is_empty() {
+            // Best effort, like `start`.
+            if let Ok(home) = project_code::home() {
+                let _ = remember_origin(project, &home);
+            }
+        } else {
+            project_code::ensure_answered(project, &code, &Question::UNPACKED)?;
+            remember_origin(project, &project_code::home()?)?;
+        }
+    }
+    Ok(Approved {
+        tracked: !tracked.is_empty(),
+    })
 }
 
 impl Approved {
@@ -191,6 +207,28 @@ fn holds_a_file(path: &Path) -> bool {
     })
 }
 
+/// Whether an input has a file that neither Git nor a tracked folder accounts for.
+fn holds_untracked(project: &Path, relative: &Path, tracked: &BTreeSet<&Path>) -> bool {
+    if relative.ancestors().any(|part| tracked.contains(part)) {
+        return false;
+    }
+    let path = project.join(relative);
+    let Ok(metadata) = fs::symlink_metadata(&path) else {
+        return false;
+    };
+    if !metadata.is_dir() {
+        return true;
+    }
+    // A folder that can't be read counts as one with files in it.
+    fs::read_dir(&path).map_or(true, |mut entries| {
+        entries.any(|entry| {
+            entry.map_or(true, |entry| {
+                holds_untracked(project, &relative.join(entry.file_name()), tracked)
+            })
+        })
+    })
+}
+
 fn origin_record(project: &Path, home: &Path) -> Result<PathBuf> {
     let project = fs::canonicalize(project)
         .with_context(|| format!("resolving project root {}", project.display()))?;
@@ -219,8 +257,21 @@ fn remember_origin(project: &Path, home: &Path) -> Result<()> {
 }
 
 /// The tracked files below `project`, or `None` if this isn't a checkout with
-/// files in it or Git can't be asked.
+/// files in it or Git can't be asked. A folder can stand for the files in it.
 fn tracked_files(project: &Path) -> Option<Vec<PathBuf>> {
+    // Older versions of Git don't have `--sparse`.
+    let listed = list_files(project, &["--sparse"]).or_else(|| list_files(project, &[]))?;
+    let files: Vec<PathBuf> = listed
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| PathBuf::from(os_string(name)))
+        .collect();
+    (!files.is_empty()).then_some(files)
+}
+
+/// Ask Git without letting the settings of the checkout start a program or
+/// fetch anything.
+fn list_files(project: &Path, options: &[&str]) -> Option<Vec<u8>> {
     let mut command = Command::new("git");
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
@@ -230,20 +281,14 @@ fn tracked_files(project: &Path) -> Option<Vec<PathBuf>> {
     let output = command
         .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath="])
         .args(["ls-files", "-z"])
+        .args(options)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "none")
         .current_dir(project)
         .stdin(Stdio::null())
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let files: Vec<PathBuf> = output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty())
-        .map(|name| PathBuf::from(os_string(name)))
-        .collect();
-    (!files.is_empty()).then_some(files)
+    output.status.success().then_some(output.stdout)
 }
 
 #[cfg(unix)]
@@ -274,40 +319,48 @@ fn tracked_code(project: &Path, venv: &Path, tracked: &[PathBuf]) -> Result<Proj
 
     let mut scan = Scan::default();
     for path in &brought {
-        scan.add(project, path)?;
+        scan.add_from(project, path, "")?;
     }
-    let mut code = ProjectCode::default();
-    let total = scan.entries.len();
-    for (index, (label, contents)) in scan.entries.into_iter().enumerate() {
-        if index < MAX_LISTED {
-            code.add(label, &[&contents]);
+    Ok(scan.into_code())
+}
+
+fn start_code(project: &Path, files: &[StartFile]) -> Result<ProjectCode> {
+    let mut scan = Scan::default();
+    for file in files {
+        let prefix = if file.folder == project {
+            String::new()
         } else {
-            code.add_hidden(&label, &contents);
-        }
+            format!("{}/", portable(&file.folder).trim_end_matches('/'))
+        };
+        scan.add_from(&file.folder, &file.name, &prefix)?;
     }
-    if total > MAX_LISTED {
-        code.add(format!("and {} more", total - MAX_LISTED), &[]);
-    }
-    Ok(code)
+    Ok(scan.into_code())
 }
 
 #[derive(Default)]
 struct Scan {
     /// What to show, and what the answer is for.
     entries: Vec<(String, Vec<u8>)>,
+    /// Folders that were read, so that links can't lead in a circle.
+    folders: BTreeSet<PathBuf>,
+    seen: usize,
     bytes: u64,
 }
 
 impl Scan {
-    /// Add a file, or everything in a folder, also behind a link.
-    fn add(&mut self, project: &Path, relative: &Path) -> Result<()> {
-        ensure!(
-            self.entries.len() < MAX_FILES && self.bytes <= MAX_BYTES,
-            "this project brings too many tools for zed to check; read them, then pass \
-             --allow-project-code"
-        );
-        let path = project.join(relative);
-        let shown = portable(relative);
+    /// Add a file, or everything in a folder. Links are followed, but not out
+    /// of `root`.
+    fn add_from(&mut self, root: &Path, relative: &Path, prefix: &str) -> Result<()> {
+        let real_root =
+            fs::canonicalize(root).with_context(|| format!("resolving {}", root.display()))?;
+        self.add(&real_root, relative, prefix)
+    }
+
+    fn add(&mut self, root: &Path, relative: &Path, prefix: &str) -> Result<()> {
+        self.seen += 1;
+        self.check_size()?;
+        let path = root.join(relative);
+        let shown = format!("{prefix}{}", portable(relative));
         let Ok(metadata) = fs::symlink_metadata(&path) else {
             // Tracked, but not in this folder now.
             return Ok(());
@@ -319,11 +372,23 @@ impl Scan {
                 target.as_os_str().as_encoded_bytes().to_vec(),
             ));
         }
-        let Ok(metadata) = fs::metadata(&path) else {
+        let Ok(real) = fs::canonicalize(&path) else {
+            // A link to nothing.
             return Ok(());
         };
+        ensure!(
+            real.starts_with(root),
+            "{} leads out of {}, where zed can't check it; read it, then pass \
+             --allow-project-code",
+            path.display(),
+            root.display()
+        );
+        let metadata = fs::metadata(&real).with_context(|| format!("reading {shown}"))?;
         if metadata.is_dir() {
-            let mut names = fs::read_dir(&path)
+            if !self.folders.insert(real.clone()) {
+                return Ok(());
+            }
+            let mut names = fs::read_dir(&real)
                 .and_then(|entries| {
                     entries
                         .map(|entry| entry.map(|entry| entry.file_name()))
@@ -332,17 +397,47 @@ impl Scan {
                 .with_context(|| format!("reading {}", path.display()))?;
             names.sort();
             for name in names {
-                self.add(project, &relative.join(name))?;
+                self.add(root, &relative.join(name), prefix)?;
             }
-        } else if metadata.is_file() {
-            let mut hasher = Sha256::new();
-            let mut file =
-                File::open(&path).with_context(|| format!("reading {}", path.display()))?;
-            self.bytes += io::copy(&mut file, &mut hasher)
-                .with_context(|| format!("reading {}", path.display()))?;
-            self.entries.push((shown, hasher.finalize().to_vec()));
+            return Ok(());
         }
+        ensure!(
+            metadata.is_file(),
+            "{} is not a regular file or folder",
+            path.display()
+        );
+        let mut hasher = Sha256::new();
+        let file = File::open(&real).with_context(|| format!("reading {}", path.display()))?;
+        self.bytes += io::copy(&mut file.take(MAX_BYTES + 1 - self.bytes), &mut hasher)
+            .with_context(|| format!("reading {}", path.display()))?;
+        self.check_size()?;
+        self.entries.push((shown, hasher.finalize().to_vec()));
         Ok(())
+    }
+
+    fn check_size(&self) -> Result<()> {
+        ensure!(
+            self.seen <= MAX_FILES && self.bytes <= MAX_BYTES,
+            "this project brings too many files for zed to check; read them, then pass \
+             --allow-project-code"
+        );
+        Ok(())
+    }
+
+    fn into_code(self) -> ProjectCode {
+        let mut code = ProjectCode::default();
+        let total = self.entries.len();
+        for (index, (label, contents)) in self.entries.into_iter().enumerate() {
+            if index < MAX_LISTED {
+                code.add(label, &[&contents]);
+            } else {
+                code.add_hidden(&label, &contents);
+            }
+        }
+        if total > MAX_LISTED {
+            code.add(format!("and {} more", total - MAX_LISTED), &[]);
+        }
+        code
     }
 }
 
@@ -395,6 +490,56 @@ mod tests {
             [".zed/dev/bin/a"]
         );
         assert!(items(project.path(), &["src/main.rs", ".zed/device"]).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_read_inside_the_project_only() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        write(&temp.path().join("secret"), "x");
+        write(&project.join("tools/a"), "x");
+        write(&project.join(".zed/keep"), "x");
+        symlink("../tools", project.join(".zed/tools")).unwrap();
+        // A circle.
+        symlink("..", project.join("tools/up")).unwrap();
+        let found = items(&project, &[".zed/tools"]);
+        assert_eq!(found[0], ".zed/tools -> ../tools");
+        assert!(found.contains(&".zed/tools/a".to_string()), "{found:?}");
+        assert!(found.len() < 10, "{found:?}");
+
+        for target in ["../../secret", "/"] {
+            fs::remove_file(project.join(".zed/tools")).unwrap();
+            symlink(target, project.join(".zed/tools")).unwrap();
+            let tracked = [PathBuf::from(".zed/tools")];
+            let error = tracked_code(&project, Path::new(".venv"), &tracked).unwrap_err();
+            assert!(error.to_string().contains("leads out of"), "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn other_kinds_of_files_are_refused() {
+        let project = tempfile::tempdir().unwrap();
+        write(&project.path().join(".zed/tools/a"), "x");
+        let socket = project.path().join(".zed/tools/s");
+        let _socket = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        let tracked = [PathBuf::from(".zed/tools")];
+        let error = tracked_code(project.path(), Path::new(".venv"), &tracked).unwrap_err();
+        assert!(error.to_string().contains("not a regular file"), "{error}");
+    }
+
+    #[test]
+    fn a_folder_that_git_lists_covers_its_files() {
+        let project = tempfile::tempdir().unwrap();
+        write(&project.path().join(".zed/tools/a"), "x");
+        assert_eq!(items(project.path(), &[".zed/"]), [".zed/tools/a"]);
+        let tracked = PathBuf::from(".zed/");
+        let known = BTreeSet::from([tracked.as_path()]);
+        let input = Path::new(".zed/tools");
+        assert!(!holds_untracked(project.path(), input, &known));
+        assert!(holds_untracked(project.path(), input, &BTreeSet::new()));
     }
 
     #[test]
