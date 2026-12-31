@@ -696,7 +696,8 @@ else.
 anything if a file is missing or the two disagree, ignores checkouts registered
 with `zed local`, and doesn't ask questions when there is no terminal. Code from
 packages or from the project runs only when allowed with `--allow-build`,
-`--allow-install-hooks` or `--allow-project-code`. It is newer than release
+`--allow-install-hooks` or `--allow-project-code`. Their environment variables,
+such as `ZED_PKG_ALLOW_BUILD=1`, count too. It is newer than release
 0.3.0; until the next one, use `zed install --frozen --install-mode copy`.
 
 ## Containers & OCI

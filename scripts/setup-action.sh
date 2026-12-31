@@ -26,7 +26,7 @@ if [[ -z "$tag" ]]; then
   tag="${latest##*/}"
 fi
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
-  fail "'$tag' is not a release tag such as v0.3.0"
+  fail "$(printf '%q' "$tag") is not a release tag such as v0.3.0"
 
 temp="${RUNNER_TEMP//\\//}"
 work="$(mktemp -d "$temp/zed-setup.XXXXXX")"

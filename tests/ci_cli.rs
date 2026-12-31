@@ -164,6 +164,20 @@ fn a_missing_lockfile_stops_before_anything_is_installed() {
 }
 
 #[test]
+fn the_files_are_checked_before_an_unfinished_install_is_touched() {
+    let build = Build::new();
+    fs::remove_file(build.path("app/.zpkg.lock")).unwrap();
+    let staging = build.path("app").join(zed_cli::transaction::STAGING_DIR);
+    let unfinished = staging.join("unfinished");
+    fs::create_dir_all(&unfinished).unwrap();
+    let output = build.zed(&["ci"]);
+    assert!(!output.status.success());
+    let message = stderr(&output);
+    assert!(message.contains("commit both files"), "{message}");
+    assert!(unfinished.is_dir());
+}
+
+#[test]
 fn a_manifest_the_lockfile_does_not_satisfy_is_refused() {
     let build = Build::new();
     fs::write(

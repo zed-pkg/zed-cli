@@ -350,6 +350,8 @@ fn run_configured(mut cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
     if matches!(cli.cmd, Cmd::Ci { .. }) {
         cli.globals.interactive = false;
     }
+    // Before recovery: `zed ci` changes nothing unless both files are fine.
+    let command = zed_cli::ci::into_install(&cwd, cli.cmd)?;
     let cfg = Config::from_globals(&cli.globals)?;
     let git_submodules = cli.globals.git_submodules;
     if cwd.join(zed_cli::transaction::STAGING_DIR).is_dir() {
@@ -363,7 +365,7 @@ fn run_configured(mut cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
             || zed_cli::transaction::recover_pending(&cwd).map(|_| ()),
         )?;
     }
-    match zed_cli::ci::into_install(&cwd, cli.cmd)? {
+    match command {
         Cmd::Ci { .. } => unreachable!("ci becomes an install"),
         Cmd::Attolang { .. } => unreachable!("path export returned before mutable CLI setup"),
         Cmd::Validate { .. } => unreachable!("validation returned before mutable CLI setup"),
