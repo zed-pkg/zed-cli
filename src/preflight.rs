@@ -60,17 +60,14 @@ impl CommandRunner for ProcessRunner {
             spec.registry,
             NativeRegistry::PyPi | NativeRegistry::RubyGems | NativeRegistry::NuGet
         ) {
-            let output = spec
-                .cwd
-                .join(".zed/native-preflight")
-                .join(spec.registry.as_str());
+            let relative = format!(".zed/native-preflight/{}", spec.registry.as_str());
+            let output = crate::project_state::ensure_no_link(&spec.cwd, &relative)?;
             if output.exists() {
                 fs::remove_dir_all(&output).with_context(|| {
                     format!("remove stale native preflight output {}", output.display())
                 })?;
             }
-            fs::create_dir_all(&output)
-                .with_context(|| format!("create native preflight output {}", output.display()))?;
+            crate::project_state::create_folder(&spec.cwd, &relative)?;
         }
         let mut command = Command::new(&spec.program);
         command

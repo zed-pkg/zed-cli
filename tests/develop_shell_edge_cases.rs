@@ -57,6 +57,8 @@ fn clean_command(root: &Path) -> Command {
         command.env_remove(key);
     }
     command.env("ZED_PKG_HOME", root.join(".zed-pkg-home"));
+    // These projects bring their own files; tests/develop_approval_cli.rs asks.
+    command.env("ZED_PKG_ALLOW_PROJECT_CODE", "true");
     command
 }
 

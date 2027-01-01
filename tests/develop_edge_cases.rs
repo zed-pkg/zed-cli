@@ -62,6 +62,8 @@ impl Fixture {
             command.env_remove(key);
         }
         command.env("ZED_PKG_HOME", &self.home);
+        // These projects bring their own files; tests/develop_approval_cli.rs asks.
+        command.env("ZED_PKG_ALLOW_PROJECT_CODE", "true");
         command
     }
 

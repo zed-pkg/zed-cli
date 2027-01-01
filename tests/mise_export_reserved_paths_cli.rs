@@ -62,7 +62,7 @@ fn remove_operation_rendezvous(project: &Path) {
     let unexpected = fs::read_dir(&zed_dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
-        .filter(|name| name != "operation.lock")
+        .filter(|name| name != "operation.lock" && name != "origin")
         .collect::<Vec<_>>();
     assert!(
         unexpected.is_empty(),
@@ -70,6 +70,7 @@ fn remove_operation_rendezvous(project: &Path) {
     );
 
     fs::remove_file(operation_lock).unwrap();
+    let _ = fs::remove_file(zed_dir.join("origin"));
     fs::remove_dir(zed_dir).unwrap();
 }
 

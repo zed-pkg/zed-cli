@@ -27,6 +27,7 @@ use crate::names::Named;
 use crate::native::{self, NativeInstallOutcome, NativeRequirement};
 use crate::native_artifact_source::{is_from_other_registry, is_other_registry};
 use crate::pack::{self, PackResult};
+use crate::project_state::write_file;
 use crate::registry::Registry;
 use crate::store::{Store, human_size, require_sha256};
 use crate::transaction::ProjectTransaction;
@@ -1401,7 +1402,6 @@ fn write_toolchain_wiring(project: &Path, roots: &BTreeMap<Adapter, Vec<PathBuf>
         let mut rel: Vec<String> = paths.iter().map(|p| relative_to(project, p)).collect();
         rel.sort();
         rel.dedup();
-        fs::create_dir_all(&zed_dir)?;
         match adapter {
             Adapter::Go => {
                 // A go.work `use` block is the only non-invasive way to add
@@ -1425,8 +1425,7 @@ fn write_toolchain_wiring(project: &Path, roots: &BTreeMap<Adapter, Vec<PathBuf>
                     doc.push_str(&format!("\t{path}\n"));
                 }
                 doc.push_str(")\n");
-                let path = zed_dir.join("go.work");
-                fs::write(&path, doc)?;
+                let path = write_file(project, ".zed/go.work", doc)?;
                 println!(
                     "wrote {} ({} module(s)); use: GOWORK=\"$(pwd)/.zed/go.work\" go build ...",
                     path.display(),
@@ -1434,8 +1433,7 @@ fn write_toolchain_wiring(project: &Path, roots: &BTreeMap<Adapter, Vec<PathBuf>
                 );
             }
             Adapter::Python => {
-                let path = zed_dir.join("pythonpath");
-                fs::write(&path, format!("{}\n", rel.join(":")))?;
+                let path = write_file(project, ".zed/pythonpath", format!("{}\n", rel.join(":")))?;
                 println!(
                     "wrote {} ({} path(s)); use: PYTHONPATH=\"$(cat .zed/pythonpath)\" python ...",
                     path.display(),
@@ -1495,8 +1493,7 @@ fn write_toolchain_wiring(project: &Path, roots: &BTreeMap<Adapter, Vec<PathBuf>
                         }
                     }
                 }
-                let path = zed_dir.join("cargo-paths.toml");
-                fs::write(&path, doc)?;
+                let path = write_file(project, ".zed/cargo-paths.toml", doc)?;
                 println!(
                     "wrote {} ({} crate(s)); copy or merge into .cargo/config.toml",
                     path.display(),
@@ -1516,8 +1513,7 @@ fn write_toolchain_wiring(project: &Path, roots: &BTreeMap<Adapter, Vec<PathBuf>
                         .unwrap_or_else(|| p.clone());
                     doc.push_str(&format!("{name}:\n  path: {p}\n"));
                 }
-                let path = zed_dir.join("pub-deps.yaml");
-                fs::write(&path, doc)?;
+                let path = write_file(project, ".zed/pub-deps.yaml", doc)?;
                 println!(
                     "wrote {} ({} package(s)); pub needs this merged into pubspec.yaml manually",
                     path.display(),
@@ -1566,9 +1562,11 @@ fn write_paths_index(project: &Path, modules_dir: &str, packages: &[WiredPackage
         "modules_dir": modules_dir,
         "packages": entries,
     });
-    let path = project.join(".zed").join("paths.json");
-    fs::create_dir_all(path.parent().context("paths.json parent")?)?;
-    fs::write(&path, format!("{}\n", serde_json::to_string_pretty(&doc)?))?;
+    write_file(
+        project,
+        ".zed/paths.json",
+        format!("{}\n", serde_json::to_string_pretty(&doc)?),
+    )?;
     Ok(())
 }
 
@@ -2651,9 +2649,7 @@ fn install_locked(
     hoist_bins(&modules, &bins, mode)?;
     if used_java_adapter {
         jars.sort();
-        let classpath_file = project.join(".zed").join("classpath");
-        fs::create_dir_all(classpath_file.parent().context("classpath parent")?)?;
-        fs::write(&classpath_file, jars.join(":") + "\n")?;
+        let classpath_file = write_file(project, ".zed/classpath", jars.join(":") + "\n")?;
         println!(
             "wrote {} ({} jars); use: java -cp \"$(cat .zed/classpath)\" ...",
             classpath_file.display(),
@@ -2665,9 +2661,7 @@ fn install_locked(
         // node_modules/@<org>/<name> links above already resolve, and this
         // NODE_PATH points Node at the zed tree root so `require("<org>/<name>")`
         // works too — set `NODE_PATH="$(cat .zed/node_path)"`.
-        let node_path_file = project.join(".zed").join("node_path");
-        fs::create_dir_all(node_path_file.parent().context("node_path parent")?)?;
-        fs::write(&node_path_file, format!("{modules_dir}\n"))?;
+        let node_path_file = write_file(project, ".zed/node_path", format!("{modules_dir}\n"))?;
         println!(
             "wrote {} ({modules_dir}); use: NODE_PATH=\"$(cat .zed/node_path)\" node ...",
             node_path_file.display()
@@ -2927,9 +2921,7 @@ pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Resul
         if had_java_adapter && !jars.is_empty() {
             jars.sort();
             jars.dedup();
-            let classpath = project.join(".zed").join("classpath");
-            fs::create_dir_all(classpath.parent().context("classpath parent")?)?;
-            fs::write(classpath, jars.join(":") + "\n")?;
+            write_file(project, ".zed/classpath", jars.join(":") + "\n")?;
         }
     }
 

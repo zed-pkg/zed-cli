@@ -41,6 +41,7 @@ pub fn parse_positive_jobs(value: &str) -> std::result::Result<usize, String> {
 
 /// Execute one task command through the shared schema-v2 runtime.
 pub fn execute(root: &Path, plan: Option<&Path>, json: bool, action: TaskAction) -> Result<()> {
+    crate::project_state::ensure_real_folder(root)?;
     let runtime = TaskRuntime::load(root, plan)?;
     match action {
         TaskAction::List { all } => print_list(&runtime, all, json),

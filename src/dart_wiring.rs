@@ -27,7 +27,7 @@ const WIRING_FILE: &str = ".zed/pub-deps.yaml";
 /// is returned. That prevents downstream `dart pub get` invocations from
 /// consuming a syntactically valid but semantically incorrect package map.
 pub(crate) fn rewrite_if_present(project: &Path) -> Result<()> {
-    let wiring = project.join(WIRING_FILE);
+    let wiring = crate::project_state::ensure_no_link(project, WIRING_FILE)?;
     if !wiring.is_file() {
         return Ok(());
     }

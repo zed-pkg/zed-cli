@@ -13,6 +13,26 @@ The command is deliberately a **cross-language environment coordinator**, not a
 replacement for Cargo, npm, pnpm, uv, Go modules, Flutter, mise, Nix, or Zed's
 normal package resolver.
 
+
+## Tools and settings that came with the project
+
+`zed develop` puts folders of the project in front of `PATH`: `.zed/tools`,
+`.zed/dev`, the Python environment, `node_modules/.bin` and installed packages.
+It also reads `.zed/pythonpath`, `.zed/classpath`, `.zed/go.work` and
+`.zed/cargo-paths.toml`. If any of these came with the project, zed lists them
+and asks before it uses them:
+
+- In a Git checkout, that means tracked files. Zed asks again when one changes.
+- In a folder without tracked files, zed can't tell what came with it. It asks
+  once, unless zed itself made `.zed` there before any of these files existed.
+
+Without a terminal, as in CI, zed stops unless `--allow-project-code`
+(`ZED_PKG_ALLOW_PROJECT_CODE=true`) is given. Files that a tool or a package
+manager made in a Git checkout need no answer.
+
+Zed refuses a link in the place of `.zed`, or of a file or folder that it writes
+below it. From `.zed/cargo-paths.toml` it takes only `paths` and `patch`.
+
 ## Startup sequence
 
 1. Select the owning project from `.zpkg.toml`, `.zpkg.lock`, a native language

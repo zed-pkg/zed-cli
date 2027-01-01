@@ -59,6 +59,7 @@ fn print_env(spelling: &str, root: &std::path::Path) -> Output {
     for key in CLEAN_ENV {
         command.env_remove(key);
     }
+    command.env("ZED_PKG_HOME", root.join("zed-home"));
     command.args([
         spelling,
         "--no-install",
