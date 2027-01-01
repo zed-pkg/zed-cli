@@ -1,7 +1,10 @@
 use crate::names::Named;
+use crate::native_artifact_source::is_other_registry;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use semver::{Version, VersionReq};
@@ -115,6 +118,11 @@ pub trait Registry {
     }
     fn get_package(&self, org: &str, name: &str) -> Result<PackageMetadata>;
     fn get_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata>;
+    /// The keys that an org signs with, also those that have ended. Empty when
+    /// it has none, or when this kind of registry knows no keys.
+    fn signing_keys(&self, _org: &str) -> Result<Vec<PublisherKeyV1>> {
+        Ok(Vec::new())
+    }
     fn download(&self, version: &VersionMetadata, dest: &Path) -> Result<()>;
     fn publish(
         &self,
@@ -372,6 +380,9 @@ impl FileRegistry {
         fs::create_dir_all(dest.parent().context("artifacts dir")?)?;
         fs::copy(artifact, &dest)?;
 
+        // A signature covers the time and the mirrors. Without one they are left
+        // out, so that the same package always gives the same files.
+        let signed = Some(meta).filter(|meta| !meta.signatures.is_empty());
         let vm = VersionMetadata {
             org: org.clone(),
             project: crate::names::levels(name).0,
@@ -383,10 +394,12 @@ impl FileRegistry {
             vcs_tag: meta.vcs_tag.clone(),
             vcs_commit: meta.vcs_commit.clone(),
             download_url: file_url_for_path(&dest)?,
-            published_at: "1970-01-01T00:00:00Z".to_string(),
+            published_at: signed
+                .and_then(|meta| meta.published_at.clone())
+                .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string()),
             yanked: false,
-            mirrors: Vec::new(),
-            signatures: Vec::new(),
+            mirrors: signed.map_or_else(Vec::new, |meta| meta.mirrors.clone()),
+            signatures: meta.signatures.clone(),
             registry_received_at: None,
             owner_id: None,
         };
@@ -896,6 +909,8 @@ pub struct HttpRegistry {
     // artifacts, audit reads, and the stricter 1 GiB download path.
     client: reqwest::blocking::Client,
     download_client: reqwest::blocking::Client,
+    /// The signing keys of each org that this client has asked about.
+    keys: Mutex<BTreeMap<String, Vec<PublisherKeyV1>>>,
 }
 
 impl HttpRegistry {
@@ -919,6 +934,7 @@ impl HttpRegistry {
             base,
             shared,
             client: client_for(&parsed).build()?,
+            keys: Mutex::default(),
             download_client: reqwest::blocking::Client::builder()
                 .user_agent(concat!("zed-cli/", env!("CARGO_PKG_VERSION")))
                 .redirect(reqwest::redirect::Policy::custom(move |attempt| {
@@ -976,6 +992,22 @@ impl HttpRegistry {
             .send()?;
         let answer: registry::OrgKeysResponse = Self::check(response)?.json()?;
         Ok(answer.keys)
+    }
+
+    fn unchecked_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata> {
+        let mut version = self
+            .shared
+            .get_version(org, name, version)
+            .map_err(anyhow::Error::new)?;
+        use_exact_name(&mut version.name);
+        check_same_package(&version, org, name)?;
+        Ok(version)
+    }
+
+    fn know_keys(&self, org: &str, keys: Vec<PublisherKeyV1>) {
+        if let Ok(mut known) = self.keys.lock() {
+            known.insert(org.to_owned(), keys);
+        }
     }
 
     /// Replace the signing keys of an organization.
@@ -1153,17 +1185,45 @@ impl Registry for HttpRegistry {
             .map_err(anyhow::Error::new)?;
         use_exact_name(&mut package.name);
         check_same_package(&package, org, name)?;
+        if !is_other_registry(org) {
+            self.know_keys(org, package.signing_keys.clone());
+        }
         Ok(package)
     }
 
+    /// Its hash is compared with the lockfile, so nobody has to vouch for it.
+    fn get_locked_version(&self, locked: &LockedPackage) -> Result<VersionMetadata> {
+        self.unchecked_version(&locked.org, &locked.wire_name(), &locked.version)
+    }
+
     fn get_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata> {
-        let mut version = self
-            .shared
-            .get_version(org, name, version)
-            .map_err(anyhow::Error::new)?;
-        use_exact_name(&mut version.name);
-        check_same_package(&version, org, name)?;
+        let version = self.unchecked_version(org, name, version)?;
+        crate::signature_check::check(&version, &self.signing_keys(org)?)?;
         Ok(version)
+    }
+
+    fn signing_keys(&self, org: &str) -> Result<Vec<PublisherKeyV1>> {
+        if is_other_registry(org) {
+            return Ok(Vec::new());
+        }
+        let known = self
+            .keys
+            .lock()
+            .ok()
+            .and_then(|keys| keys.get(org).cloned());
+        if let Some(keys) = known {
+            return Ok(keys);
+        }
+        let keys = match self.org_keys(org) {
+            Ok(keys) => keys,
+            // A registry that has no keys at all does not know this address.
+            Err(error) if registry_status(&error) == Some(Some(404)) => Vec::new(),
+            Err(error) => {
+                return Err(error.context(format!("asking for the signing keys of {org}")));
+            }
+        };
+        self.know_keys(org, keys.clone());
+        Ok(keys)
     }
 
     fn download(&self, version: &VersionMetadata, dest: &Path) -> Result<()> {
