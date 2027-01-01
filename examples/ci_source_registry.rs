@@ -29,7 +29,10 @@ fn main() -> Result<()> {
             }
         })
         .collect();
-    let manifest = Manifest { targets, ..manifest };
+    let manifest = Manifest {
+        targets,
+        ..manifest
+    };
     let out = root.join("artifacts").join(&commit);
     std::fs::create_dir_all(&out)?;
     for package in pack_all(&source, &manifest, Some(&out))? {
