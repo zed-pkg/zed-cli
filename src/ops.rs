@@ -2653,7 +2653,13 @@ fn install_locked(
         jars.sort();
         let classpath_file = project.join(".zed").join("classpath");
         fs::create_dir_all(classpath_file.parent().context("classpath parent")?)?;
-        fs::write(&classpath_file, jars.join(":") + "\n")?;
+        fs::write(
+            &classpath_file,
+            std::env::join_paths(&jars)?
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("non-UTF-8 classpath"))?
+                + "\n",
+        )?;
         println!(
             "wrote {} ({} jars); use: java -cp \"$(cat .zed/classpath)\" ...",
             classpath_file.display(),
@@ -2929,7 +2935,13 @@ pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Resul
             jars.dedup();
             let classpath = project.join(".zed").join("classpath");
             fs::create_dir_all(classpath.parent().context("classpath parent")?)?;
-            fs::write(classpath, jars.join(":") + "\n")?;
+            fs::write(
+                classpath,
+                std::env::join_paths(&jars)?
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("non-UTF-8 classpath"))?
+                    + "\n",
+            )?;
         }
     }
 

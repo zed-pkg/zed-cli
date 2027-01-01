@@ -1242,22 +1242,38 @@ fn managed_environment(
         insert_value(&mut values, "GOWORK", go_work);
     }
 
-    let classpath = root.join(".zed/classpath");
-    if classpath.is_file() {
-        let declared = fs::read_to_string(&classpath)
-            .with_context(|| format!("reading {}", classpath.display()))?;
-        let mut class_paths: Vec<PathBuf> = env::split_paths(OsStr::new(declared.trim())).collect();
-        if let Some(existing) = env::var_os("CLASSPATH") {
-            class_paths.extend(env::split_paths(&existing));
+    for (file, key) in [("classpath", "CLASSPATH"), ("node_path", "NODE_PATH")] {
+        let path = root.join(".zed").join(file);
+        if path.is_file() {
+            let declared =
+                fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+            let paths = adapter_paths(root, &declared, env::var_os(key).as_deref())?;
+            if !paths.is_empty() {
+                insert_value(&mut values, key, paths);
+            }
         }
-        insert_value(
-            &mut values,
-            "CLASSPATH",
-            env::join_paths(class_paths).context("assembling CLASSPATH for zed develop")?,
-        );
     }
 
     Ok(values)
+}
+
+// Resolve generated entries at the project, even if a child changes directory.
+// Empty entries can put the current working directory on the class search path.
+fn adapter_paths(root: &Path, declared: &str, inherited: Option<&OsStr>) -> Result<OsString> {
+    let mut seen = BTreeSet::new();
+    let declared = env::split_paths(OsStr::new(declared.trim_end_matches(['\r', '\n'])))
+        .filter(|part| !part.as_os_str().is_empty())
+        .map(|part| root.join(part));
+    let existing = inherited
+        .into_iter()
+        .flat_map(env::split_paths)
+        .filter(|part| !part.as_os_str().is_empty());
+    env::join_paths(
+        declared
+            .chain(existing)
+            .filter(|part| seen.insert(part.clone())),
+    )
+    .context("assembling dependency search path")
 }
 
 fn insert_value(
@@ -1863,6 +1879,20 @@ path = "zed_modules/acme/private-lib"
             mise_lockfile(Path::new("repo/.mise.toml")),
             PathBuf::from("repo/mise.lock")
         );
+    }
+
+    #[test]
+    fn dependency_search_paths_are_rooted_ordered_and_deduplicated() -> anyhow::Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path();
+        let inherited = std::env::join_paths([root.join("vendor dir"), root.join("other")])?;
+        let value = super::adapter_paths(root, "vendor dir\n", Some(&inherited))?;
+        assert_eq!(
+            std::env::split_paths(&value).collect::<Vec<_>>(),
+            [root.join("vendor dir"), root.join("other")]
+        );
+        assert!(super::adapter_paths(root, "\n", None)?.is_empty());
+        Ok(())
     }
 
     #[test]

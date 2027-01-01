@@ -15,6 +15,9 @@ const VCS_METADATA_EXCLUDES: &[&str] = &[
     "**/.git/**",
     ".gitmodules",
     "**/.gitmodules",
+    ".jj",
+    "**/.jj",
+    "**/.jj/**",
     ".hg",
     "**/.hg",
     "**/.hg/**",
@@ -271,28 +274,34 @@ url = "https://example.invalid/acme/pack-guard.git"
     }
 
     #[test]
-    fn hardened_manifest_strips_nested_vcs_control_files() {
-        let project = tempfile::tempdir().unwrap();
+    fn hardened_manifest_strips_nested_vcs_control_files() -> anyhow::Result<()> {
+        let project = tempfile::tempdir()?;
         let manifest_text = manifest_text("");
-        fs::write(project.path().join(MANIFEST_FILE), &manifest_text).unwrap();
-        fs::create_dir_all(project.path().join("vendor/client")).unwrap();
+        fs::write(project.path().join(MANIFEST_FILE), &manifest_text)?;
+        fs::create_dir_all(project.path().join("vendor/client"))?;
         fs::write(
             project.path().join("vendor/client/.git"),
             "gitdir: ../../.git/modules/vendor/client\n",
-        )
-        .unwrap();
-        fs::write(project.path().join("vendor/client/lib.txt"), "runtime\n").unwrap();
-        fs::create_dir_all(project.path().join("vendor/other/.git/objects")).unwrap();
-        fs::write(project.path().join("vendor/other/.git/HEAD"), "secret\n").unwrap();
-        fs::write(project.path().join(".gitmodules"), "transport metadata\n").unwrap();
+        )?;
+        fs::write(project.path().join("vendor/client/lib.txt"), "runtime\n")?;
+        fs::create_dir_all(project.path().join("vendor/other/.git/objects"))?;
+        fs::write(project.path().join("vendor/other/.git/HEAD"), "secret\n")?;
+        fs::create_dir_all(project.path().join("vendor/client/.jj/repo"))?;
+        fs::write(
+            project.path().join("vendor/client/.jj/repo/config"),
+            "private",
+        )?;
+        fs::write(project.path().join(".gitmodules"), "transport metadata\n")?;
 
-        let manifest = harden_manifest(Manifest::parse(&manifest_text).unwrap());
-        let packed = crate::pack::pack(project.path(), &manifest, None).unwrap();
+        let manifest = harden_manifest(Manifest::parse(&manifest_text)?);
+        let packed = crate::pack::pack(project.path(), &manifest, None)?;
         let files = archive_files(&packed.path);
 
         assert!(files.contains("pkg/vendor/client/lib.txt"));
         assert!(!files.iter().any(|path| path.contains("/.git")));
+        assert!(!files.iter().any(|path| path.contains("/.jj")));
         assert!(!files.iter().any(|path| path.ends_with("/.gitmodules")));
+        Ok(())
     }
 
     #[cfg(unix)]
