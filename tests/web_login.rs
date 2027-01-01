@@ -49,8 +49,11 @@ fn website(answers: Vec<(u16, &'static str)>) -> Result<(String, JoinHandle<Resu
 }
 
 fn zed(home: &std::path::Path, args: &[&str]) -> Result<Output> {
+    // Windows opens no network connection without it.
+    let system = std::env::var_os("SystemRoot").map(|root| ("SystemRoot", root));
     Ok(Command::new(env!("CARGO_BIN_EXE_zed"))
         .env_clear()
+        .envs(system)
         .env("HOME", home)
         .env("ZED_PKG_HOME", home)
         .args([
