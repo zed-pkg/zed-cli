@@ -30,10 +30,12 @@ python3 actor.py
 | --- | --- |
 | Python | `PYTHONPATH` |
 | JavaScript | `NODE_PATH`, for `require`. Node.js ignores it for `import`; link `.zed/foreign/npm/node_modules` next to the program for that |
-| Java | `CLASSPATH` |
+| Java | `CLASSPATH`. Java ignores it with `-cp` or `-jar`; add `$CLASSPATH` to `-cp` then |
 | Go | `GOMODCACHE`, and `GOPROXY=off` so that Go downloads nothing else. The program has its own `go.mod` |
 | Rust | `cargo --config "$ATTO_FOREIGN/crates-io/config.toml" --offline build`. The program has its own `Cargo.toml` |
 | Files | `$ATTO_FOREIGN/files/<name>/` |
+
+Set the variables before the program starts. All actors in one program share them, so they share one version of each package too. Go and Rust need them when the program is built.
 
 ## Versions
 
@@ -64,6 +66,7 @@ Only the project's own file can name sources; those in libraries do not count. N
 
 - Nothing that was downloaded runs during an install. npm skips install scripts, Python packages come only as wheels, and Cargo, Go and Maven only download. An npm package that needs its install script does not work.
 - Every file is checked against a hash in the lock, or in the manifest for `[files]`.
+- Signatures are only for packages of the Zed registry. Foreign packages are checked by hash, also when your organization signs its own.
 - The package managers work outside the project, so settings in a checkout do not reach them. Zed's own tokens do not reach them either.
 - `.zed/foreign` is made again by each install. A failed install leaves none.
 

@@ -8,7 +8,6 @@
 //! in the lock.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -19,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::manifest::{Ecosystem, Foreign, Package};
+use crate::pack::sha256_file;
 
 pub(super) type Files = BTreeMap<String, String>;
 type Packages = BTreeMap<String, Package>;
@@ -56,18 +56,20 @@ impl<'a> Job<'a> {
 
     /// Changes when a new lock is needed.
     pub(super) fn digest(&self) -> String {
-        let mut hasher = Sha256::new();
-        let mut add = |text: &str| {
-            hasher.update((text.len() as u64).to_le_bytes());
-            hasher.update(text);
-        };
-        add(self.ecosystem.id());
-        add(self.source.unwrap_or_default());
-        add(self.python.unwrap_or_default());
-        for (name, text) in &self.inputs {
-            add(name);
-            add(text);
-        }
+        let asked = [
+            self.ecosystem.id(),
+            self.source.unwrap_or_default(),
+            self.python.unwrap_or_default(),
+        ];
+        let inputs = self.inputs.iter().flat_map(|(name, text)| [name, text]);
+        let hasher = asked.into_iter().chain(inputs.map(String::as_str)).fold(
+            Sha256::new(),
+            |hasher, text| {
+                hasher
+                    .chain_update((text.len() as u64).to_le_bytes())
+                    .chain_update(text)
+            },
+        );
         hex::encode(hasher.finalize())
     }
 
@@ -126,18 +128,22 @@ impl<'a> Job<'a> {
 
     fn npm(&self, work: &Path, locked: bool) -> Result<()> {
         let npm = |args: &[&str]| {
-            let mut command = tool(work, if cfg!(windows) { "npm.cmd" } else { "npm" });
-            command.args(args).args([
-                "--ignore-scripts",
-                "--no-audit",
-                "--no-fund",
-                "--no-update-notifier",
-                "--loglevel=error",
-            ]);
-            if let Some(source) = self.source {
-                command.arg(format!("--registry={source}"));
-            }
-            finish(command, "npm", "install Node.js from https://nodejs.org").map(drop)
+            let program = if cfg!(windows) { "npm.cmd" } else { "npm" };
+            finish(
+                tool(&mut Command::new(program), work)
+                    .args(args)
+                    .args([
+                        "--ignore-scripts",
+                        "--no-audit",
+                        "--no-fund",
+                        "--no-update-notifier",
+                        "--loglevel=error",
+                    ])
+                    .args(self.source.map(|source| format!("--registry={source}"))),
+                "npm",
+                "install Node.js from https://nodejs.org",
+            )
+            .map(drop)
         };
         if !locked {
             npm(&["install", "--package-lock-only"])?;
@@ -153,19 +159,20 @@ impl<'a> Job<'a> {
             None => python_on_path(work)?,
         };
         let uv = |args: &[&str]| {
-            let mut command = tool(work, "uv");
-            command
-                .args(["pip"])
-                .args(args)
-                .args(["--only-binary", ":all:", "--quiet"])
-                .args(["--python", &interpreter])
-                // The environment of the shell is not where these belong.
-                .env_remove("VIRTUAL_ENV")
-                .env("UV_PYTHON_DOWNLOADS", "never");
-            if let Some(source) = self.source {
-                command.args(["--default-index", source]);
-            }
-            finish(command, "uv", "install it from https://docs.astral.sh/uv").map_err(|error| {
+            finish(
+                tool(&mut Command::new("uv"), work)
+                    .arg("pip")
+                    .args(args)
+                    .args(["--only-binary", ":all:", "--quiet"])
+                    .args(["--python", &interpreter])
+                    .args(self.source.map(|source| format!("--default-index={source}")))
+                    // The environment of the shell is not where these belong.
+                    .env_remove("VIRTUAL_ENV")
+                    .env("UV_PYTHON_DOWNLOADS", "never"),
+                "uv",
+                "install it from https://docs.astral.sh/uv",
+            )
+            .map_err(|error| {
                 if error.to_string().contains("wheel") {
                     error.context(format!(
                         "a package has no wheel for the Python at {interpreter}. Zed does not build packages, because that runs their code. Choose another version of the package, or of Python with `python = \"3.12\"`"
@@ -203,19 +210,20 @@ impl<'a> Job<'a> {
     }
 
     fn go(&self, work: &Path, locked: bool) -> Result<()> {
-        let mut command = tool(work, "go");
         let mode = if locked { "readonly" } else { "mod" };
-        command
-            .args(["mod", "download", "all"])
-            .env("GOMODCACHE", work.join(output(Ecosystem::Go)))
-            .env("GOFLAGS", format!("-mod={mode} -modcacherw"))
-            .env("GOWORK", "off")
-            // A package must not choose a compiler to download.
-            .env("GOTOOLCHAIN", "local");
-        if let Some(source) = self.source {
-            command.env("GOPROXY", source);
-        }
-        finish(command, "go", "install it from https://go.dev/dl").map(drop)
+        finish(
+            tool(&mut Command::new("go"), work)
+                .args(["mod", "download", "all"])
+                .env("GOMODCACHE", work.join(output(Ecosystem::Go)))
+                .env("GOFLAGS", format!("-mod={mode} -modcacherw"))
+                .env("GOWORK", "off")
+                // A package must not choose a compiler to download.
+                .env("GOTOOLCHAIN", "local")
+                .envs(self.source.map(|source| ("GOPROXY", source))),
+            "go",
+            "install it from https://go.dev/dl",
+        )
+        .map(drop)
     }
 }
 
@@ -223,9 +231,11 @@ impl<'a> Job<'a> {
 /// 3 that it can find, and wheels fit only one version.
 fn python_on_path(work: &Path) -> Result<String> {
     let name = if cfg!(windows) { "python" } else { "python3" };
-    let mut command = tool(work, name);
-    command.args(["-I", "-c", "import sys; print(sys.executable)"]);
-    finish(command, name, "install Python from https://python.org")
+    finish(
+        tool(&mut Command::new(name), work).args(["-I", "-c", "import sys; print(sys.executable)"]),
+        name,
+        "install Python from https://python.org",
+    )
 }
 
 /// The folder with the installed packages, below the one of the ecosystem.
@@ -251,9 +261,12 @@ fn lock_names(ecosystem: Ecosystem) -> &'static [&'static str] {
 
 fn cargo(work: &Path, locked: bool) -> Result<()> {
     let cargo = |args: &[&str]| {
-        let mut command = tool(work, "cargo");
-        command.args(args);
-        finish(command, "cargo", "install Rust from https://rustup.rs").map(drop)
+        finish(
+            tool(&mut Command::new("cargo"), work).args(args),
+            "cargo",
+            "install Rust from https://rustup.rs",
+        )
+        .map(drop)
     };
     if !locked {
         cargo(&["generate-lockfile", "--quiet"])?;
@@ -268,34 +281,31 @@ fn cargo(work: &Path, locked: bool) -> Result<()> {
 }
 
 fn maven(work: &Path) -> Result<()> {
-    let mut command = tool(work, if cfg!(windows) { "mvn.cmd" } else { "mvn" });
-    command.args([
-        "--batch-mode",
-        "--quiet",
-        MAVEN_COPY,
-        "-DincludeScope=runtime",
-        // Two groups can have a JAR of the same name.
-        "-Dmdep.prependGroupId=true",
-        "-DoutputDirectory=jars",
-    ]);
+    let program = if cfg!(windows) { "mvn.cmd" } else { "mvn" };
     finish(
-        command,
+        tool(&mut Command::new(program), work).args([
+            "--batch-mode",
+            "--quiet",
+            MAVEN_COPY,
+            "-DincludeScope=runtime",
+            // Two groups can have a JAR of the same name.
+            "-Dmdep.prependGroupId=true",
+            "-DoutputDirectory=jars",
+        ]),
         "mvn",
         "install Maven from https://maven.apache.org",
     )
     .map(drop)
 }
 
-fn tool(work: &Path, program: &str) -> Command {
-    let mut command = Command::new(program);
-    crate::child_env::without_zed_secrets(&mut command)
+fn tool<'a>(command: &'a mut Command, work: &Path) -> &'a mut Command {
+    crate::child_env::without_zed_secrets(command)
         .current_dir(work)
-        .stdin(Stdio::null());
-    command
+        .stdin(Stdio::null())
 }
 
 /// What the program wrote to standard output.
-fn finish(mut command: Command, name: &str, missing: &str) -> Result<String> {
+fn finish(command: &mut Command, name: &str, missing: &str) -> Result<String> {
     let output = match command.output() {
         Ok(output) => output,
         Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -381,63 +391,65 @@ fn cargo_project(packages: &Packages, source: Option<&str>) -> Result<Vec<(&'sta
         "workspace": {},
         "dependencies": dependencies,
     });
-    let mut files = vec![
+    let config = source
+        .map(|source| {
+            let config = json!({ "source": {
+                "crates-io": { "replace-with": "zed-source" },
+                "zed-source": { "registry": format!("sparse+{source}") },
+            }});
+            anyhow::Ok((".cargo/config.toml", toml::to_string(&config)?))
+        })
+        .transpose()?;
+    Ok([
         ("Cargo.toml", toml::to_string(&project)?),
         ("lib.rs", String::new()),
-    ];
-    if let Some(source) = source {
-        let config = json!({ "source": {
-            "crates-io": { "replace-with": "zed-source" },
-            "zed-source": { "registry": format!("sparse+{source}") },
-        }});
-        files.push((".cargo/config.toml", toml::to_string(&config)?));
-    }
-    Ok(files)
+    ]
+    .into_iter()
+    .chain(config)
+    .collect())
 }
 
 fn pom(packages: &Packages, source: Option<&str>) -> Result<String> {
-    let mut pom = String::from(
-        "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n<modelVersion>4.0.0</modelVersion>\n<groupId>zed.local</groupId>\n<artifactId>foreign</artifactId>\n<version>0</version>\n<packaging>pom</packaging>\n",
-    );
-    if let Some(source) = source {
-        // The name `central` takes the place of Maven Central.
+    // The name `central` takes the place of Maven Central.
+    let repositories = source.map_or_else(String::new, |source| {
         let url = source.replace('&', "&amp;");
-        for (list, item) in [
+        [
             ("repositories", "repository"),
             ("pluginRepositories", "pluginRepository"),
-        ] {
-            writeln!(
-                pom,
-                "<{list}><{item}><id>central</id><url>{url}</url></{item}></{list}>"
-            )?;
-        }
-    }
-    pom.push_str("<dependencies>\n");
-    for (name, package) in packages {
-        let (group, artifact) = name.split_once(':').context("expected group:artifact")?;
-        writeln!(
-            pom,
-            "<dependency><groupId>{group}</groupId><artifactId>{artifact}</artifactId><version>{}</version></dependency>",
-            package.requirement
-        )?;
-    }
-    pom.push_str("</dependencies>\n</project>\n");
-    Ok(pom)
+        ]
+        .map(|(list, item)| {
+            format!("<{list}><{item}><id>central</id><url>{url}</url></{item}></{list}>\n")
+        })
+        .concat()
+    });
+    let dependencies = packages
+        .iter()
+        .map(|(name, package)| {
+            let (group, artifact) = name.split_once(':').context("expected group:artifact")?;
+            Ok(format!(
+                "<dependency><groupId>{group}</groupId><artifactId>{artifact}</artifactId><version>{}</version></dependency>\n",
+                package.requirement
+            ))
+        })
+        .collect::<Result<String>>()?;
+    Ok(format!(
+        "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n<modelVersion>4.0.0</modelVersion>\n<groupId>zed.local</groupId>\n<artifactId>foreign</artifactId>\n<version>0</version>\n<packaging>pom</packaging>\n{repositories}<dependencies>\n{dependencies}</dependencies>\n</project>\n"
+    ))
 }
 
+/// One line for each file, in the form that `sha256sum` reads.
 fn hashes(folder: &Path) -> Result<String> {
-    let mut lines = Vec::new();
-    if folder.is_dir() {
-        for entry in fs::read_dir(folder)? {
+    if !folder.is_dir() {
+        return Ok(String::new());
+    }
+    let files = fs::read_dir(folder)?
+        .map(|entry| {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let mut hasher = Sha256::new();
-            std::io::copy(&mut fs::File::open(entry.path())?, &mut hasher)?;
-            lines.push((name, hex::encode(hasher.finalize())));
-        }
-    }
-    lines.sort();
-    Ok(lines
+            Ok((name, sha256_file(&entry.path())?.0))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    Ok(files
         .iter()
         .map(|(name, hash)| format!("{hash}  {name}\n"))
         .collect())
@@ -516,42 +528,4 @@ fn check_requirements(text: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_npm_lock_has_only_packages_with_hashes_from_a_registry() {
-        let lock =
-            |package: &str| format!("{{\"packages\":{{\"\":{{}},\"node_modules/a\":{package}}}}}");
-        let good = r#"{"resolved":"https://r.example/a.tgz","integrity":"sha512-x"}"#;
-        assert!(check_npm_lock(&lock(good)).is_ok());
-        assert!(check_npm_lock(&lock(r#"{"inBundle":true}"#)).is_ok());
-        for package in [
-            r#"{"resolved":"git+ssh://git@github.com/a/a.git#abc","integrity":"sha512-x"}"#,
-            r#"{"resolved":"https://r.example/a.tgz"}"#,
-            r#"{"resolved":"../a","link":true}"#,
-            r#"{"resolved":"http://r.example/a.tgz","integrity":"sha512-x"}"#,
-        ] {
-            assert!(check_npm_lock(&lock(package)).is_err(), "{package}");
-        }
-    }
-
-    #[test]
-    fn a_python_lock_has_only_versions_and_hashes() {
-        let hash = "0".repeat(64);
-        let good = format!(
-            "idna==3.20 ; python_full_version < '3.10' \\\n    --hash=sha256:{hash} \\\n    --hash=sha256:{hash}\n"
-        );
-        check_requirements(&good).unwrap();
-        for line in [
-            "-e ./evil==1",
-            "--index-url https://evil.example/simple",
-            "idna @ https://evil.example/idna==1.whl",
-            "./evil==1",
-            "idna==3.20 --config-settings=x",
-            "idna",
-        ] {
-            assert!(check_requirements(line).is_err(), "{line}");
-        }
-    }
-}
+mod tests;

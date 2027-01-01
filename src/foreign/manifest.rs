@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Deserialize;
 use zed_interfaces::manifest::is_slug;
 use zed_interfaces::other_registry::{is_other_registry_name, other_registry_spelling};
@@ -13,6 +13,24 @@ use zed_interfaces::other_version::validate_other_registry_requirement;
 
 pub(super) const FILE: &str = ".atto.foreign.toml";
 const MAX_BYTES: u64 = 1024 * 1024;
+
+/// What people write for a registry, and what they mean.
+const OTHER_NAMES: [(&str, Ecosystem); 14] = [
+    ("cargo", Ecosystem::Crates),
+    ("crates", Ecosystem::Crates),
+    ("crates.io", Ecosystem::Crates),
+    ("rust", Ecosystem::Crates),
+    ("go", Ecosystem::Go),
+    ("golang", Ecosystem::Go),
+    ("gradle", Ecosystem::Maven),
+    ("java", Ecosystem::Maven),
+    ("maven-central", Ecosystem::Maven),
+    ("node", Ecosystem::Npm),
+    ("npmjs", Ecosystem::Npm),
+    ("pip", Ecosystem::PyPi),
+    ("python", Ecosystem::PyPi),
+    ("uv", Ecosystem::PyPi),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Ecosystem {
@@ -41,16 +59,8 @@ impl Ecosystem {
         if let Some(found) = Self::ALL.into_iter().find(|ecosystem| ecosystem.id() == id) {
             return Ok(found);
         }
-        let meant = match id {
-            "cargo" | "crates.io" | "crates" | "rust" => Some(Self::Crates),
-            "go" | "golang" => Some(Self::Go),
-            "maven-central" | "gradle" | "java" => Some(Self::Maven),
-            "node" | "npmjs" => Some(Self::Npm),
-            "pip" | "python" | "uv" => Some(Self::PyPi),
-            _ => None,
-        };
-        match meant {
-            Some(meant) => bail!("write `{}`, not `{id}`", meant.id()),
+        match OTHER_NAMES.into_iter().find(|(name, _)| *name == id) {
+            Some((_, meant)) => bail!("write `{}`, not `{id}`", meant.id()),
             None => bail!(
                 "`{id}` is not one of {}",
                 Self::ALL.map(Self::id).join(", ")
@@ -61,15 +71,7 @@ impl Ecosystem {
     /// A requirement in the words of its own package manager. A version alone
     /// means exactly that version, as in an Atto manifest.
     fn requirement(self, text: &str) -> Result<String> {
-        let text = text.trim();
-        ensure!(
-            !text.is_empty()
-                && text.len() <= 128
-                && text
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || " .,<>=~^*|!+-_[]()".contains(c)),
-            "`{text}` is not a version or a range"
-        );
+        let text = plain_requirement(text)?;
         let alone = text.starts_with(|c: char| c.is_ascii_digit())
             && text
                 .chars()
@@ -105,7 +107,8 @@ impl Ecosystem {
                 Ok(text.to_owned())
             }
             Self::Go => {
-                validate_other_registry_requirement(self.id(), text).map_err(anyhow::Error::msg)?;
+                validate_other_registry_requirement(self.id(), text)
+                    .map_err(|message| anyhow!(message))?;
                 Ok(text.trim_start_matches('=').trim().to_owned())
             }
             Self::Maven => {
@@ -121,6 +124,20 @@ impl Ecosystem {
             }
         }
     }
+}
+
+/// Nothing here can end a line or a string in the files made from it.
+fn plain_requirement(text: &str) -> Result<&str> {
+    let text = text.trim();
+    ensure!(
+        !text.is_empty()
+            && text.len() <= 128
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || " .,<>=~^*|!+-_[]()".contains(c)),
+        "`{text}` is not a version or a range"
+    );
+    Ok(text)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,24 +230,24 @@ fn parse(text: &str) -> Result<Foreign> {
             "python = \"{python}\" is not a version such as 3.12"
         );
     }
-    let mut foreign = Foreign {
-        python: document.python,
-        ..Foreign::default()
-    };
-    for (key, entry) in document.dependencies {
-        let (ecosystem, name, package) =
-            package(&key, entry).with_context(|| format!("[dependencies].\"{key}\""))?;
-        foreign
-            .packages
-            .entry(ecosystem)
-            .or_default()
-            .insert(name, package);
-    }
-    for (id, url) in document.sources {
-        let ecosystem = Ecosystem::find(&id).context("[sources]")?;
-        check_url(&url).with_context(|| format!("[sources].{id}"))?;
-        foreign.sources.insert(ecosystem, url);
-    }
+    let packages = document.dependencies.into_iter().try_fold(
+        BTreeMap::<_, BTreeMap<_, _>>::new(),
+        |mut packages, (key, entry)| {
+            let (ecosystem, name, package) =
+                package(&key, entry).with_context(|| format!("[dependencies].\"{key}\""))?;
+            packages.entry(ecosystem).or_default().insert(name, package);
+            anyhow::Ok(packages)
+        },
+    )?;
+    let sources = document
+        .sources
+        .into_iter()
+        .map(|(id, url)| {
+            let ecosystem = Ecosystem::find(&id).context("[sources]")?;
+            check_url(&url).with_context(|| format!("[sources].{id}"))?;
+            Ok((ecosystem, url))
+        })
+        .collect::<Result<_>>()?;
     for (name, downloads) in &document.files {
         ensure!(
             is_slug(name),
@@ -242,8 +259,12 @@ fn parse(text: &str) -> Result<Foreign> {
                 .with_context(|| format!("[files].{name}.{platform}"))?;
         }
     }
-    foreign.files = document.files;
-    Ok(foreign)
+    Ok(Foreign {
+        python: document.python,
+        packages,
+        sources,
+        files: document.files,
+    })
 }
 
 fn package(key: &str, entry: Entry) -> Result<(Ecosystem, String, Package)> {
@@ -337,176 +358,98 @@ pub(super) fn platform_here() -> String {
 /// project itself asks for wins, and it alone chooses sources and the Python
 /// version. Two packages that disagree are an error.
 pub(super) fn merge(own: Foreign, others: Vec<(String, Foreign)>) -> Result<Foreign> {
-    let decided: BTreeSet<(Ecosystem, String)> = own
-        .packages
-        .iter()
-        .flat_map(|(ecosystem, packages)| packages.keys().map(|name| (*ecosystem, name.clone())))
-        .collect();
-    let own_files: BTreeSet<String> = own.files.keys().cloned().collect();
-    let mut merged = own;
-    let mut asked: BTreeMap<(Ecosystem, String), String> = BTreeMap::new();
-    let mut brought: BTreeMap<String, String> = BTreeMap::new();
-    for (owner, other) in others {
-        for (ecosystem, packages) in other.packages {
-            for (name, package) in packages {
-                let key = (ecosystem, name);
-                let found = merged.packages.entry(ecosystem).or_default();
-                match found.get_mut(&key.1) {
-                    Some(present) => {
-                        ensure!(
-                            decided.contains(&key) || present.requirement == package.requirement,
-                            "{} needs {id}/{name} {}, and {owner} needs {}; choose one in {FILE}:\n\n[dependencies]\n\"{id}/{name}\" = \"...\"\n",
-                            asked.get(&key).map_or("the project", String::as_str),
-                            present.requirement,
-                            package.requirement,
-                            id = ecosystem.id(),
-                            name = key.1,
-                        );
-                        present.features.extend(package.features);
-                    }
-                    None => {
-                        found.insert(key.1.clone(), package);
-                        asked.insert(key, owner.clone());
-                    }
-                }
-            }
-        }
-        for (name, downloads) in other.files {
-            if own_files.contains(&name) {
-                continue;
-            }
-            if let Some(present) = merged.files.get(&name) {
-                ensure!(
-                    *present == downloads,
-                    "{} and {owner} both bring [files].{name}, and they differ; choose one in {FILE}",
-                    brought.get(&name).map_or("the project", String::as_str)
-                );
-                continue;
-            }
-            brought.insert(name.clone(), owner.clone());
-            merged.files.insert(name, downloads);
-        }
+    let start = Merged {
+        decided: own
+            .packages
+            .iter()
+            .flat_map(|(ecosystem, packages)| {
+                packages.keys().map(|name| (*ecosystem, name.clone()))
+            })
+            .collect(),
+        decided_files: own.files.keys().cloned().collect(),
+        all: own,
+        asked: BTreeMap::new(),
+        brought: BTreeMap::new(),
+    };
+    let merged = others.into_iter().try_fold(start, Merged::with)?;
+    Ok(merged.all)
+}
+
+struct Merged {
+    all: Foreign,
+    /// What the project's own file decides.
+    decided: BTreeSet<(Ecosystem, String)>,
+    decided_files: BTreeSet<String>,
+    /// Which Atto package needed it first.
+    asked: BTreeMap<(Ecosystem, String), String>,
+    brought: BTreeMap<String, String>,
+}
+
+impl Merged {
+    fn with(self, (owner, other): (String, Foreign)) -> Result<Self> {
+        let merged = other
+            .packages
+            .into_iter()
+            .flat_map(|(ecosystem, packages)| {
+                packages
+                    .into_iter()
+                    .map(move |(name, package)| ((ecosystem, name), package))
+            })
+            .try_fold(self, |merged, (key, package)| {
+                merged.with_package(&owner, key, package)
+            })?;
+        other
+            .files
+            .into_iter()
+            .try_fold(merged, |merged, (name, downloads)| {
+                merged.with_file(&owner, name, downloads)
+            })
     }
-    Ok(merged)
+
+    fn with_package(
+        mut self,
+        owner: &str,
+        key: (Ecosystem, String),
+        package: Package,
+    ) -> Result<Self> {
+        let found = self.all.packages.entry(key.0).or_default();
+        let Some(present) = found.get_mut(&key.1) else {
+            found.insert(key.1.clone(), package);
+            self.asked.insert(key, owner.to_owned());
+            return Ok(self);
+        };
+        ensure!(
+            self.decided.contains(&key) || present.requirement == package.requirement,
+            "{} needs {id}/{name} {}, and {owner} needs {}; choose one in {FILE}:\n\n[dependencies]\n\"{id}/{name}\" = \"...\"\n",
+            self.asked.get(&key).map_or("the project", String::as_str),
+            present.requirement,
+            package.requirement,
+            id = key.0.id(),
+            name = key.1,
+        );
+        present.features.extend(package.features);
+        Ok(self)
+    }
+
+    fn with_file(mut self, owner: &str, name: String, downloads: Downloads) -> Result<Self> {
+        if self.decided_files.contains(&name) {
+            return Ok(self);
+        }
+        if let Some(present) = self.all.files.get(&name) {
+            ensure!(
+                *present == downloads,
+                "{} and {owner} both bring [files].{name}, and they differ; choose one in {FILE}",
+                self.brought
+                    .get(&name)
+                    .map_or("the project", String::as_str)
+            );
+            return Ok(self);
+        }
+        self.brought.insert(name.clone(), owner.to_owned());
+        self.all.files.insert(name, downloads);
+        Ok(self)
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn requirement(text: &str) -> Result<String> {
-        let foreign = parse(&format!("[dependencies]\n{text}\n"))?;
-        let package = foreign.packages.into_values().flatten().next();
-        Ok(package.context("no package")?.1.requirement)
-    }
-
-    #[test]
-    fn a_version_alone_is_exact_in_every_ecosystem() {
-        for (entry, expected) in [
-            ("\"npm/@types/node\" = \"22.1.0\"", "22.1.0"),
-            ("\"npm/express\" = \"^4.21\"", "^4.21"),
-            ("\"pypi/requests\" = \"2.32.5\"", "==2.32.5"),
-            ("\"pypi/numpy\" = \">=2,<3\"", ">=2,<3"),
-            ("\"crates-io/serde\" = \"1.0.230\"", "=1.0.230"),
-            ("\"crates-io/serde\" = \"^1\"", "^1"),
-            (
-                "\"go-proxy/github.com/BurntSushi/toml\" = \"v1.4.0\"",
-                "v1.4.0",
-            ),
-            (
-                "\"maven/com.google.guava:guava\" = \"33.0.0-jre\"",
-                "33.0.0-jre",
-            ),
-            ("\"maven/a:b\" = \"[1.2,2)\"", "[1.2,2)"),
-        ] {
-            assert_eq!(requirement(entry).unwrap(), expected, "{entry}");
-        }
-    }
-
-    /// Package managers also accept addresses, folders and tags in these places.
-    #[test]
-    fn nothing_but_versions_reaches_a_package_manager() {
-        for entry in [
-            "\"npm/express\" = \"latest\"",
-            "\"npm/express\" = \"git+ssh://git@example.com/x\"",
-            "\"npm/express\" = \"file:../x\"",
-            "\"npm/express\" = \"npm:other@1.0.0\"",
-            "\"npm/express\" = \"4.21\"",
-            "\"npm/--registry=x\" = \"1.0.0\"",
-            "\"pypi/requests\" = \"@ https://example.com/x.whl\"",
-            "\"pypi/requests\" = \"==1 ; python_version > '3'\"",
-            "\"pypi/requests\" = \"==1\\n-e .\"",
-            "\"pypi/requests\" = \"^2\"",
-            "\"crates-io/serde\" = \"1.0\"",
-            "\"go-proxy/github.com/a/b\" = \"^1.2.0\"",
-            "\"maven/a:b\" = \"</version>\"",
-            "\"npm/express\" = { version = \"1.0.0\", features = [\"x\"] }",
-            "\"npm/express\" = { version = \"1.0.0\", url = \"x\" }",
-        ] {
-            assert!(requirement(entry).is_err(), "{entry}");
-        }
-    }
-
-    #[test]
-    fn errors_say_what_to_write() {
-        for (entry, expected) in [
-            ("\"pip/requests\" = \"1\"", "write `pypi`, not `pip`"),
-            ("\"cargo/serde\" = \"1\"", "write `crates-io`, not `cargo`"),
-            ("\"pypi/Flask_Cors\" = \"1\"", "written `pypi/flask-cors`"),
-            ("\"hex/jason\" = \"1\"", "is not one of"),
-            ("\"npm/express\" = \"4.21\"", "such as ^4.21"),
-        ] {
-            let error = format!("{:#}", requirement(entry).unwrap_err());
-            assert!(error.contains(expected), "{error}");
-        }
-    }
-
-    #[test]
-    fn files_need_a_hash_a_platform_and_https() {
-        let hash = "a".repeat(64);
-        let file = |platform: &str, url: &str, hash: &str| {
-            parse(&format!(
-                "[files.tool]\n{platform} = {{ url = \"{url}\", sha256 = \"{hash}\" }}\n"
-            ))
-        };
-        assert!(file("any", "https://cdn.example.com/a.so", &hash).is_ok());
-        assert!(file("linux-x86_64", "https://cdn.example.com/a.so", &hash).is_ok());
-        for (platform, url, hash) in [
-            ("darwin", "https://cdn.example.com/a", hash.as_str()),
-            ("any", "http://cdn.example.com/a", hash.as_str()),
-            ("any", "file:///etc/passwd", hash.as_str()),
-            ("any", "https://me:secret@example.com/a", hash.as_str()),
-            ("any", "https://cdn.example.com/a", "abc"),
-        ] {
-            assert!(file(platform, url, hash).is_err(), "{platform} {url}");
-        }
-    }
-
-    #[test]
-    fn the_project_decides_when_its_packages_disagree() {
-        let needs = |version: &str| {
-            parse(&format!("[dependencies]\n\"npm/ms\" = \"{version}\"\n")).unwrap()
-        };
-        let others = || {
-            vec![
-                ("@a.b.c".to_owned(), needs("2.0.0")),
-                ("@a.b.d".to_owned(), needs("2.1.3")),
-            ]
-        };
-        let error = merge(Foreign::default(), others()).unwrap_err().to_string();
-        assert!(
-            error.contains("@a.b.c needs npm/ms 2.0.0, and @a.b.d needs 2.1.3"),
-            "{error}"
-        );
-        let merged = merge(needs("^2"), others()).unwrap();
-        let package = merged.packages.get(&Ecosystem::Npm).unwrap().get("ms");
-        assert_eq!(package.unwrap().requirement, "^2");
-    }
-
-    #[test]
-    fn a_package_cannot_choose_where_others_come_from() {
-        let other = parse("[sources]\nnpm = \"https://elsewhere.example/\"\n").unwrap();
-        let merged = merge(Foreign::default(), vec![("@a.b.c".to_owned(), other)]).unwrap();
-        assert!(merged.sources.is_empty());
-    }
-}
+mod tests;

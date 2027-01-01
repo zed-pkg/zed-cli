@@ -48,15 +48,18 @@ struct Entry {
 /// A checkout can bring its own `.atto.lock` and `.zed/atto`. Unless both are
 /// checked here, the copies are removed, so that a compiler cannot build them.
 /// A frozen install never changes an existing `.atto.lock`.
-pub(crate) fn refresh(project: &Path, frozen: bool) -> Result<()> {
+///
+/// Returns what to tell the user.
+pub(crate) fn refresh(project: &Path, frozen: bool) -> Result<Option<String>> {
     let request = atto_manifest::lock_request(project);
     if matches!(request, Ok(None)) {
-        return Ok(());
+        return Ok(None);
     }
     let unreadable = request.is_err();
     let written = request.and_then(|request| write(project, &request.unwrap_or_default(), frozen));
-    let Err(error) = written else {
-        return Ok(());
+    let error = match written {
+        Ok(wrote) => return Ok(wrote),
+        Err(error) => error,
     };
     remove_copies(project)?;
     let has_lock = fs::symlink_metadata(project.join(FILE)).is_ok();
@@ -75,16 +78,16 @@ pub(crate) fn refresh(project: &Path, frozen: bool) -> Result<()> {
         if has_lock {
             eprintln!("warning: {error:#}");
         }
-        return Ok(());
+        return Ok(None);
     }
     Err(error)
 }
 
-fn write(project: &Path, request: &LockRequest, frozen: bool) -> Result<()> {
+fn write(project: &Path, request: &LockRequest, frozen: bool) -> Result<Option<String>> {
     let lock_path = project.join(FILE);
     let previous = read_regular(&lock_path)?;
     if previous.is_none() && request.wanted.is_empty() {
-        return remove_copies(project);
+        return remove_copies(project).map(|()| None);
     }
     let (staged, entries, text) = prepare(project, request)?;
     if frozen && previous.as_ref().is_some_and(|old| *old != text) {
@@ -100,11 +103,11 @@ fn write(project: &Path, request: &LockRequest, frozen: bool) -> Result<()> {
     }
     // Last, so an interrupted install leaves a lock that the compilers refuse
     // and never one that names other files.
-    if previous.as_ref() != Some(&text) {
-        replace_file(&lock_path, text.as_bytes())?;
-        println!("wrote {FILE} ({} package(s))", entries.len());
+    if previous.as_ref() == Some(&text) {
+        return Ok(None);
     }
-    Ok(())
+    replace_file(&lock_path, text.as_bytes())?;
+    Ok(Some(format!("wrote {FILE} ({} package(s))", entries.len())))
 }
 
 /// Never follows a link: a linked `.zed` leads out of the project.

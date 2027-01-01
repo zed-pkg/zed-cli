@@ -51,14 +51,16 @@ struct Locked {
 ///
 /// A checkout can bring its own `.zed/foreign`, so that is never trusted: each
 /// install makes it again, and a failed one leaves none.
-pub(crate) fn refresh(project: &Path, home: &Path, frozen: bool) -> Result<()> {
+///
+/// Returns what to tell the user.
+pub(crate) fn refresh(project: &Path, home: &Path, frozen: bool) -> Result<Vec<String>> {
     remove(project)?;
     let foreign = collect(project)?;
     let jobs = Job::all(&foreign)?;
     let lock_path = project.join(LOCK_FILE);
     let previous = read_regular(&lock_path)?;
     if jobs.is_empty() && foreign.files.is_empty() && previous.is_none() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let locked = match &previous {
         Some(text) => parse_lock(text)?,
@@ -111,14 +113,16 @@ pub(crate) fn refresh(project: &Path, home: &Path, frozen: bool) -> Result<()> {
     if !installed.is_empty() {
         fs::rename(staged.path(), zed.join(FOLDER)).context("moving the foreign packages")?;
     }
-    write_lock(&lock_path, previous.as_ref(), ecosystem, frozen)?;
-    if !installed.is_empty() {
-        println!(
-            "installed foreign packages in {ZED_FOLDER}/{FOLDER}: {}",
-            installed.join(", ")
-        );
-    }
-    Ok(())
+    let wrote = write_lock(&lock_path, previous.as_ref(), ecosystem, frozen)?;
+    let names = installed.join(", ");
+    Ok(wrote
+        .then(|| format!("wrote {LOCK_FILE}"))
+        .into_iter()
+        .chain(
+            (!installed.is_empty())
+                .then(|| format!("installed foreign packages in {ZED_FOLDER}/{FOLDER}: {names}")),
+        )
+        .collect())
 }
 
 /// Never follows a link: a linked `.zed` leads out of the project.
@@ -133,12 +137,13 @@ pub(crate) fn remove(project: &Path) -> Result<()> {
 /// What the project asks for, and the Atto packages that it uses.
 fn collect(project: &Path) -> Result<Foreign> {
     let own = manifest::read(project)?.unwrap_or_default();
-    let mut others = Vec::new();
-    for (owner, folder) in packages(project)? {
-        if let Some(foreign) = manifest::read(&folder)? {
-            others.push((owner, foreign));
-        }
-    }
+    let others = packages(project)?
+        .into_iter()
+        .filter_map(|(owner, folder)| {
+            let foreign = manifest::read(&folder).transpose()?;
+            Some(foreign.map(|foreign| (owner, foreign)))
+        })
+        .collect::<Result<_>>()?;
     manifest::merge(own, others)
 }
 
@@ -154,24 +159,30 @@ fn packages(project: &Path) -> Result<Vec<(String, PathBuf)>> {
         Err(_) if crate::atto_manifest::authority(project).is_none() => BTreeMap::new(),
         found => found?,
     };
-    let mut found: Vec<(String, PathBuf)> = by_path
+    Ok(by_path
         .into_iter()
         .map(|(name, folder)| (name, project.join(folder)))
-        .collect();
+        .chain(copies(project)?)
+        .collect())
+}
+
+fn copies(project: &Path) -> Result<Vec<(String, PathBuf)>> {
     let copies = project.join(ZED_FOLDER).join("atto");
-    if is_real_folder(&project.join(ZED_FOLDER))? && is_real_folder(&copies)? {
-        for entry in WalkDir::new(&copies)
-            .min_depth(3)
-            .max_depth(3)
-            .sort_by_file_name()
-        {
+    if !is_real_folder(&project.join(ZED_FOLDER))? || !is_real_folder(&copies)? {
+        return Ok(Vec::new());
+    }
+    WalkDir::new(&copies)
+        .min_depth(3)
+        .max_depth(3)
+        .sort_by_file_name()
+        .into_iter()
+        .map(|entry| {
             let entry = entry?;
             let name = entry.path().strip_prefix(&copies)?;
             let name = name.to_string_lossy().replace(['/', '\\'], ".");
-            found.push((name, entry.into_path()));
-        }
-    }
-    Ok(found)
+            Ok((name, entry.into_path()))
+        })
+        .collect()
 }
 
 fn parse_lock(text: &str) -> Result<BTreeMap<String, Locked>> {
@@ -265,17 +276,18 @@ fn move_folder(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether the lock was written.
 fn write_lock(
     path: &Path,
     previous: Option<&String>,
     ecosystem: BTreeMap<String, Locked>,
     frozen: bool,
-) -> Result<()> {
+) -> Result<bool> {
     if ecosystem.is_empty() {
         if previous.is_some() && !frozen {
             fs::remove_file(path).with_context(|| format!("removing {}", path.display()))?;
         }
-        return Ok(());
+        return Ok(false);
     }
     let lock = Lock {
         version: LOCK_VERSION,
@@ -286,15 +298,14 @@ fn write_lock(
         toml::to_string_pretty(&lock)?
     );
     if previous == Some(&text) {
-        return Ok(());
+        return Ok(false);
     }
     ensure!(
         !frozen,
         "--frozen: the packages do not match {LOCK_FILE}; run `zed install` and commit it"
     );
     replace_file(path, text.as_bytes())?;
-    println!("wrote {LOCK_FILE}");
-    Ok(())
+    Ok(true)
 }
 
 fn place(project: &Path, ecosystem: Ecosystem) -> PathBuf {
@@ -314,29 +325,23 @@ pub fn environment(project: &Path) -> Result<BTreeMap<&'static str, String>> {
         "no foreign packages are installed here; list them in {FILE} and run `zed install`"
     );
     let text = |path: PathBuf| path.to_string_lossy().into_owned();
-    let mut environment = BTreeMap::from([("ATTO_FOREIGN", text(root))]);
-    for ecosystem in Ecosystem::ALL {
+    let variables = |ecosystem: Ecosystem| {
         let folder = place(&project, ecosystem);
         if !folder.is_dir() {
-            continue;
+            return Vec::new();
         }
         match ecosystem {
-            Ecosystem::Npm => {
-                environment.insert("NODE_PATH", text(folder));
-            }
-            Ecosystem::PyPi => {
-                environment.insert("PYTHONPATH", text(folder));
-            }
-            Ecosystem::Maven => {
-                environment.insert("CLASSPATH", text(folder.join("*")));
-            }
-            Ecosystem::Go => {
-                environment.insert("GOMODCACHE", text(folder));
-                environment.insert("GOPROXY", "off".to_owned());
-            }
+            Ecosystem::Npm => vec![("NODE_PATH", text(folder))],
+            Ecosystem::PyPi => vec![("PYTHONPATH", text(folder))],
+            Ecosystem::Maven => vec![("CLASSPATH", text(folder.join("*")))],
+            Ecosystem::Go => vec![("GOMODCACHE", text(folder)), ("GOPROXY", "off".to_owned())],
             // Cargo has no variable for this; see config.toml there.
-            Ecosystem::Crates => {}
+            Ecosystem::Crates => Vec::new(),
         }
-    }
-    Ok(environment)
+    };
+    Ok(Ecosystem::ALL
+        .into_iter()
+        .flat_map(variables)
+        .chain([("ATTO_FOREIGN", text(root))])
+        .collect())
 }

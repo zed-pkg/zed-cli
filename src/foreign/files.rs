@@ -2,14 +2,14 @@
 //! one that the manifest names by its SHA-256.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use sha2::{Digest, Sha256};
 
 use super::manifest::{Download, Downloads, platform_here};
+use crate::pack::sha256_file;
 use crate::store::Store;
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -67,7 +67,7 @@ fn file_name(url: &str) -> Result<String> {
 
 fn fetch(store: &Store, download: &Download) -> Result<PathBuf> {
     let cached = store.cached_artifact(&download.sha256);
-    if cached.is_file() && sha256(fs::File::open(&cached)?)? == download.sha256 {
+    if cached.is_file() && sha256_file(&cached)?.0 == download.sha256 {
         return Ok(cached);
     }
     let folder = cached.parent().context("the cache has a folder")?;
@@ -82,10 +82,11 @@ fn fetch(store: &Store, download: &Download) -> Result<PathBuf> {
         .timeout(Duration::from_secs(30 * 60))
         .user_agent("zed-cli")
         .build()?;
-    let mut request = client.get(url.clone());
-    if let Some((user, password)) = login(url.host_str().unwrap_or_default()) {
-        request = request.basic_auth(user, Some(password));
-    }
+    let request = client.get(url.clone());
+    let request = match login(url.host_str().unwrap_or_default()) {
+        Some((user, password)) => request.basic_auth(user, Some(password)),
+        None => request,
+    };
     let response = request
         .send()
         .with_context(|| format!("downloading {url}"))?;
@@ -94,12 +95,11 @@ fn fetch(store: &Store, download: &Download) -> Result<PathBuf> {
         "{url} answered {}",
         response.status()
     );
-    let mut staged = tempfile::NamedTempFile::new_in(folder)?;
-    let size = std::io::copy(&mut response.take(MAX_BYTES + 1), &mut staged)
+    let staged = tempfile::NamedTempFile::new_in(folder)?;
+    let size = std::io::copy(&mut response.take(MAX_BYTES + 1), &mut staged.as_file())
         .with_context(|| format!("downloading {url}"))?;
     ensure!(size <= MAX_BYTES, "{url} is larger than 2 GiB");
-    staged.flush()?;
-    let actual = sha256(fs::File::open(staged.path())?)?;
+    let (actual, _) = sha256_file(staged.path())?;
     if actual != download.sha256 {
         bail!(
             "{url} has the SHA-256 {actual}, not {}; nothing was installed",
@@ -108,12 +108,6 @@ fn fetch(store: &Store, download: &Download) -> Result<PathBuf> {
     }
     staged.persist(&cached)?;
     Ok(cached)
-}
-
-fn sha256(mut file: impl Read) -> Result<String> {
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher)?;
-    Ok(hex::encode(hasher.finalize()))
 }
 
 /// The login for a private host, from the file that curl, pip and Go use too.
@@ -126,59 +120,34 @@ fn login(host: &str) -> Option<(String, String)> {
 }
 
 fn netrc_login(text: &str, host: &str) -> Option<(String, String)> {
-    let mut words = text
+    let words: Vec<&str> = text
         .lines()
         .filter(|line| !line.trim_start().starts_with('#'))
-        .flat_map(str::split_whitespace);
-    let (mut here, mut user, mut password) = (false, None, None);
-    while let Some(word) = words.next() {
-        match word {
-            "machine" | "default" => {
-                if here {
-                    break;
-                }
-                here = word == "machine" && words.next() == Some(host);
-            }
-            "login" => {
-                let value = words.next();
-                user = if here { value } else { user };
-            }
-            "password" => {
-                let value = words.next();
-                password = if here { value } else { password };
-            }
-            _ => {}
-        }
-    }
-    Some((user?.to_owned(), password?.to_owned()))
+        .flat_map(str::split_whitespace)
+        .collect();
+    let entry: Vec<(&str, Option<&str>)> = netrc_fields(&words)
+        .skip_while(|field| *field != ("machine", Some(host)))
+        .skip(1)
+        .take_while(|(name, _)| !["machine", "default"].contains(name))
+        .collect();
+    let value = |wanted: &str| {
+        let (_, value) = entry.iter().find(|(name, _)| *name == wanted)?;
+        value.map(str::to_owned)
+    };
+    Some((value("login")?, value("password")?))
+}
+
+/// Each word that names something, with its value, so that a password such as
+/// `machine` is not taken for a name.
+fn netrc_fields<'a>(words: &'a [&'a str]) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
+    std::iter::successors(Some(words), |rest| {
+        let has_value = rest
+            .first()
+            .is_some_and(|name| ["machine", "login", "password", "account"].contains(name));
+        rest.get(if has_value { 2 } else { 1 }..)
+    })
+    .filter_map(|rest| Some((*rest.first()?, rest.get(1).copied())))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_login_goes_only_to_its_own_host() {
-        let text = "# work\nmachine a.example login me password one\nmachine b.example\n  login you\n  password two\ndefault login any password three\n";
-        let found = |host| netrc_login(text, host);
-        assert_eq!(found("a.example"), Some(("me".into(), "one".into())));
-        assert_eq!(found("b.example"), Some(("you".into(), "two".into())));
-        assert_eq!(found("c.example"), None);
-        assert_eq!(found("example"), None);
-    }
-
-    #[test]
-    fn a_file_keeps_a_plain_name() {
-        assert_eq!(
-            file_name("https://x.example/v1/libfoo.so.2?download=1").unwrap(),
-            "libfoo.so.2"
-        );
-        for url in [
-            "https://x.example/",
-            "https://x.example/.bashrc",
-            "https://x.example/a%2Fb",
-        ] {
-            assert!(file_name(url).is_err(), "{url}");
-        }
-    }
-}
+mod tests;

@@ -329,6 +329,11 @@ pub(crate) fn install(
     )
 }
 
+/// Reports a finished step at once, because the next one can fail.
+fn say(lines: impl IntoIterator<Item = String>) {
+    lines.into_iter().for_each(|line| println!("{line}"));
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn install_with_permissions(
     project: &Path,
@@ -383,8 +388,8 @@ pub(crate) fn install_with_permissions(
         crate::dart_wiring::rewrite_if_present(project)
             .context("finalizing Dart package-manager wiring")?;
         git_lock.finish(project).context(GitLockFinalizeError)?;
-        crate::atto_lock::refresh(project, frozen).context("writing .atto.lock")?;
-        crate::foreign::refresh(project, &cfg.home, frozen)?;
+        say(crate::atto_lock::refresh(project, frozen).context("writing .atto.lock")?);
+        say(crate::foreign::refresh(project, &cfg.home, frozen)?);
         Ok(outcome)
     })
 }
