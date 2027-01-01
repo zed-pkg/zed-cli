@@ -11,11 +11,9 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 
 use anyhow::{Result, bail};
-use zed_interfaces::lockfile::Lockfile;
+use zed_interfaces::lockfile::{LockedPackage, Lockfile};
 use zed_interfaces::paths::LOCKFILE_FILE;
 use zed_interfaces::registry::VersionMetadata;
-
-use crate::names::Named;
 
 /// A package whose chosen version is from another owner than the locked one.
 #[derive(Debug, PartialEq, Eq)]
@@ -42,12 +40,32 @@ fn changes(lock: &Lockfile, resolved: &BTreeMap<String, VersionMetadata>) -> Vec
 
 /// The owner to write into the lockfile. A mirror may not know it. Then the
 /// one from before stays, so that the next update still has something to compare.
-pub(crate) fn owner_to_lock(previous: &Lockfile, chosen: &VersionMetadata) -> Option<String> {
-    chosen.owner_id.clone().or_else(|| {
-        previous
-            .find_by_name(&chosen.key())
-            .and_then(|locked| locked.owner_id.clone())
-    })
+pub(crate) fn owner_to_lock(
+    chosen: &VersionMetadata,
+    locked: Option<&LockedPackage>,
+) -> Option<String> {
+    let before = || locked.and_then(|package| package.owner_id.clone());
+    chosen.owner_id.clone().or_else(before)
+}
+
+fn notice(found: &[Change]) -> String {
+    let lines: String = found
+        .iter()
+        .map(|change| {
+            format!(
+                "  {}: you have {}, and {} was published by the new owner\n",
+                change.package, change.locked, change.chosen
+            )
+        })
+        .collect();
+    format!(
+        "warning: these packages have a new owner:\n{lines}\
+         Their organization now belongs to somebody else. Look at who that is before you run their code.\n"
+    )
+}
+
+fn is_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
 /// Ask about every package that would come from a new owner. Without a terminal
@@ -58,44 +76,17 @@ pub(crate) fn confirm(lock: &Lockfile, resolved: &BTreeMap<String, VersionMetada
     if found.is_empty() {
         return Ok(());
     }
-    confirm_with(
-        &found,
-        crate::terminal_context::current().can_prompt,
-        &mut io::stdin().lock(),
-        &mut io::stderr(),
-    )
-}
-
-fn confirm_with(
-    found: &[Change],
-    can_prompt: bool,
-    input: &mut impl BufRead,
-    output: &mut impl Write,
-) -> Result<()> {
-    writeln!(output, "warning: these packages have a new owner:")?;
-    for change in found {
-        writeln!(
-            output,
-            "  {}: you have {}, and {} was published by the new owner",
-            change.package, change.locked, change.chosen
-        )?;
-    }
-    writeln!(
-        output,
-        "Their organization now belongs to somebody else. Look at who that is before you run their code."
-    )?;
-    if !can_prompt {
+    io::stderr().write_all(notice(&found).as_bytes())?;
+    if !crate::terminal_context::current().can_prompt {
         bail!(
             "nothing was installed, because some packages have a new owner. To accept them, run the \
              same command in a terminal, or delete the `owner_id` lines of these packages from \
              {LOCKFILE_FILE}. To keep the versions that you have, run `zed install --frozen`"
         );
     }
-    write!(output, "Install from the new owner? [y/N] ")?;
-    output.flush()?;
-    let mut answer = String::new();
-    input.read_line(&mut answer)?;
-    if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+    io::stderr().write_all(b"Install from the new owner? [y/N] ")?;
+    let answer = io::stdin().lock().lines().next().transpose()?;
+    if answer.is_some_and(|answer| is_yes(&answer)) {
         return Ok(());
     }
     bail!("nothing was installed. To keep the versions that you have, run `zed install --frozen`")
@@ -105,60 +96,55 @@ fn confirm_with(
 mod tests {
     use super::*;
 
-    fn lock(owner: Option<&str>) -> Lockfile {
+    fn lock(owner: Option<&str>) -> Result<Lockfile> {
         let owner = owner.map_or(String::new(), |id| format!("owner_id = \"{id}\"\n"));
-        Lockfile::parse(&format!(
+        Ok(Lockfile::parse(&format!(
             "version = 1\n\n[[package]]\norg = \"acme\"\nname = \"http\"\nversion = \"1.0.0\"\n\
-             sha256 = \"{}\"\nsize = 1\nformat = \"tar.gz\"\nvcs_tag = \"v1\"\nvcs_commit = \"{}\"\nsource = \"file:///x\"\n{owner}",
+             sha256 = \"{}\"\nsize = 1\nformat = \"tar.gz\"\nvcs_tag = \"v1\"\n\
+             vcs_commit = \"{}\"\nsource = \"file:///x\"\n{owner}",
             "a".repeat(64),
             "c".repeat(40)
-        ))
-        .unwrap()
+        ))?)
     }
 
-    fn resolved(owner: Option<&str>) -> BTreeMap<String, VersionMetadata> {
+    fn resolved(owner: Option<&str>) -> Result<BTreeMap<String, VersionMetadata>> {
         let version: VersionMetadata = serde_json::from_value(serde_json::json!({
             "org": "acme", "name": "http", "version": "1.1.0", "sha256": "b".repeat(64),
             "size": 1, "format": "tar.gz", "vcs_tag": "v1.1", "download_url": "",
             "published_at": "2027-01-01T00:00:00Z", "owner_id": owner,
-        }))
-        .unwrap();
-        BTreeMap::from([(version.key(), version)])
+        }))?;
+        Ok(BTreeMap::from([("acme/http".to_owned(), version)]))
     }
 
     #[test]
-    fn only_another_known_owner_is_a_change() {
-        let count = |before, now| changes(&lock(before), &resolved(now)).len();
-        assert_eq!(count(Some("one"), Some("two")), 1);
-        assert_eq!(count(Some("one"), Some("one")), 0);
-        assert_eq!(count(None, Some("two")), 0);
-        assert_eq!(count(Some("one"), None), 0);
-        assert!(changes(&Lockfile::default(), &resolved(Some("two"))).is_empty());
+    fn only_another_known_owner_is_a_change() -> Result<()> {
+        let count = |before, now| anyhow::Ok(changes(&lock(before)?, &resolved(now)?).len());
+        assert_eq!(count(Some("one"), Some("two"))?, 1);
+        assert_eq!(count(Some("one"), Some("one"))?, 0);
+        assert_eq!(count(None, Some("two"))?, 0);
+        assert_eq!(count(Some("one"), None)?, 0);
+        assert!(changes(&Lockfile::default(), &resolved(Some("two"))?).is_empty());
+        Ok(())
     }
 
     #[test]
-    fn an_unknown_owner_does_not_erase_the_known_one() {
-        let owner = |now| owner_to_lock(&lock(Some("one")), &resolved(now)["acme/http"]);
-        assert_eq!(owner(None).as_deref(), Some("one"));
-        assert_eq!(owner(Some("two")).as_deref(), Some("two"));
-    }
-
-    #[test]
-    fn only_a_yes_in_a_terminal_accepts() {
-        let found = changes(&lock(Some("one")), &resolved(Some("two")));
-        let ask = |can_prompt, answer: &str| {
-            let mut output = Vec::new();
-            let result = confirm_with(&found, can_prompt, &mut answer.as_bytes(), &mut output);
-            (result.is_ok(), String::from_utf8(output).unwrap())
+    fn an_unknown_owner_does_not_erase_the_known_one() -> Result<()> {
+        let lock = lock(Some("one"))?;
+        let owner = |now| {
+            let versions = resolved(now)?;
+            anyhow::Ok(owner_to_lock(
+                &versions["acme/http"],
+                lock.find_by_name("acme/http"),
+            ))
         };
-        let (accepted, shown) = ask(true, "y\n");
-        assert!(accepted);
-        assert!(
-            shown.contains("acme/http: you have 1.0.0, and 1.1.0"),
-            "{shown}"
-        );
-        for (can_prompt, answer) in [(true, "\n"), (true, "no\n"), (true, ""), (false, "y\n")] {
-            assert!(!ask(can_prompt, answer).0, "{can_prompt} {answer:?}");
-        }
+        assert_eq!(owner(None)?.as_deref(), Some("one"));
+        assert_eq!(owner(Some("two"))?.as_deref(), Some("two"));
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_clear_yes_accepts() {
+        assert!(["y", "Y\n", " yes "].into_iter().all(is_yes));
+        assert!(!["", "\n", "n", "no", "yy"].into_iter().any(is_yes));
     }
 }

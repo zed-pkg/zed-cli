@@ -1825,7 +1825,7 @@ fn write_resolved_lockfile(
             mirrors: vm.mirrors.clone(),
             signed_by,
             signing_key,
-            owner_id: crate::new_owner::owner_to_lock(&previous, vm),
+            owner_id: crate::new_owner::owner_to_lock(vm, locked),
             unverified: crate::source_fallback::is_unverified(vm, locked),
         });
     }
