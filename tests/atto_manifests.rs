@@ -328,7 +328,7 @@ fn a_lock_with_a_circle_of_atto_packages_is_not_restored() {
         let text = fs::read_to_string(world.0.path().join(file)).unwrap();
         let about: serde_json::Value = serde_json::from_str(&text).unwrap();
         lock.push_str(&format!(
-            "\n[[package]]\norg = \"acme\"\nproject = \"net\"\nname = \"{name}\"\nversion = \"1.0.0\"\nsha256 = {}\nsize = {}\nformat = \"tar.gz\"\nvcs_tag = \"v1.0.0\"\nvcs_commit = {}\nsource = \"file://{}\"\n",
+            "\n[[package]]\norg = \"acme\"\nproject = \"net\"\nname = \"{name}\"\nversion = \"1.0.0\"\nsha256 = {}\nsize = {}\nformat = \"tar.gz\"\nvcs_tag = \"v1.0.0\"\nvcs_commit = {}\nsource = 'file://{}'\n",
             about["sha256"],
             about["size"],
             about["vcs_commit"],
