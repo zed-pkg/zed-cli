@@ -2,6 +2,7 @@
 //! dispatcher over these modules; integration tests drive them directly.
 
 pub mod asdf_environment;
+mod atto_lock;
 mod atto_manifest;
 mod atto_pack;
 pub mod attolang;

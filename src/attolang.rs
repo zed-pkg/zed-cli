@@ -226,7 +226,7 @@ fn is_from_other_registry(name: &str) -> bool {
 /// The folder of a package below the modules folder: `acme/http` for the older
 /// two-level name `acme/http`, `acme/net.http` for `@acme.net.http`, and
 /// `com.acme/net.http` for `com.acme.net.http`.
-fn module_slot(name: &str) -> Option<PathBuf> {
+pub(crate) fn module_slot(name: &str) -> Option<PathBuf> {
     if !name.contains('/') {
         let name = PackageName::parse(name).ok()?;
         return Some(Path::new(name.org()).join(format!("{}.{}", name.project(), name.package())));
