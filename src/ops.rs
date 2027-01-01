@@ -4170,6 +4170,7 @@ pub(crate) fn remove(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
 pub(crate) fn pack_cmd(project: &Path, out: Option<&Path>) -> Result<Vec<pack::PackagedTarget>> {
     let manifest = read_manifest(project)?;
     let packages = pack::pack_all(project, &manifest, out)?;
+    crate::atto_publish::check_packages(&packages)?;
     for package in &packages {
         println!(
             "packed {}@{}{}",
