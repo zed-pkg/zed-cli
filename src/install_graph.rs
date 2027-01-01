@@ -219,6 +219,9 @@ impl ArtifactProcessLock {
 
 mod artifact;
 #[cfg(test)]
+mod cycle_regression_tests;
+mod cycles;
+#[cfg(test)]
 mod hardening_tests;
 mod resolver;
 mod solver;

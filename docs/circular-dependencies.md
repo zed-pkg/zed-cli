@@ -19,17 +19,32 @@ once, and later materializes the selected package from the canonical
 content-addressed store. Symlink mode points the project at that canonical
 materialization; it does not copy `A/B/A/B/...` into nested directories.
 
-Every recognized back-edge emits one deduplicated `WARN` record through the
-Rust logger from `ores-otel/ores.otel.log`. The human stderr line includes:
+## The warning
 
-- the exact version-qualified cycle path;
-- the closing edge and requirement;
-- `strategy=canonical-store-symlink`; and
-- `recursive-copy=stopped`.
+An install prints a line for each cycle among the chosen versions, on stderr,
+and then goes on:
 
-The structured record uses event name `dependency_cycle_detected` and fields
-under `cycle.*`, allowing the same event to be routed to OpenTelemetry later
-without changing the resolver contract. Stdout remains protocol-safe.
+```text
+warning: circular dependency: @acme.net.ping@1.0.0 -> @acme.net.pong@1.0.0 -> @acme.net.ping@1.0.0
+```
+
+Every package on a cycle is on one of these lines. A cycle is printed once,
+however many paths lead into it, and after five of them only their number
+follows. `zed install --frozen` prints the same.
+
+For Atto projects a note follows. The Atto specification does not allow cycles
+between packages, so the packages install but a compiler can refuse to build
+them with `E_PACKAGE_CYCLE`.
+
+## Releasing packages of a cycle
+
+- A registry may refuse the version that closes a cycle. `zed publish` then
+  stops with the registry's reason, and does not put the package on GitHub
+  instead. The same holds for every 403, 409 and 422 answer.
+- The first package cannot be installed until the others are published too.
+- With exact versions, as Atto libraries must have, no package of the cycle can
+  be released alone: the others still name its old version. Release them all
+  together, with versions that name each other.
 
 ## Same package at different versions
 
@@ -62,4 +77,4 @@ The migration must be contract-first:
 The in-repository tests cover compatible two-node cycles, self-cycles with an
 acyclic tail, 64-node rings, multiple roots entering one cycle, warm-store
 idempotency, deterministic divergent-version rejection, bounded diagnostics,
-and absence of lock/module mutation when resolution fails.
+the warning and its path, and absence of lock/module mutation when resolution fails.

@@ -438,3 +438,149 @@ fn a_package_cannot_carry_the_name_of_another_one() {
     );
     assert!(!world.0.path().join("app/zed_modules/evil").exists());
 }
+
+#[test]
+fn packages_that_depend_on_each_other_install_with_a_warning() {
+    let world = World::new();
+    for (name, other) in [("ping", "pong"), ("pong", "ping")] {
+        let rest = format!(
+            "{REPOSITORY}[namespaces]\ndefault = \"lib.atto\"\n[dependencies]\n\"@acme.net.{other}\" = \"1.0.0\"\n"
+        );
+        world.write(
+            &format!("{name}/.atto.pkg.toml"),
+            &atto(&format!("@acme.net.{name}"), &rest),
+        );
+        world.write(&format!("{name}/lib.atto"), "pub fnc x() {}\n");
+        world.commit(name, "1.0.0");
+        world.ok(name, &["publish"]);
+    }
+    world.write(
+        "app/.atto.app.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@acme.net.ping\" = \"1.0.0\"\n\"@acme.net.pong\" = \"^1.0.0\"\n",
+        ),
+    );
+    let out = world.zed("app", &["install"]);
+    let warned = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{warned}");
+    let cycle = "warning: circular dependency: @acme.net.ping@1.0.0 -> @acme.net.pong@1.0.0 -> @acme.net.ping@1.0.0\n";
+    assert_eq!(warned.matches(cycle).count(), 1, "{warned}");
+    assert_eq!(warned.matches("circular").count(), 1, "{warned}");
+    assert!(warned.contains("E_PACKAGE_CYCLE"), "{warned}");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("circular"));
+    assert!(world.installed("app", "net.ping") && world.installed("app", "net.pong"));
+
+    let frozen = world.ok("app", &["install", "--frozen"]);
+    assert_eq!(frozen.matches(cycle).count(), 1, "{frozen}");
+}
+
+#[test]
+fn a_dependency_that_leads_back_to_the_project_is_a_cycle_too() {
+    let world = World::new();
+    world.publish("plain", "1.0.0");
+    world.write(
+        "user/.zpkg.toml",
+        "[package]\norg = \"acme\"\nproject = \"net\"\nname = \"user\"\nversion = \"1.0.0\"\n[package.repository]\nurl = \"https://example.invalid/acme/net\"\n[dependencies]\n\"@acme.net.plain\" = \"^1\"\n",
+    );
+    world.write("user/file.txt", "x");
+    world.commit("user", "1.0.0");
+    world.ok("user", &["publish"]);
+    // The published `plain` does not need `user`. The one being written does.
+    world.write(
+        "next/.zpkg.toml",
+        "[package]\norg = \"acme\"\nproject = \"net\"\nname = \"plain\"\nversion = \"1.1.0\"\n[package.repository]\nurl = \"https://example.invalid/acme/net\"\n[dependencies]\n\"@acme.net.user\" = \"^1\"\n",
+    );
+    let said = world.ok("next", &["install"]);
+    assert!(
+        said.contains("warning: circular dependency: @acme.net.plain@"),
+        "{said}"
+    );
+    assert!(!said.contains("E_PACKAGE_CYCLE"), "{said}");
+}
+
+#[test]
+fn what_the_registry_refuses_does_not_go_to_github_instead() {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    // A proxy, because a registry on this computer never has a mirror.
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", proxy.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for stream in proxy.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let length = head
+                .lines()
+                .filter_map(|line| line.split_once(": "))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map_or(0, |(_, value)| value.parse().unwrap());
+            std::io::copy(&mut (&stream).take(length), &mut std::io::sink()).unwrap();
+            let first = head.lines().next().unwrap_or_default().to_owned();
+            let (status, code) = if first.starts_with("PUT ") {
+                ("403 Forbidden", "circular_dependency")
+            } else {
+                ("404 Not Found", "not_found")
+            };
+            log.lock().unwrap().push(first);
+            let body = format!("{{\"code\":\"{code}\",\"message\":\"a -> b -> a\"}}");
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+
+    let world = World::new();
+    world.write(
+        "lib/.atto.pkg.toml",
+        &atto(
+            "@acme.net.lib",
+            &format!(
+                "{}[namespaces]\ndefault = \"lib.atto\"\n",
+                REPOSITORY.replace("example.invalid", "github.com")
+            ),
+        ),
+    );
+    world.write("lib/lib.atto", "pub fnc x() {}\n");
+    let root = world.0.path();
+    let out = Command::new(env!("CARGO_BIN_EXE_zed"))
+        .args(["publish", "--skip-vcs-checks"])
+        .current_dir(root.join("lib"))
+        .env("HOME", root.join("home"))
+        .env("ZED_PKG_HOME", root.join("store"))
+        .env("ZED_PKG_REGISTRY", "http://registry.example.invalid")
+        .env("GITHUB_TOKEN", "not-a-real-token")
+        .env("http_proxy", &address)
+        .env("https_proxy", &address)
+        .env("no_proxy", "")
+        .env_remove("NO_PROXY")
+        .env_remove("ZED_PKG_TOKEN")
+        .output()
+        .unwrap();
+    let text = said(&out);
+    let asked = asked.lock().unwrap();
+    assert!(
+        asked.iter().any(|line| line.starts_with("PUT ")),
+        "{asked:?} {text}"
+    );
+    assert!(!out.status.success(), "{text}");
+    assert!(
+        text.contains("@acme.net.lib@1.0.0 was not published")
+            && text.contains("circular_dependency: a -> b -> a"),
+        "{text}"
+    );
+    assert!(
+        !asked.iter().any(|line| line.contains("github")),
+        "{asked:?}"
+    );
+}

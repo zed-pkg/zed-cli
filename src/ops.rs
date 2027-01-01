@@ -4403,15 +4403,17 @@ pub(crate) fn publish(
                         );
                         published_registry = true;
                     }
+                    Err(error) if hermetic_registry || crate::registry::is_refusal(&error) => {
+                        return Err(error).with_context(|| {
+                            format!("{}@{} was not published", identity.key(), identity.version)
+                        });
+                    }
                     Err(error) => {
                         eprintln!(
                             "warning: registry publish failed for {}@{} ({error}); trying GitHub Release",
                             identity.key(),
                             identity.version
                         );
-                        if hermetic_registry {
-                            return Err(error);
-                        }
                     }
                 }
             }

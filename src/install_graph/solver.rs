@@ -14,10 +14,30 @@ const MAX_GRAPH_COORDINATES: usize = 10_000;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PreparedInstall {
     packages: BTreeMap<String, Candidate>,
+    /// Without the project itself.
+    pub(super) graph: super::cycles::Graph,
     pub(crate) report: PrefetchReport,
 }
 
 impl PreparedInstall {
+    fn from_solved(solved: SolveState, downloaded: usize) -> Self {
+        let mut graph = super::cycles::Graph::default();
+        for (key, chosen) in &solved.registry {
+            graph.add(key, &chosen.version.version, chosen.dependencies.keys());
+        }
+        for (key, member) in &solved.workspace {
+            graph.add(key, &member.version, member.dependencies.keys());
+        }
+        Self {
+            report: PrefetchReport {
+                resolved: solved.registry.len(),
+                downloaded,
+            },
+            graph,
+            packages: solved.registry,
+        }
+    }
+
     pub(crate) fn exact_requirements(&self) -> BTreeMap<String, String> {
         self.packages
             .iter()
@@ -173,7 +193,7 @@ fn no_version(
     })
 }
 
-fn render_constraint_path(path: &[String]) -> String {
+pub(super) fn render_constraint_path(path: &[String]) -> String {
     const HEAD: usize = 4;
     const TAIL: usize = 8;
     if path.len() <= HEAD + TAIL {
@@ -898,13 +918,9 @@ pub(super) fn solve_install(
     .solve(state)?;
 
     match outcome {
-        SearchOutcome::Solved(solved) => Ok(PreparedInstall {
-            report: PrefetchReport {
-                resolved: solved.registry.len(),
-                downloaded: source.downloaded(),
-            },
-            packages: solved.registry,
-        }),
+        SearchOutcome::Solved(solved) => {
+            Ok(PreparedInstall::from_solved(solved, source.downloaded()))
+        }
         SearchOutcome::Unsatisfiable(failure) => bail!(failure.render()),
     }
 }
@@ -1057,13 +1073,7 @@ mod tests {
         }
         .solve(state)?;
         match outcome {
-            SearchOutcome::Solved(solved) => Ok(PreparedInstall {
-                report: PrefetchReport {
-                    resolved: solved.registry.len(),
-                    downloaded: 0,
-                },
-                packages: solved.registry,
-            }),
+            SearchOutcome::Solved(solved) => Ok(PreparedInstall::from_solved(solved, 0)),
             SearchOutcome::Unsatisfiable(failure) => bail!(failure.render()),
         }
     }
@@ -1231,6 +1241,24 @@ mod tests {
         assert_eq!(solved.report.resolved, 2);
         assert_eq!(solved.selected_version("test/a"), Some("1.0.0"));
         assert_eq!(solved.selected_version("test/b"), Some("1.0.0"));
+
+        // One cycle, however many ways lead into it.
+        let solved = solve_memory(&mut source, &[("test/a", "^1"), ("test/b", "^1")]).unwrap();
+        let cycle = ["test/a@1.0.0", "test/b@1.0.0", "test/a@1.0.0"].map(str::to_owned);
+        assert_eq!(solved.graph.cycles(), BTreeSet::from([cycle.to_vec()]));
+    }
+
+    #[test]
+    fn a_cycle_of_versions_that_were_not_chosen_is_not_reported() {
+        let mut source = MemorySource::default();
+        source.publish("test/a", "1.0.0", &[]);
+        source.publish("test/a", "1.1.0", &[("test/b", "^1"), ("test/c", "^2")]);
+        source.publish("test/b", "1.0.0", &[("test/a", "^1")]);
+        source.publish("test/c", "1.0.0", &[]);
+        source.publish("test/c", "2.0.0", &[]);
+        let solved = solve_memory(&mut source, &[("test/a", "^1"), ("test/c", "^1")]).unwrap();
+        assert_eq!(solved.selected_version("test/a"), Some("1.0.0"));
+        assert!(solved.graph.cycles().is_empty(), "{:?}", solved.graph);
     }
 
     #[test]

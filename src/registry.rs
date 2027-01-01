@@ -170,7 +170,7 @@ pub trait Registry {
     ) -> Result<AuditLogResponse>;
 }
 
-/// An artifact request the registry did not satisfy.
+/// An upload or another request the registry did not satisfy.
 #[derive(Debug)]
 struct ArtifactRequestError {
     message: String,
@@ -213,6 +213,13 @@ pub fn is_outage(error: &anyhow::Error) -> bool {
 pub fn is_final_answer(error: &anyhow::Error) -> bool {
     matches!(registry_status(error), Some(Some(status))
         if (400..500).contains(&status) && !matches!(status, 408 | 429))
+}
+
+/// The registry looked at this package and will not have it. Publishing it
+/// elsewhere instead would only hide that. Being signed out (401) or sending
+/// more than one server takes (413) says nothing about the package.
+pub fn is_refusal(error: &anyhow::Error) -> bool {
+    matches!(registry_status(error), Some(Some(403 | 409 | 422)))
 }
 
 /// The website's address, which older defaults and lockfiles name as the
@@ -993,17 +1000,18 @@ impl HttpRegistry {
         let mut limited = response.take(MAX_REGISTRY_ERROR_BYTES.saturating_add(1));
         limited.read_to_end(&mut body)?;
         let complete = body.len() as u64 <= MAX_REGISTRY_ERROR_BYTES;
-        if complete
+        let message = if complete
             && let Ok(err) = serde_json::from_slice::<zed_interfaces::registry::ApiError>(&body)
         {
-            Err(anyhow!(
-                "registry error ({status}): {}: {}",
-                err.code,
-                err.message
-            ))
+            format!("registry error ({status}): {}: {}", err.code, err.message)
         } else {
-            Err(anyhow!("registry error ({status})"))
+            format!("registry error ({status})")
+        };
+        Err(ArtifactRequestError {
+            message,
+            status: Some(status.as_u16()),
         }
+        .into())
     }
 
     fn authorize(

@@ -15,7 +15,7 @@ use super::resolver::normalize_concurrency;
 use super::*;
 use crate::pack::pack;
 
-fn test_config(registry: &Path, home: &Path) -> Config {
+pub(super) fn test_config(registry: &Path, home: &Path) -> Config {
     Config {
         registry: format!("file://{}", registry.display()),
         home: home.to_path_buf(),
@@ -30,7 +30,12 @@ fn test_config(registry: &Path, home: &Path) -> Config {
     }
 }
 
-fn manifest_text(org: &str, name: &str, version: &str, dependencies: &[(&str, &str)]) -> String {
+pub(super) fn manifest_text(
+    org: &str,
+    name: &str,
+    version: &str,
+    dependencies: &[(&str, &str)],
+) -> String {
     let mut text = format!(
         r#"[package]
 org = "{org}"
