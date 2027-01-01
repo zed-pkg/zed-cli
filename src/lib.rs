@@ -8,6 +8,7 @@ pub mod attolang;
 pub mod auth;
 pub mod binary_archive;
 pub mod cargo_vendor;
+pub mod child_env;
 pub mod cli;
 pub mod cli_model;
 pub mod cli_oci;
@@ -167,5 +168,6 @@ pub mod tree;
 pub mod update;
 pub mod validation;
 pub mod vcs;
+mod versions;
 
 pub mod tool_versions;

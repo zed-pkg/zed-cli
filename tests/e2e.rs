@@ -2272,7 +2272,10 @@ fn yanked_versions_skip_ranges_but_allow_pins() {
         false,
     )
     .unwrap_err();
-    assert!(err.to_string().contains("yanked"), "unexpected: {err:#}");
+    assert!(
+        err.to_string().contains("withdrew every version"),
+        "unexpected: {err:#}"
+    );
 
     // ...but the pre-existing lockfile keeps working via --frozen.
     ops::install(

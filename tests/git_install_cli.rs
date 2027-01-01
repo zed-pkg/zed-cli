@@ -50,6 +50,12 @@ impl Fixture {
             "fn main() { println!(\"first\"); }\n",
         )
         .unwrap();
+        // A build script is the code of somebody else.
+        fs::write(
+            repo.join("build.rs"),
+            "fn main() { assert!(std::env::var_os(\"ZED_PKG_TOKEN\").is_none()); }\n",
+        )
+        .unwrap();
         fs::write(repo.join(".zpkg.toml"), MANIFEST).unwrap();
         let mut fixture = Self {
             root,
@@ -87,6 +93,7 @@ impl Fixture {
             .env("HOME", self.root.path().join("home"))
             .env("CARGO_HOME", self.root.path().join("cargo-home"))
             .env("CARGO_NET_OFFLINE", "true")
+            .env("ZED_PKG_TOKEN", "not-a-real-token")
             .env("CARGO_BUILD_JOBS", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")

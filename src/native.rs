@@ -568,7 +568,7 @@ pub fn install(
 
     for invocation in invocations(&manager, &packages, profile.as_deref())? {
         let mut command = Command::new(&invocation.program);
-        command.args(&invocation.args);
+        crate::child_env::without_zed_secrets(&mut command).args(&invocation.args);
         if manager == "apt" {
             command.env("DEBIAN_FRONTEND", "noninteractive");
         }

@@ -334,7 +334,8 @@ fn install_bin(name: &str, vendor: &Path) -> Result<tempfile::TempDir> {
     let target = work.path().join("target");
     let vendor = vendor.canonicalize()?;
     let directory = toml::Value::String(vendor.to_str().context("non-UTF8 vendor path")?.into());
-    let status = std::process::Command::new("cargo")
+    let mut cargo = std::process::Command::new("cargo");
+    let status = crate::child_env::without_zed_secrets(&mut cargo)
         .env("CARGO_HOME", work.path().join("cargo"))
         .env("CARGO_NET_OFFLINE", "true")
         .arg("--config")
