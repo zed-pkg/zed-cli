@@ -2,7 +2,7 @@
 
 `manifest.json` and `lockfile.json` are byte-for-byte copies of the generated
 schemas at zed-interfaces commit
-`87f49636b779998f14d311f47e58dd954f48a661`, the exact revision pinned in
+`f76ec6dc607bb16d517a444538bd848909211a5a`, the exact revision pinned in
 `Cargo.toml` and `Cargo.lock`.
 
 `zed validate` uses these files only to close the canonical object shapes and

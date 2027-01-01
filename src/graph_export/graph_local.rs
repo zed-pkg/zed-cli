@@ -882,7 +882,7 @@ fn render_conflict(
 /// exact name yet. Refuse those rather than draw them as another package.
 fn two_levels(key: &str) -> Result<(&str, &str)> {
     ensure!(
-        !key.starts_with('@'),
+        key.contains('/'),
         "dependency graphs do not support three-level names yet, so `{key}` cannot be drawn"
     );
     match crate::names::parse(key)? {

@@ -939,6 +939,7 @@ mod tests {
                 mirrors: Vec::new(),
                 signatures: Vec::new(),
                 registry_received_at: None,
+                owner_id: None,
             };
             self.candidates.insert(
                 (key.to_string(), version_text.to_string()),

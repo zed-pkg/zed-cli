@@ -79,15 +79,15 @@ for public_crate in ("zed-interfaces", "zed-lib"):
 expected_sources = {
     "zed-interfaces": (
         "https://github.com/zed-pkg/zed-interfaces.git",
-        "87f49636b779998f14d311f47e58dd954f48a661",
+        "f76ec6dc607bb16d517a444538bd848909211a5a",
     ),
     "zed-client": (
         "https://github.com/zed-pkg/zed-clients.git",
-        "91cc56401b3a53c5a5cb574c4464abb6cdd25d3e",
+        "e39c0bfb330d06c10c2221a02a10de7d91034c69",
     ),
     "zed-lib": (
         "https://github.com/zed-pkg/zed-lib-core.git",
-        "bafaa069cb6a89716948a7588575ca0e2f7080ab",
+        "e2e977cb237bc554e049ae812ae6020ca7fa8485",
     ),
     "zed-lock": (
         "https://github.com/zed-pkg/zed-lock.git",

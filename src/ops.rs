@@ -1828,6 +1828,7 @@ fn write_resolved_lockfile(
             mirrors: vm.mirrors.clone(),
             signed_by: pinned.as_ref().map(|key| key.key_id.clone()),
             signing_key: pinned.map(|key| key.public_key_multibase),
+            owner_id: vm.owner_id.clone(),
             unverified: crate::source_fallback::is_unverified(vm, previous.find_by_name(&vm.key())),
         });
     }
@@ -1877,6 +1878,7 @@ fn locked_version_metadata(locked: &LockedPackage) -> VersionMetadata {
         mirrors: locked.mirrors.clone(),
         signatures: Vec::new(),
         registry_received_at: None,
+        owner_id: locked.owner_id.clone(),
     }
 }
 
@@ -1897,6 +1899,7 @@ fn frozen_local_metadata_preserves_lock_identity_and_provenance() {
         mirrors: Vec::new(),
         signed_by: None,
         signing_key: None,
+        owner_id: None,
         unverified: false,
     };
     let metadata = locked_version_metadata(&locked);
@@ -2334,7 +2337,7 @@ fn install_locked(
             transaction.backup(
                 &project
                     .join("node_modules")
-                    .join(format!("@{}", locked.org))
+                    .join(crate::names::npm_scope(&locked.org))
                     .join(&*locked.folder_name()?),
             )?;
         }
@@ -2447,7 +2450,7 @@ fn install_locked(
                 used_node_adapter = true;
                 let node_dest = project
                     .join("node_modules")
-                    .join(format!("@{}", vm.org))
+                    .join(crate::names::npm_scope(&vm.org))
                     .join(&*vm.folder_name()?);
                 transaction.backup(&node_dest)?;
                 link_or_copy(&link_src, &node_dest, mode)?;
@@ -2597,7 +2600,7 @@ fn install_locked(
                 used_node_adapter = true;
                 let node_dest = project
                     .join("node_modules")
-                    .join(format!("@{org}"))
+                    .join(crate::names::npm_scope(&org))
                     .join(&name);
                 transaction.backup(&node_dest)?;
                 link_or_copy(&link_source, &node_dest, workspace_mode)?;
@@ -2840,7 +2843,7 @@ pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Resul
             transaction.backup(
                 &project
                     .join("node_modules")
-                    .join(format!("@{org}"))
+                    .join(crate::names::npm_scope(&org))
                     .join(&*name),
             )?;
         }
@@ -4629,8 +4632,10 @@ pub fn login(cfg: &Config) -> Result<()> {
 }
 
 pub fn org_claim(cfg: &Config, slug: &str) -> Result<()> {
-    if !zed_interfaces::manifest::is_slug(slug) {
-        bail!("invalid org slug `{slug}` (lowercase letters, digits, hyphens)");
+    if !zed_interfaces::is_package_owner(slug) {
+        bail!(
+            "invalid org `{slug}` (lowercase letters, digits, hyphens, or a domain with its ending first, such as `com.example`)"
+        );
     }
     let reg = cfg.open_registry()?;
     let token = cfg.resolve_token()?;
@@ -4646,8 +4651,10 @@ pub fn org_claim(cfg: &Config, slug: &str) -> Result<()> {
 /// `zed org audit <slug>` — print the org's audit trail, newest first
 /// (owner-scoped; zed-docs issue #7 governance).
 pub fn org_audit(cfg: &Config, slug: &str, limit: Option<u64>) -> Result<()> {
-    if !zed_interfaces::manifest::is_slug(slug) {
-        bail!("invalid org slug `{slug}` (lowercase letters, digits, hyphens)");
+    if !zed_interfaces::is_package_owner(slug) {
+        bail!(
+            "invalid org `{slug}` (lowercase letters, digits, hyphens, or a domain with its ending first, such as `com.example`)"
+        );
     }
     let reg = cfg.open_registry()?;
     let token = cfg.resolve_token()?;
