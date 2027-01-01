@@ -897,6 +897,11 @@ fn session_key(cfg: &Config) -> String {
     cfg.auth_url.trim_end_matches('/').to_string()
 }
 
+/// Whether a session of `zed login` comes before a saved registry token.
+pub(crate) fn has_session(cfg: &Config) -> bool {
+    load_store(&cfg.home).is_ok_and(|store| store.sessions.contains_key(&session_key(cfg)))
+}
+
 fn auth_dir(home: &Path) -> PathBuf {
     home.join("auth")
 }

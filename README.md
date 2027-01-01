@@ -222,6 +222,7 @@ the legacy version route by default or the additive target-qualified route with
 | `zed auth status` | Show the current account, authorities, and JWT expiries |
 | `zed auth refresh` | Rotate shared-auth and Supabase refresh tokens now |
 | `zed auth token` | Print the preferred current access JWT for scripting |
+| `zed auth web` | Get a registry token that you allow in the browser, with a passkey or an authenticator code |
 | `zed auth import-token` | Save a legacy opaque registry token to `credentials.toml` |
 | `zed org claim <slug>` | Claim a namespace |
 | `zed org audit <slug> [--limit N]` | Read the org's audit log — who changed published state, newest first (server registries only; needs an `owner` token) |
@@ -681,6 +682,22 @@ non-interactive use, pass `--password-stdin` or inject
 `~/.zed-pkg/auth/sessions.toml`; the directory is mode `0700` and the file is
 mode `0600` on Unix. `zed logout` attempts revocation at both authorities and
 always removes the local session.
+
+### A token that you allow in the browser
+
+`zed auth web` is the way to publish to zpkg.net from your account there. It
+shows a short code and opens the website. Compare the code, and allow it with a
+passkey or a code from your authenticator app. Then zed saves the token in
+`credentials.toml`. The token can only do what the page listed, ends after
+`--days`, and can be revoked on the website under "Tokens".
+
+A passkey always needs you at the device. For what runs without you, allow a
+small token once and put it into the secret store there:
+
+```sh
+zed auth web --scope upload --org acme --days 30 --name "acme CI" --print-token \
+  | gh secret set ZED_PKG_TOKEN --repo acme/http
+```
 
 ## Containers & OCI
 
