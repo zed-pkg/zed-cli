@@ -50,4 +50,4 @@ jobs:
         # No fleet token or persisted checkout credentials are available to it.
         env:
           ZED_PKG_ALLOW_PROJECT_CODE: "true"
-        run: bash .githooks/pre-push --ci
+        run: bash scripts/ci-latest-deps.sh
