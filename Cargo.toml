@@ -29,6 +29,10 @@ path = "src/bin/zed-git-install.rs"
 name = "zed-hex-pm"
 path = "src/bin/zed-hex.rs"
 
+[target.'cfg(not(unix))'.dependencies]
+# Replaces the running program; the shared updater uses it too.
+self-replace = "1"
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
@@ -39,11 +43,11 @@ path = "src/lib.rs"
 [dependencies]
 # One exact contract, behavior, and transport stack is shared with every Rust
 # SDK consumer. zed-cli keeps only CLI-only publication/binary/fallback edges.
-zed-interfaces = { git = "https://github.com/zed-pkg/zed-interfaces.git", rev = "58290a301d3fd7dc91000e7765953b51845185dc" }
-zed-lib = { git = "https://github.com/zed-pkg/zed-lib-core.git", rev = "2906a09bc10e5208bbb30d89655e5bc43b149f3a" }
+zed-interfaces = { git = "https://github.com/zed-pkg/zed-interfaces.git", rev = "f76ec6dc607bb16d517a444538bd848909211a5a" }
+zed-lib = { git = "https://github.com/zed-pkg/zed-lib-core.git", rev = "e2e977cb237bc554e049ae812ae6020ca7fa8485" }
 # Unified graph admission: the merged client, direct interfaces crate,
 # and direct behavior crate all resolve through one immutable Rust type authority.
-zed-client = { git = "https://github.com/zed-pkg/zed-clients.git", rev = "d0178f94ed6dbe30c4cd19070d6cd59bebbf7d8f" }
+zed-client = { git = "https://github.com/zed-pkg/zed-clients.git", rev = "e39c0bfb330d06c10c2221a02a10de7d91034c69" }
 # Includes the Windows ERROR_LOCK_VIOLATION contention normalization certified by DEN-3167.
 zed-lock = { git = "https://github.com/zed-pkg/zed-lock.git", rev = "1db0da00d30fcf2e0762f50eedb1f88458020b52" }
 anyhow = "1"
@@ -62,7 +66,7 @@ hex = "0.4"
 # Self-update must use the current hardened shared updater: SHA-256 is required
 # by default, --no-verify is disabled unless a product opts in explicitly, and
 # archive extraction is bounded and rejects unsafe entries.
-ores-clis-core = { git = "https://github.com/ORESoftware/ores-clis-core.git", rev = "611312407dfe2e0c40d5e21fa660f22b52d60c8c" }
+ores-clis-core = { git = "https://github.com/ORESoftware/ores-clis-core.git", rev = "160f0161a58f63db0df72b0c0ab328cc27a301c7" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls"] }
 rpassword = "7"
 semver = { version = "1", features = ["serde"] }

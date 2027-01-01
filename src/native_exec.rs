@@ -41,10 +41,8 @@ pub fn run(
         selected = Some(file);
     }
     let file = selected.context("command not installed in current project")?;
-    Command::new(file)
+    crate::child_env::without_zed_secrets(&mut Command::new(file))
         .args(args)
-        .env_remove("ZED_PKG_TOKEN")
-        .env_remove("ZED_PKG_SUPABASE_KEY")
         .status()
         .context("running installed command")
 }

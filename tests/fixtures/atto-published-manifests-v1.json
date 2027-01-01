@@ -43,6 +43,9 @@
     { "id": "two-level-dependency", "file": ".atto.pkg.toml", "text": "[package]\nname = \"@acme.net.http\"\n[dependencies]\n\"acme/low\" = \"1.0.0\"\n", "says": "acme/low is not a package name" },
     { "id": "capitals-in-a-dependency", "file": ".atto.pkg.toml", "text": "[package]\nname = \"@acme.net.http\"\n[dependencies]\n\"@Acme.net.low\" = \"1.0.0\"\n", "says": "@Acme.net.low is not a package name" },
     { "id": "quoted-component-from-zed", "file": ".atto.pkg.toml", "text": "[package]\nname = \"@acme.net.http\"\n[dependencies]\n\"@org.'project.1'.foo\" = \"1.0.0\"\n", "says": "is not a package name" },
+    { "id": "dependency-of-a-domain", "file": ".atto.pkg.toml", "text": "[package]\nname = \"@acme.net.http\"\n[dependencies]\n\"com.acme.net.low\" = \"1.0.0\"\n\"uk.co.acme.net.low\" = \"1.0.0\"\n" },
+    { "id": "domain-with-an-at", "file": ".atto.pkg.toml", "text": "[package]\nname = \"@acme.net.http\"\n[dependencies]\n\"@com.acme.net.low\" = \"1.0.0\"\n", "says": "@com.acme.net.low is not a package name" },
+    { "id": "no-at", "file": ".atto.pkg.toml", "text": "[package]\nname = \"@acme.net.http\"\n[dependencies]\n\"acme.net.low\" = \"1.0.0\"\n", "says": "acme.net.low is not a package name" },
     { "id": "itself", "file": ".atto.pkg.toml", "text": "[package]\nname = \"@acme.net.http\"\n[dependencies]\n\"@acme.net.http\" = \"1.4.1\"\n", "says": "cannot depend on itself" }
   ]
 }

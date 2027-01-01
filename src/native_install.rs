@@ -74,6 +74,7 @@ pub fn run(root: &Path, mode: &str, bin: Option<&str>, offline: bool) -> Result<
         "go" => {
             ensure!(cfg!(target_os = "linux"), "Go install requires Linux");
             let mut cmd = Command::new("python3");
+            crate::child_env::without_zed_secrets(&mut cmd);
             cmd.args(["-I", "-c", include_str!("../scripts/zed-go.py")]);
             if offline {
                 cmd.arg("--offline");

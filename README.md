@@ -109,12 +109,18 @@ name = "http"
 "@acme.net.tls" = "^1"
 ```
 
+The owner of a domain can use it as the organization, with its ending first and
+without an `@`. The owner of `example.com` has `org = "com.example"`, and the
+package is `com.example.net.http`. The registry asks for proof of the domain.
+`@example.net.http` is a different package, and its owner may be somebody else.
+
 Older packages have two levels, `org/name`, and leave out `project`. They keep
 working. `@acme.net.http` and `acme/http` are two different packages, and one is
 never used in place of the other.
 
 A three-level package is linked at `zed_modules/acme/net.http`, and for Node at
-`node_modules/@acme/net.http`. Binary archives, OCI and Nix exports and dependency
+`node_modules/@acme/net.http`. For `com.example.net.http` the folders are
+`zed_modules/com.example/net.http` and `node_modules/@com.example/net.http`. Binary archives, OCI and Nix exports and dependency
 graphs have no place for a project yet, so they refuse a three-level package.
 
 A lockfile entry with `unverified = true` got its hash from GitHub while the

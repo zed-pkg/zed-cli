@@ -101,7 +101,7 @@ fn check(file: &str, text: &str, name: &str, version: &str) -> Result<()> {
         .get("name")
         .with_context(|| format!("{file} needs a name under [package]"))?;
     // Older two-level packages have a plain name there.
-    let plain = !name.starts_with('@')
+    let plain = name.contains('/')
         && own
             .as_str()
             .is_some_and(|own| !own.is_empty() && !own.contains(['@', '.', '/', '\'', '"']));
@@ -232,6 +232,19 @@ mod tests {
                 }
                 (result, says) => panic!("{}: {result:?}, expected {says:?}", case.id),
             }
+        }
+    }
+
+    #[test]
+    fn a_domain_publishes_under_its_own_name_only() {
+        let publish = |own: &str| {
+            let text = format!("[package]\nname = \"{own}\"\n");
+            check(".atto.pkg.toml", &text, "com.acme.net.http", "1.4.2")
+        };
+        publish("com.acme.net.http").unwrap();
+        for other in ["@acme.net.http", "http"] {
+            let error = format!("{:#}", publish(other).unwrap_err());
+            assert!(error.contains("the name of another package"), "{error}");
         }
     }
 
