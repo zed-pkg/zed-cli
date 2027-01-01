@@ -133,6 +133,7 @@ fn zed_cli_flags_remain_a_separate_canonical_contract() {
         zpkg.get("cli").is_none(),
         ".zpkg.toml must stay within the zed-interfaces Manifest authority; CLI flags belong in .cli-flags.toml"
     );
+    assert_eq!(string_at(&zpkg, &["bin", "zed"]), "target/release/zed");
 
     let flags2env = cargo
         .get("dependencies")

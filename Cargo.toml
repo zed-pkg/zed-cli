@@ -26,6 +26,10 @@ name = "zed-git-install"
 path = "src/bin/zed-git-install.rs"
 
 [[bin]]
+name = "zed-release-intent"
+path = "src/bin/zed-release-intent.rs"
+
+[[bin]]
 name = "zed-hex-pm"
 path = "src/bin/zed-hex.rs"
 

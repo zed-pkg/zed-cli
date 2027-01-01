@@ -24,6 +24,7 @@ pub enum NativeArtifactSource {
     Jsr,
     PackagistGithub,
     TerraformModule,
+    RubyGems,
 }
 
 pub fn audited_native_source(metadata: &VersionMetadata) -> Option<NativeArtifactSource> {
@@ -74,6 +75,7 @@ fn source_accepts_org(source: NativeArtifactSource, org: &str) -> bool {
         NativeArtifactSource::Jsr => &["jsr", "deno", "bun"],
         NativeArtifactSource::PackagistGithub => &["packagist", "composer", "php"],
         NativeArtifactSource::TerraformModule => &["terraform", "terraform-registry"],
+        NativeArtifactSource::RubyGems => &["rubygems"],
     };
     aliases.contains(&normalized.as_str())
 }
@@ -133,6 +135,9 @@ pub fn audited_native_download_url(raw_url: &str) -> Option<NativeArtifactSource
         }
         "cran.r-project.org" if path.starts_with("/src/contrib/") && path.ends_with(".tar.gz") => {
             Some(NativeArtifactSource::Cran)
+        }
+        "rubygems.org" if path.starts_with("/downloads/") && path.ends_with(".gem") => {
+            Some(NativeArtifactSource::RubyGems)
         }
         "npm.jsr.io" if path.ends_with(".tgz") => Some(NativeArtifactSource::Jsr),
         "codeload.github.com" if is_packagist_codeload_path(path) => {
