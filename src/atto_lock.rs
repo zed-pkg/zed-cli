@@ -326,7 +326,7 @@ fn modules_folder(project: &Path) -> Result<PathBuf> {
     Ok(project.join(crate::config::read_manifest(project)?.modules_dir()))
 }
 
-fn is_real_folder(path: &Path) -> Result<bool> {
+pub(crate) fn is_real_folder(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(found) => Ok(found.is_dir()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -335,7 +335,7 @@ fn is_real_folder(path: &Path) -> Result<bool> {
 }
 
 /// The text of a file that is not a link. None when there is no such file.
-fn read_regular(path: &Path) -> Result<Option<String>> {
+pub(crate) fn read_regular(path: &Path) -> Result<Option<String>> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         found => ensure!(
@@ -349,7 +349,7 @@ fn read_regular(path: &Path) -> Result<Option<String>> {
         .with_context(|| format!("reading {}", path.display()))
 }
 
-fn replace_file(path: &Path, contents: &[u8]) -> Result<()> {
+pub(crate) fn replace_file(path: &Path, contents: &[u8]) -> Result<()> {
     let folder = path.parent().context("the lock has no folder")?;
     let mut temporary = NamedTempFile::new_in(folder)?;
     temporary.write_all(contents)?;

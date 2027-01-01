@@ -789,6 +789,13 @@ pub enum AttolangCmd {
         #[arg(long, env = "ZED_PKG_ATTOLANG_JSON")]
         json: bool,
     },
+    /// Print the environment in which Python, Node.js, Java and Go find the
+    /// packages of .atto.foreign.toml
+    Foreign {
+        /// Emit a JSON object instead of shell commands
+        #[arg(long, env = "ZED_PKG_ATTOLANG_JSON")]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
