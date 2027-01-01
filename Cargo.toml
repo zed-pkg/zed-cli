@@ -29,6 +29,10 @@ path = "src/bin/zed-git-install.rs"
 name = "zed-hex-pm"
 path = "src/bin/zed-hex.rs"
 
+[target.'cfg(not(unix))'.dependencies]
+# Replaces the running program; the shared updater uses it too.
+self-replace = "1"
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
