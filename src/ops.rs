@@ -1828,7 +1828,7 @@ fn write_resolved_lockfile(
             mirrors: vm.mirrors.clone(),
             signed_by: pinned.as_ref().map(|key| key.key_id.clone()),
             signing_key: pinned.map(|key| key.public_key_multibase),
-            owner_id: vm.owner_id.clone(),
+            owner_id: crate::new_owner::owner_to_lock(&previous, vm),
             unverified: crate::source_fallback::is_unverified(vm, previous.find_by_name(&vm.key())),
         });
     }
@@ -2215,6 +2215,9 @@ fn install_locked(
         }
     }
 
+    if !frozen && let Ok(text) = fs::read_to_string(&lock_path) {
+        crate::new_owner::confirm(&Lockfile::parse(&text).unwrap_or_default(), &resolved)?;
+    }
     note_missing_dependencies(resolved.values());
 
     // Resolve and validate every package's install metadata before touching the

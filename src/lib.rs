@@ -134,6 +134,7 @@ pub mod native_artifact_store;
 pub mod native_exec;
 pub mod native_host_client;
 pub mod native_install;
+mod new_owner;
 pub mod nix_bundle_write;
 pub mod nix_environment_export;
 pub mod nix_export_bundle;
