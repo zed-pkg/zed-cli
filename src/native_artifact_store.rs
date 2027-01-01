@@ -891,6 +891,7 @@ mod tests {
             mirrors: Vec::new(),
             signatures: Vec::new(),
             registry_received_at: None,
+            owner_id: None,
         }
     }
 

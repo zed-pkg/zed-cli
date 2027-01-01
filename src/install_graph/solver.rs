@@ -2,9 +2,9 @@ use super::artifact::{split_key, validate_version_identity};
 use super::*;
 use crate::local_registry::{self, LocalIndex};
 use crate::names::Named;
+use crate::versions;
 use zed_interfaces::registry::PackageMetadata;
 use zed_interfaces::version::VersionScheme;
-use zed_lib::requirement_matches;
 
 /// Registry-controlled dependency graphs must not grow provenance paths until
 /// recursive solving exhausts the process stack or memory.
@@ -141,6 +141,38 @@ fn constraint_depth(constraints: &[Constraint]) -> usize {
         .unwrap_or(usize::MAX)
 }
 
+// Both are functions of their own because `solve` calls itself once per level
+// of the tree, and every local of it takes stack on each level.
+fn warn_unreadable(key: &str, constraints: &[Constraint], versions: &[String]) {
+    for constraint in constraints {
+        versions::warn_unreadable(key, &constraint.requirement, versions);
+    }
+}
+
+fn no_version(
+    key: String,
+    constraints: Vec<Constraint>,
+    available: Vec<String>,
+    yanked: &[String],
+    latest: Option<&str>,
+    attempts: Vec<(String, Box<SolveFailure>)>,
+) -> Box<SolveFailure> {
+    let withdrawn = (!yanked.is_empty() && attempts.is_empty())
+        .then(|| versions::withdrawn(&key, yanked, latest));
+    Box::new(SolveFailure {
+        key,
+        constraints,
+        available: if withdrawn.is_some() {
+            Vec::new()
+        } else {
+            available
+        },
+        selected: None,
+        withdrawn,
+        attempts,
+    })
+}
+
 fn render_constraint_path(path: &[String]) -> String {
     const HEAD: usize = 4;
     const TAIL: usize = 8;
@@ -219,18 +251,20 @@ struct SolveFailure {
     constraints: Vec<Constraint>,
     available: Vec<String>,
     selected: Option<String>,
-    attempts: Vec<(String, SolveFailure)>,
+    withdrawn: Option<String>,
+    attempts: Vec<(String, Box<SolveFailure>)>,
 }
 
 impl SolveFailure {
-    fn selected(key: &str, constraints: &[Constraint], version: &str) -> Self {
-        Self {
+    fn selected(key: &str, constraints: &[Constraint], version: &str) -> Box<Self> {
+        Box::new(Self {
             key: key.to_string(),
             constraints: constraints.to_vec(),
             available: Vec::new(),
             selected: Some(version.to_string()),
+            withdrawn: None,
             attempts: Vec::new(),
-        }
+        })
     }
 
     fn render(&self) -> String {
@@ -241,15 +275,15 @@ impl SolveFailure {
 
     fn render_into(&self, depth: usize, lines: &mut Vec<String>) {
         let indent = "  ".repeat(depth);
+        if let Some(reason) = &self.withdrawn {
+            lines.push(format!("{indent}version conflict: {reason}"));
+        }
         match self.selected.as_deref() {
-            Some("all matching versions are yanked") => lines.push(format!(
-                "{indent}version conflict for {}: all matching versions are yanked; use an existing lock with `zed install --frozen` to replay a previously selected version",
-                self.key
-            )),
             Some(version) => lines.push(format!(
                 "{indent}version conflict for {}: selected {version}, but it does not satisfy every active requirement",
                 self.key
             )),
+            None if self.withdrawn.is_some() => {}
             None => lines.push(format!(
                 "{indent}version conflict for {}: no version satisfies every active requirement",
                 self.key
@@ -289,7 +323,8 @@ impl SolveFailure {
 
 enum SearchOutcome {
     Solved(SolveState),
-    Unsatisfiable(SolveFailure),
+    // In a box, so that each level of the search takes less stack.
+    Unsatisfiable(Box<SolveFailure>),
 }
 
 trait SolveSource {
@@ -494,7 +529,8 @@ impl<S> GraphSolver<'_, S> {
         };
         let (selection, skipped) = local_registry::select_with(index, key, |manifest| {
             constraints.iter().all(|constraint| {
-                requirement_matches(
+                versions::requirement_matches(
+                    key,
                     manifest.package.version_scheme,
                     &constraint.requirement,
                     &manifest.package.version,
@@ -547,15 +583,16 @@ impl<S: SolveSource> GraphSolver<'_, S> {
 
         if let Some(member) = self.workspace.members.get(&key) {
             if constraints.iter().any(|constraint| {
-                !requirement_matches(member.scheme, &constraint.requirement, &member.version)
+                !versions::requirement_matches(
+                    &key,
+                    member.scheme,
+                    &constraint.requirement,
+                    &member.version,
+                )
             }) {
-                return Ok(SearchOutcome::Unsatisfiable(SolveFailure {
-                    key,
-                    constraints,
-                    available: vec![member.version.clone()],
-                    selected: Some(member.version.clone()),
-                    attempts: Vec::new(),
-                }));
+                let mut failure = SolveFailure::selected(&key, &constraints, &member.version);
+                failure.available = vec![member.version.clone()];
+                return Ok(SearchOutcome::Unsatisfiable(failure));
             }
             state.workspace.insert(key, member.clone());
             return self.solve(state);
@@ -571,21 +608,27 @@ impl<S: SolveSource> GraphSolver<'_, S> {
         let (org, name) = split_key(&key)?;
         let package = self.source.package(&org, &name)?;
         let mut versions = package.versions.clone();
-        version::sort_desc(&mut versions);
+        versions::sort_desc(&key, &mut versions);
+        warn_unreadable(&key, &constraints, &versions);
         let mut attempts = Vec::new();
-        let mut matching = false;
+        let mut yanked = Vec::new();
 
         for published in &versions {
             if constraints.iter().any(|constraint| {
-                !requirement_matches(package.version_scheme, &constraint.requirement, published)
+                !versions::requirement_matches(
+                    &key,
+                    package.version_scheme,
+                    &constraint.requirement,
+                    published,
+                )
             }) {
                 continue;
             }
-            matching = true;
             let candidate =
                 self.source
                     .candidate(&key, &org, &name, published, package.version_scheme)?;
             if candidate.version.yanked {
+                yanked.push(published.clone());
                 continue;
             }
             let mut branch = state.clone();
@@ -598,18 +641,14 @@ impl<S: SolveSource> GraphSolver<'_, S> {
             }
         }
 
-        let selected = if matching && attempts.is_empty() {
-            Some("all matching versions are yanked".to_string())
-        } else {
-            None
-        };
-        Ok(SearchOutcome::Unsatisfiable(SolveFailure {
+        Ok(SearchOutcome::Unsatisfiable(no_version(
             key,
             constraints,
-            available: versions,
-            selected,
+            versions,
+            &yanked,
+            package.latest.as_deref(),
             attempts,
-        }))
+        )))
     }
 
     fn prefetch_frontier(&mut self, state: &SolveState) -> Result<()> {
@@ -636,10 +675,15 @@ impl<S: SolveSource> GraphSolver<'_, S> {
             let (org, name) = split_key(key)?;
             let package = self.source.package(&org, &name)?;
             let mut versions = package.versions.clone();
-            version::sort_desc(&mut versions);
+            versions::sort_desc(key, &mut versions);
             let Some(published) = versions.into_iter().find(|published| {
                 constraints.iter().all(|constraint| {
-                    requirement_matches(package.version_scheme, &constraint.requirement, published)
+                    versions::requirement_matches(
+                        key,
+                        package.version_scheme,
+                        &constraint.requirement,
+                        published,
+                    )
                 })
             }) else {
                 continue;
@@ -661,12 +705,13 @@ impl<S: SolveSource> GraphSolver<'_, S> {
         self.source.prefetch(&requests)
     }
 
-    fn propagate(&self, state: &mut SolveState) -> Result<Option<SolveFailure>> {
+    fn propagate(&self, state: &mut SolveState) -> Result<Option<Box<SolveFailure>>> {
         loop {
             for (key, candidate) in &state.registry {
                 let constraints = state.constraints.get(key).cloned().unwrap_or_default();
                 if constraints.iter().any(|constraint| {
-                    !requirement_matches(
+                    !versions::requirement_matches(
+                        key,
                         candidate.scheme,
                         &constraint.requirement,
                         &candidate.version.version,
@@ -682,7 +727,12 @@ impl<S: SolveSource> GraphSolver<'_, S> {
             for (key, member) in &state.workspace {
                 let constraints = state.constraints.get(key).cloned().unwrap_or_default();
                 if constraints.iter().any(|constraint| {
-                    !requirement_matches(member.scheme, &constraint.requirement, &member.version)
+                    !versions::requirement_matches(
+                        key,
+                        member.scheme,
+                        &constraint.requirement,
+                        &member.version,
+                    )
                 }) {
                     return Ok(Some(SolveFailure::selected(
                         key,
@@ -889,6 +939,7 @@ mod tests {
                 mirrors: Vec::new(),
                 signatures: Vec::new(),
                 registry_received_at: None,
+                owner_id: None,
             };
             self.candidates.insert(
                 (key.to_string(), version_text.to_string()),
@@ -1165,7 +1216,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("all matching versions are yanked"),
+            error.contains("withdrew every version that the requirement allows (1.0.0)"),
             "{error}"
         );
         assert!(error.contains("--frozen"), "{error}");

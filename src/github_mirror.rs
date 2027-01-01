@@ -129,6 +129,7 @@ fn github_version_metadata(
         mirrors: Vec::new(),
         signatures: Vec::new(),
         registry_received_at: None,
+        owner_id: None,
     }
 }
 

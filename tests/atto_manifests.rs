@@ -534,6 +534,41 @@ fn an_install_writes_the_lock_that_the_compilers_read() {
     assert!(!lock.contains("[[package]]"), "{lock}");
 }
 
+#[test]
+fn the_lock_covers_a_package_that_a_domain_owns() {
+    let world = World::new();
+    library(&world, "http", "1.4.2", "");
+    world.write(
+        "low/.atto.pkg.toml",
+        &atto(
+            "com.acme.net.low",
+            &format!("{REPOSITORY}[namespaces]\ndefault = \"lib.atto\"\n"),
+        ),
+    );
+    world.write("low/lib.atto", "pub fnc x() {}\n");
+    world.commit("low", "1.0.0");
+    world.ok("low", &["publish"]);
+    world.write(
+        "app/.atto.app.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@acme.net.http\" = \"1.4.2\"\n\"com.acme.net.low\" = \"1.0.0\"\n",
+        ),
+    );
+    world.ok("app", &["install"]);
+    let app = world.0.path().join("app");
+    let lock = fs::read_to_string(app.join(".atto.lock")).unwrap();
+    assert!(
+        lock.contains("name = \"com.acme.net.low\"\nversion = \"1.0.0\"\nsource = \"vendor:.zed/atto/com.acme/net/low\""),
+        "{lock}"
+    );
+    world.ok("app", &["install", "--frozen"]);
+
+    world.ok("app", &["uninstall", "@acme.net.http"]);
+    assert!(!app.join(".zed/atto/acme/net/http").exists());
+    assert!(app.join(".zed/atto/com.acme/net/low/lib.atto").is_file());
+}
+
 const HTTP: &str = "[dependencies]\n\"@acme.net.http\" = \"1.4.2\"\n";
 
 /// What a checkout brings to make a compiler build its own files as `http`.

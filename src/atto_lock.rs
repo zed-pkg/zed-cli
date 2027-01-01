@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use tempfile::{NamedTempFile, TempDir};
 use walkdir::WalkDir;
 use zed_interfaces::lockfile::Lockfile;
+use zed_interfaces::package_identity;
 use zed_interfaces::package_name::PackageName;
 use zed_interfaces::paths::LOCKFILE_FILE;
 use zed_interfaces::version::Requirement;
@@ -131,8 +132,12 @@ pub(crate) fn remove_uninstalled(project: &Path) -> Result<()> {
             .iter()
             .map(|level| level.to_string_lossy())
             .collect();
-        let installed = crate::attolang::module_slot(&format!("@{}", levels.join(".")))
-            .is_some_and(|slot| modules.join(slot).exists());
+        let [org, project, name] = &levels[..] else {
+            continue;
+        };
+        let installed =
+            crate::attolang::module_slot(&package_identity(org, Some(project.as_ref()), name))
+                .is_some_and(|slot| modules.join(slot).exists());
         if !installed {
             crate::materialize::replace_destination(folder.path())?;
         }
@@ -265,7 +270,7 @@ fn render(root: &str, zpkg_lock: &str, entries: &[Entry]) -> Result<String> {
     Ok(text)
 }
 
-/// `acme/net/http` for `@acme.net.http`.
+/// `acme/net/http` for `@acme.net.http`, and `com.acme/net/http` for `com.acme.net.http`.
 fn vendor_path(name: &str) -> Result<String> {
     Ok(PackageName::parse(name)?.levels().join("/"))
 }

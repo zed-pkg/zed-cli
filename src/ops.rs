@@ -1750,8 +1750,7 @@ fn validate_frozen_manifest_requirements(
         let entry = lock
             .find_by_name(key)
             .with_context(|| format!("--frozen: `{key}` is not in {LOCKFILE_FILE}"))?;
-        let req = Requirement::parse(req_str);
-        if !req.matches(&entry.version) {
+        if !crate::versions::satisfies(key, req_str, &entry.version) {
             bail!(
                 "--frozen: lockfile pins {key}@{} which no longer satisfies `{req_str}`",
                 entry.version
@@ -1829,6 +1828,7 @@ fn write_resolved_lockfile(
             mirrors: vm.mirrors.clone(),
             signed_by: pinned.as_ref().map(|key| key.key_id.clone()),
             signing_key: pinned.map(|key| key.public_key_multibase),
+            owner_id: vm.owner_id.clone(),
             unverified: crate::source_fallback::is_unverified(vm, previous.find_by_name(&vm.key())),
         });
     }
@@ -1878,6 +1878,7 @@ fn locked_version_metadata(locked: &LockedPackage) -> VersionMetadata {
         mirrors: locked.mirrors.clone(),
         signatures: Vec::new(),
         registry_received_at: None,
+        owner_id: locked.owner_id.clone(),
     }
 }
 
@@ -1898,6 +1899,7 @@ fn frozen_local_metadata_preserves_lock_identity_and_provenance() {
         mirrors: Vec::new(),
         signed_by: None,
         signing_key: None,
+        owner_id: None,
         unverified: false,
     };
     let metadata = locked_version_metadata(&locked);
@@ -2146,7 +2148,7 @@ fn install_locked(
                 }
             }
             if let Some(existing) = resolved.get(&key) {
-                if req.matches(&existing.version) {
+                if crate::versions::satisfies(&key, &req_str, &existing.version) {
                     continue;
                 }
                 bail!(
@@ -2162,16 +2164,21 @@ fn install_locked(
             // fails with a message that says so. Installs pinned by an
             // existing lockfile keep working because --frozen skips
             // resolution entirely.
+            crate::versions::warn_unreadable(&key, &req_str, &pkg.versions);
             let mut candidates = pkg.versions.clone();
             let mut skipped_yanked: Vec<String> = Vec::new();
             let vm = loop {
-                let resolved = version::resolve(&req, &candidates).map(str::to_string);
+                let resolved =
+                    crate::versions::resolve(&key, &req_str, &candidates).map(str::to_string);
                 let Some(version) = resolved else {
                     if !skipped_yanked.is_empty() {
                         bail!(
-                            "the only version(s) of {key} satisfying `{req_str}` are yanked \
-                             ({}); existing lockfiles keep working via `zed install --frozen`",
-                            skipped_yanked.join(", ")
+                            "`{req_str}`: {}",
+                            crate::versions::withdrawn(
+                                &key,
+                                &skipped_yanked,
+                                pkg.latest.as_deref()
+                            )
                         );
                     }
                     bail!(
@@ -2330,7 +2337,7 @@ fn install_locked(
             transaction.backup(
                 &project
                     .join("node_modules")
-                    .join(format!("@{}", locked.org))
+                    .join(crate::names::npm_scope(&locked.org))
                     .join(&*locked.folder_name()?),
             )?;
         }
@@ -2443,7 +2450,7 @@ fn install_locked(
                 used_node_adapter = true;
                 let node_dest = project
                     .join("node_modules")
-                    .join(format!("@{}", vm.org))
+                    .join(crate::names::npm_scope(&vm.org))
                     .join(&*vm.folder_name()?);
                 transaction.backup(&node_dest)?;
                 link_or_copy(&link_src, &node_dest, mode)?;
@@ -2593,7 +2600,7 @@ fn install_locked(
                 used_node_adapter = true;
                 let node_dest = project
                     .join("node_modules")
-                    .join(format!("@{org}"))
+                    .join(crate::names::npm_scope(&org))
                     .join(&name);
                 transaction.backup(&node_dest)?;
                 link_or_copy(&link_source, &node_dest, workspace_mode)?;
@@ -2836,7 +2843,7 @@ pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Resul
             transaction.backup(
                 &project
                     .join("node_modules")
-                    .join(format!("@{org}"))
+                    .join(crate::names::npm_scope(&org))
                     .join(&*name),
             )?;
         }
@@ -3146,7 +3153,7 @@ fn configure_lifecycle_command(
     native_dependencies: &NativeDependencies,
     native_outcome: &NativeInstallOutcome,
 ) -> Result<()> {
-    command
+    crate::child_env::without_zed_secrets(command)
         .current_dir(work)
         .env("ZED_INSTALL_PHASE", phase)
         .env("ZED_INSTALL_PACKAGE", key)
@@ -3828,6 +3835,9 @@ pub(crate) fn run(project: &Path, command: &str, args: &[String]) -> Result<i32>
     };
     #[cfg(not(windows))]
     let mut child = Command::new(program);
+    if hoisted.is_some() {
+        crate::child_env::without_zed_secrets(&mut child);
+    }
     let status = child
         .args(args)
         .env("PATH", &new_path)
@@ -4063,10 +4073,7 @@ pub(crate) fn add(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
                 )
             })?;
             // Caret-range a semver-ish latest; pin an opaque tag exactly.
-            match version::parse_version(&latest) {
-                Some(_) => format!("^{latest}"),
-                None => latest,
-            }
+            crate::versions::requirement_for_latest(&crate::names::join(&org, &name), &latest)
         }
     };
     let mut manifest = read_manifest(project)?;
@@ -4625,8 +4632,10 @@ pub fn login(cfg: &Config) -> Result<()> {
 }
 
 pub fn org_claim(cfg: &Config, slug: &str) -> Result<()> {
-    if !zed_interfaces::manifest::is_slug(slug) {
-        bail!("invalid org slug `{slug}` (lowercase letters, digits, hyphens)");
+    if !zed_interfaces::is_package_owner(slug) {
+        bail!(
+            "invalid org `{slug}` (lowercase letters, digits, hyphens, or a domain with its ending first, such as `com.example`)"
+        );
     }
     let reg = cfg.open_registry()?;
     let token = cfg.resolve_token()?;
@@ -4642,8 +4651,10 @@ pub fn org_claim(cfg: &Config, slug: &str) -> Result<()> {
 /// `zed org audit <slug>` — print the org's audit trail, newest first
 /// (owner-scoped; zed-docs issue #7 governance).
 pub fn org_audit(cfg: &Config, slug: &str, limit: Option<u64>) -> Result<()> {
-    if !zed_interfaces::manifest::is_slug(slug) {
-        bail!("invalid org slug `{slug}` (lowercase letters, digits, hyphens)");
+    if !zed_interfaces::is_package_owner(slug) {
+        bail!(
+            "invalid org `{slug}` (lowercase letters, digits, hyphens, or a domain with its ending first, such as `com.example`)"
+        );
     }
     let reg = cfg.open_registry()?;
     let token = cfg.resolve_token()?;

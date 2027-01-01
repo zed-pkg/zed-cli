@@ -282,11 +282,7 @@ fn resolve_requested_specs(
                 let latest = package
                     .latest
                     .with_context(|| format!("{key} has no published versions"))?;
-                if version::parse_version(&latest).is_some() {
-                    format!("^{latest}")
-                } else {
-                    latest
-                }
+                crate::versions::requirement_for_latest(key, &latest)
             }
         };
         dependencies.insert(key.clone(), requirement);

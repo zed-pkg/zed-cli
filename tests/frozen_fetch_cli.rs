@@ -100,6 +100,7 @@ fn locked_package(
         mirrors: Vec::new(),
         signatures: Vec::new(),
         registry_received_at: None,
+        owner_id: None,
     };
     let locked = LockedPackage {
         org: org.to_string(),
@@ -115,6 +116,7 @@ fn locked_package(
         mirrors: Vec::new(),
         signed_by: None,
         signing_key: None,
+        owner_id: None,
         unverified: false,
     };
     (locked, metadata)

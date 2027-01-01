@@ -18,7 +18,6 @@ const EXTERNAL_PREFIX: &str = "zed-";
 const GITOPS_EXTERNAL_COMMAND: &str = "gitops";
 const HEX_PM_EXTERNAL_COMMAND: &str = "hex.pm";
 const EXTERNAL_COMMAND_ENV: &str = "ZED_EXTERNAL_SUBCOMMAND";
-const EXTERNAL_SECRET_ENVS: &[&str] = &["ZED_PKG_TOKEN", "ZED_PKG_SUPABASE_KEY"];
 const FORBIDDEN_EXTERNAL_ROOT_OPTIONS: &[&str] = &["--token", "--supabase-key"];
 
 const ROOT_VALUE_OPTIONS: &[(&str, &str)] = &[
@@ -446,9 +445,7 @@ fn external_command(executable: &Path, route: &ExternalRoute) -> ProcessCommand 
     // External commands are a separate execution boundary. Do not give them
     // parent-process credentials implicitly. Future signed modules must request
     // narrowly delegated capabilities explicitly.
-    for key in EXTERNAL_SECRET_ENVS {
-        command.env_remove(key);
-    }
+    crate::child_env::without_zed_secrets(&mut command);
     for (key, value) in &route.environment {
         command.env(key, value);
     }
@@ -587,7 +584,7 @@ mod tests {
         let command = external_command(Path::new("/bin/true"), &route);
         let envs = command.get_envs().collect::<Vec<_>>();
 
-        for key in EXTERNAL_SECRET_ENVS {
+        for key in crate::child_env::ZED_SECRET_ENVS {
             assert!(
                 envs.iter()
                     .any(|(name, value)| { *name == OsStr::new(key) && value.is_none() })
