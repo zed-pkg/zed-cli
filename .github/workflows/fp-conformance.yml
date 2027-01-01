@@ -3,9 +3,8 @@ name: fp-conformance
 # Functional-programming conformance ratchet.
 #
 # Deliberately cheap: stdlib Python, no dependency install, no dependency
-# network. It compares current findings against the recorded budget and fails
-# only on regression, so the pre-existing backlog never blocks a pull request
-# while new violations do.
+# network. PRs must never increase any rule count over their exact base.
+# Push and manual runs retain the fixed repository-wide debt budget.
 #
 # Language-native checks (cargo clippy, eslint, dart analyze) are configured in
 # the tree but not run here, to keep Actions minutes low. See FP-GUIDELINES.md.
@@ -44,7 +43,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 2
           show-progress: false
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -54,9 +53,24 @@ jobs:
 
       - name: Scan
         run: |
-          python3 tools/fp-conformance/fp_conformance.py . \
+          set -euo pipefail
+          scanner=tools/fp-conformance/fp_conformance.py
+          budget=tools/fp-conformance/budget.json
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # Compare the tested merge tree with its first parent. Keep the
+            # base outside the candidate scan and use the trusted base scanner.
+            base=$(git rev-parse HEAD^1)
+            test "$base" = "${{ github.event.pull_request.base.sha }}"
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            git archive "$base" | tar -x -C "$tmp"
+            scanner="$tmp/$scanner"
+            budget="$RUNNER_TEMP/fp-base.json"
+            (cd "$tmp" && python3 "$scanner" . --write-budget "$budget")
+          fi
+          python3 "$scanner" . \
             --json fp-findings.json \
-            --budget tools/fp-conformance/budget.json \
+            --budget "$budget" \
             --limit 60
 
       - name: Upload findings

@@ -2064,7 +2064,7 @@ fn install_locked(
                         local_manifest.package.version
                     );
                 }
-                if !workspace_links.contains_key(&key) {
+                if *local_dir != project_root && !workspace_links.contains_key(&key) {
                     workspace_links.insert(key.clone(), local_dir.clone());
                     for (sub_key, sub_req) in local_manifest.dependencies {
                         let (sub_org, sub_name) = split_key(&sub_key)?;
@@ -2203,9 +2203,9 @@ fn install_locked(
             }
         }
         let unused: Vec<&str> = local_overrides
-            .keys()
-            .filter(|key| !workspace_links.contains_key(*key))
-            .map(String::as_str)
+            .iter()
+            .filter(|(key, folder)| !workspace_links.contains_key(*key) && **folder != project_root)
+            .map(|(key, _)| key.as_str())
             .collect();
         if !unused.is_empty() {
             bail!(
@@ -4309,6 +4309,7 @@ pub(crate) fn publish(
     };
 
     let packages = pack_cmd(project, None)?;
+    crate::install_graph::refuse_cycles(project, cfg, &packages)?;
 
     if dry_run {
         for package in &packages {
@@ -4403,15 +4404,17 @@ pub(crate) fn publish(
                         );
                         published_registry = true;
                     }
+                    Err(error) if hermetic_registry || crate::registry::is_refusal(&error) => {
+                        return Err(error).with_context(|| {
+                            format!("{}@{} was not published", identity.key(), identity.version)
+                        });
+                    }
                     Err(error) => {
                         eprintln!(
                             "warning: registry publish failed for {}@{} ({error}); trying GitHub Release",
                             identity.key(),
                             identity.version
                         );
-                        if hermetic_registry {
-                            return Err(error);
-                        }
                     }
                 }
             }

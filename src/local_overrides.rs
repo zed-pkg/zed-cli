@@ -165,7 +165,9 @@ pub(crate) fn resolve(
                     canonical.display()
                 );
             }
-            if paths_overlap(&canonical, &modules) {
+            // Packages that depend on each other by path lead back to the
+            // project itself. It is already in place, so nothing is linked.
+            if canonical != canonical_project && paths_overlap(&canonical, &modules) {
                 bail!(
                     "local path override for `{package}` overlaps Zed package install directory {}",
                     modules.display()

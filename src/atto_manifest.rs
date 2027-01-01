@@ -833,7 +833,10 @@ fn local_paths(root: &Path, packages: &[Package]) -> Result<BTreeMap<String, Str
     while let Some((base, file, name, path, version)) = queue.pop() {
         let Some(path) = path else { continue };
         let folder = fold(&base.join(&path));
-        let shown = folder.to_string_lossy().replace('\\', "/");
+        let shown = match folder.to_string_lossy().replace('\\', "/") {
+            shown if shown.is_empty() => ".".to_owned(),
+            shown => shown,
+        };
         if let Some(other) = found.get(&name) {
             ensure!(
                 *other == shown,

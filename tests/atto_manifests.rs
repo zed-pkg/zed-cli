@@ -665,3 +665,259 @@ fn copies_are_never_written_through_a_link() {
     assert!(root.join("app/.zed/atto/acme/net/http").is_dir());
     assert_eq!(fs::read_dir(root.join("elsewhere")).unwrap().count(), 1);
 }
+
+/// A library of `acme/net` that is ready to be published as 1.0.0.
+fn library_that_needs(world: &World, name: &str, dependencies: &str) {
+    world.write(
+        &format!("{name}/.atto.pkg.toml"),
+        &atto(
+            &format!("@acme.net.{name}"),
+            &format!(
+                "{REPOSITORY}[namespaces]\ndefault = \"lib.atto\"\n[dependencies]\n{dependencies}"
+            ),
+        ),
+    );
+    world.write(&format!("{name}/lib.atto"), "pub fnc x() {}\n");
+}
+
+/// A registry with `ping` and `pong`, which need each other, from before they
+/// were refused: each was published where the other one did not exist.
+fn old_registry_with_a_cycle(world: &World) {
+    let root = world.0.path();
+    for (name, other) in [("ping", "pong"), ("pong", "ping")] {
+        library_that_needs(world, name, &format!("\"@acme.net.{other}\" = \"1.0.0\"\n"));
+        world.commit(name, "1.0.0");
+        world.ok(name, &["publish"]);
+        fs::rename(root.join("registry"), root.join(format!("only-{name}"))).unwrap();
+        fs::create_dir(root.join("registry")).unwrap();
+    }
+    for half in ["only-ping", "only-pong"] {
+        for entry in walkdir::WalkDir::new(root.join(half)) {
+            let entry = entry.unwrap();
+            let to = root
+                .join("registry")
+                .join(entry.path().strip_prefix(root.join(half)).unwrap());
+            if entry.file_type().is_dir() {
+                fs::create_dir_all(to).unwrap();
+            } else {
+                fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+}
+
+const PING_PONG: &str = "@acme.net.ping@1.0.0 -> @acme.net.pong@1.0.0 -> @acme.net.ping@1.0.0\n";
+
+#[test]
+fn packages_that_depend_on_each_other_install_with_a_warning() {
+    let world = World::new();
+    old_registry_with_a_cycle(&world);
+    world.write(
+        "app/.atto.app.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@acme.net.ping\" = \"1.0.0\"\n\"@acme.net.pong\" = \"^1.0.0\"\n",
+        ),
+    );
+    let out = world.zed("app", &["install"]);
+    let warned = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{warned}");
+    let cycle = format!("warning: circular dependency: {PING_PONG}");
+    assert_eq!(warned.matches(&cycle).count(), 1, "{warned}");
+    assert_eq!(warned.matches("circular").count(), 1, "{warned}");
+    assert!(warned.contains("cannot be published"), "{warned}");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("circular"));
+    assert!(world.installed("app", "net.ping") && world.installed("app", "net.pong"));
+
+    let frozen = world.ok("app", &["install", "--frozen"]);
+    assert_eq!(frozen.matches(&cycle).count(), 1, "{frozen}");
+}
+
+#[test]
+fn packages_that_depend_on_each_other_are_not_published() {
+    let refused = |world: &World, name: &str, args: &[&str], cycle: &str| {
+        let out = world.zed(name, args);
+        let text = said(&out);
+        assert!(!out.status.success(), "{text}");
+        assert!(
+            text.contains(&format!("@acme.net.{name}@1.0.0 cannot be published")),
+            "{text}"
+        );
+        assert!(text.contains(cycle), "{text}");
+        let published = format!("registry/packages/acme/net.{name}");
+        assert!(!world.0.path().join(published).exists());
+    };
+
+    // In folders next to each other, so already the first one is refused.
+    let world = World::new();
+    for (name, other) in [("ping", "pong"), ("pong", "ping")] {
+        library_that_needs(
+            &world,
+            name,
+            &format!("\"@acme.net.{other}\" = {{ path = \"../{other}\", version = \"1.0.0\" }}\n"),
+        );
+        world.commit(name, "1.0.0");
+    }
+    refused(&world, "ping", &["publish"], PING_PONG);
+    let trial = &["publish", "--dry-run", "--allow-dirty"];
+    refused(&world, "ping", trial, PING_PONG);
+
+    // They still install, in the folder of one of them and for an app.
+    let text = world.ok("ping", &["install"]);
+    assert!(text.contains(PING_PONG), "{text}");
+    assert!(world.installed("ping", "net.pong") && !world.installed("ping", "net.ping"));
+    world.write(
+        "app/.atto.app.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@acme.net.ping\" = { path = \"../ping\" }\n\"@acme.net.pong\" = { path = \"../pong\" }\n",
+        ),
+    );
+    let text = world.ok("app", &["install"]);
+    assert!(text.contains(PING_PONG), "{text}");
+
+    // Through the registry the one that closes the cycle is refused.
+    let world = World::new();
+    for (name, needs) in [("ping", "mid"), ("mid", "pong"), ("pong", "ping")] {
+        library_that_needs(
+            &world,
+            name,
+            &format!("\"@acme.net.{needs}\" = \"1.0.0\"\n"),
+        );
+        world.commit(name, "1.0.0");
+    }
+    world.ok("ping", &["publish"]);
+    world.ok("mid", &["publish"]);
+    let whole = "@acme.net.mid@1.0.0 -> @acme.net.pong@1.0.0 -> @acme.net.ping@1.0.0 -> @acme.net.mid@1.0.0\n";
+    refused(&world, "pong", &["publish"], whole);
+
+    // One far down counts as well, and a package next to it does not.
+    let world = World::new();
+    old_registry_with_a_cycle(&world);
+    library_that_needs(&world, "one", "");
+    library_that_needs(&world, "top", "\"@acme.net.ping\" = \"1.0.0\"\n");
+    for name in ["one", "top"] {
+        world.commit(name, "1.0.0");
+    }
+    world.ok("one", &["publish"]);
+    refused(&world, "top", &["publish"], PING_PONG);
+
+    // A dependency that is listed but cannot be loaded does not stop others.
+    let lost = "registry/packages/acme/net.ping/versions/1.0.0.json";
+    fs::remove_file(world.0.path().join(lost)).unwrap();
+    let text = world.ok("top", &["publish", "--allow-dirty"]);
+    assert!(
+        text.contains("could not look for circular dependencies through @acme.net.ping@1.0.0"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_dependency_that_leads_back_to_the_project_is_a_cycle_too() {
+    let world = World::new();
+    world.publish("plain", "1.0.0");
+    world.write(
+        "user/.zpkg.toml",
+        "[package]\norg = \"acme\"\nproject = \"net\"\nname = \"user\"\nversion = \"1.0.0\"\n[package.repository]\nurl = \"https://example.invalid/acme/net\"\n[dependencies]\n\"@acme.net.plain\" = \"^1\"\n",
+    );
+    world.write("user/file.txt", "x");
+    world.commit("user", "1.0.0");
+    world.ok("user", &["publish"]);
+    // The published `plain` does not need `user`. The one being written does.
+    world.write(
+        "next/.zpkg.toml",
+        "[package]\norg = \"acme\"\nproject = \"net\"\nname = \"plain\"\nversion = \"1.1.0\"\n[package.repository]\nurl = \"https://example.invalid/acme/net\"\n[dependencies]\n\"@acme.net.user\" = \"^1\"\n",
+    );
+    let said = world.ok("next", &["install"]);
+    assert!(
+        said.contains("warning: circular dependency: @acme.net.plain@"),
+        "{said}"
+    );
+    assert!(!world.zed("next", &["publish"]).status.success());
+}
+
+#[test]
+fn what_the_registry_refuses_does_not_go_to_github_instead() {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    // A proxy, because a registry on this computer never has a mirror.
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", proxy.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for stream in proxy.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let length = head
+                .lines()
+                .filter_map(|line| line.split_once(": "))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map_or(0, |(_, value)| value.parse().unwrap());
+            std::io::copy(&mut (&stream).take(length), &mut std::io::sink()).unwrap();
+            let first = head.lines().next().unwrap_or_default().to_owned();
+            let (status, code) = if first.starts_with("PUT ") {
+                ("403 Forbidden", "circular_dependency")
+            } else {
+                ("404 Not Found", "not_found")
+            };
+            log.lock().unwrap().push(first);
+            let body = format!("{{\"code\":\"{code}\",\"message\":\"a -> b -> a\"}}");
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+
+    let world = World::new();
+    world.write(
+        "lib/.atto.pkg.toml",
+        &atto(
+            "@acme.net.lib",
+            &format!(
+                "{}[namespaces]\ndefault = \"lib.atto\"\n",
+                REPOSITORY.replace("example.invalid", "github.com")
+            ),
+        ),
+    );
+    world.write("lib/lib.atto", "pub fnc x() {}\n");
+    let root = world.0.path();
+    let out = Command::new(env!("CARGO_BIN_EXE_zed"))
+        .args(["publish", "--skip-vcs-checks"])
+        .current_dir(root.join("lib"))
+        .env("HOME", root.join("home"))
+        .env("ZED_PKG_HOME", root.join("store"))
+        .env("ZED_PKG_REGISTRY", "http://registry.example.invalid")
+        .env("GITHUB_TOKEN", "not-a-real-token")
+        .env("http_proxy", &address)
+        .env("https_proxy", &address)
+        .env("no_proxy", "")
+        .env_remove("NO_PROXY")
+        .env_remove("ZED_PKG_TOKEN")
+        .output()
+        .unwrap();
+    let text = said(&out);
+    let asked = asked.lock().unwrap();
+    assert!(
+        asked.iter().any(|line| line.starts_with("PUT ")),
+        "{asked:?} {text}"
+    );
+    assert!(!out.status.success(), "{text}");
+    assert!(
+        text.contains("@acme.net.lib@1.0.0 was not published")
+            && text.contains("circular_dependency: a -> b -> a"),
+        "{text}"
+    );
+    assert!(
+        !asked.iter().any(|line| line.contains("github")),
+        "{asked:?}"
+    );
+}
