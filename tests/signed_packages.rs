@@ -293,7 +293,10 @@ fn only_what_the_org_signed_is_installed() {
     assert!(text.contains("is signed with the key `office`"), "{text}");
     assert_eq!(lock(&world, "app").signed_by.as_deref(), Some("office"));
     let text = world.ok(&world.address, "app", &["install"]);
-    assert!(!text.contains("warning"), "only once: {text}");
+    assert!(
+        !text.contains("is signed with the key"),
+        "only once: {text}"
+    );
 }
 
 #[test]
