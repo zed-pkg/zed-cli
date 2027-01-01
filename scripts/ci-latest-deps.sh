@@ -25,7 +25,7 @@ for repo in ores-otel/ores-interfaces ores-otel/ores.otel.log \
     cd "$tmp/$repo"
     printf '%s %s\n' "$repo" "$(git rev-parse HEAD)"
     test "$ZED_PKG_REGISTRY" = "file://$tmp/registry"
-    zed --registry "file://$tmp/registry" publish --skip-vcs-checks
+    GITHUB_REPOSITORY="$repo" zed --registry "file://$tmp/registry" publish --skip-vcs-checks
   )
 done
 bash .githooks/pre-push --ci
