@@ -439,21 +439,52 @@ fn a_package_cannot_carry_the_name_of_another_one() {
     assert!(!world.0.path().join("app/zed_modules/evil").exists());
 }
 
+/// A library of `acme/net` that is ready to be published as 1.0.0.
+fn library_that_needs(world: &World, name: &str, dependencies: &str) {
+    world.write(
+        &format!("{name}/.atto.pkg.toml"),
+        &atto(
+            &format!("@acme.net.{name}"),
+            &format!(
+                "{REPOSITORY}[namespaces]\ndefault = \"lib.atto\"\n[dependencies]\n{dependencies}"
+            ),
+        ),
+    );
+    world.write(&format!("{name}/lib.atto"), "pub fnc x() {}\n");
+}
+
+/// A registry with `ping` and `pong`, which need each other, from before they
+/// were refused: each was published where the other one did not exist.
+fn old_registry_with_a_cycle(world: &World) {
+    let root = world.0.path();
+    for (name, other) in [("ping", "pong"), ("pong", "ping")] {
+        library_that_needs(world, name, &format!("\"@acme.net.{other}\" = \"1.0.0\"\n"));
+        world.commit(name, "1.0.0");
+        world.ok(name, &["publish"]);
+        fs::rename(root.join("registry"), root.join(format!("only-{name}"))).unwrap();
+        fs::create_dir(root.join("registry")).unwrap();
+    }
+    for half in ["only-ping", "only-pong"] {
+        for entry in walkdir::WalkDir::new(root.join(half)) {
+            let entry = entry.unwrap();
+            let to = root
+                .join("registry")
+                .join(entry.path().strip_prefix(root.join(half)).unwrap());
+            if entry.file_type().is_dir() {
+                fs::create_dir_all(to).unwrap();
+            } else {
+                fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+}
+
+const PING_PONG: &str = "@acme.net.ping@1.0.0 -> @acme.net.pong@1.0.0 -> @acme.net.ping@1.0.0\n";
+
 #[test]
 fn packages_that_depend_on_each_other_install_with_a_warning() {
     let world = World::new();
-    for (name, other) in [("ping", "pong"), ("pong", "ping")] {
-        let rest = format!(
-            "{REPOSITORY}[namespaces]\ndefault = \"lib.atto\"\n[dependencies]\n\"@acme.net.{other}\" = \"1.0.0\"\n"
-        );
-        world.write(
-            &format!("{name}/.atto.pkg.toml"),
-            &atto(&format!("@acme.net.{name}"), &rest),
-        );
-        world.write(&format!("{name}/lib.atto"), "pub fnc x() {}\n");
-        world.commit(name, "1.0.0");
-        world.ok(name, &["publish"]);
-    }
+    old_registry_with_a_cycle(&world);
     world.write(
         "app/.atto.app.toml",
         &atto(
@@ -464,15 +495,70 @@ fn packages_that_depend_on_each_other_install_with_a_warning() {
     let out = world.zed("app", &["install"]);
     let warned = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(out.status.success(), "{warned}");
-    let cycle = "warning: circular dependency: @acme.net.ping@1.0.0 -> @acme.net.pong@1.0.0 -> @acme.net.ping@1.0.0\n";
-    assert_eq!(warned.matches(cycle).count(), 1, "{warned}");
+    let cycle = format!("warning: circular dependency: {PING_PONG}");
+    assert_eq!(warned.matches(&cycle).count(), 1, "{warned}");
     assert_eq!(warned.matches("circular").count(), 1, "{warned}");
-    assert!(warned.contains("E_PACKAGE_CYCLE"), "{warned}");
+    assert!(warned.contains("cannot be published"), "{warned}");
     assert!(!String::from_utf8_lossy(&out.stdout).contains("circular"));
     assert!(world.installed("app", "net.ping") && world.installed("app", "net.pong"));
 
     let frozen = world.ok("app", &["install", "--frozen"]);
-    assert_eq!(frozen.matches(cycle).count(), 1, "{frozen}");
+    assert_eq!(frozen.matches(&cycle).count(), 1, "{frozen}");
+}
+
+#[test]
+fn packages_that_depend_on_each_other_are_not_published() {
+    let refused = |world: &World, name: &str, args: &[&str], cycle: &str| {
+        let out = world.zed(name, args);
+        let text = said(&out);
+        assert!(!out.status.success(), "{text}");
+        assert!(
+            text.contains(&format!("@acme.net.{name}@1.0.0 cannot be published")),
+            "{text}"
+        );
+        assert!(text.contains(cycle), "{text}");
+        let published = format!("registry/packages/acme/net.{name}");
+        assert!(!world.0.path().join(published).exists());
+    };
+
+    // In folders next to each other, so already the first one is refused.
+    let world = World::new();
+    for (name, other) in [("ping", "pong"), ("pong", "ping")] {
+        library_that_needs(
+            &world,
+            name,
+            &format!("\"@acme.net.{other}\" = {{ path = \"../{other}\", version = \"1.0.0\" }}\n"),
+        );
+        world.commit(name, "1.0.0");
+    }
+    refused(&world, "ping", &["publish"], PING_PONG);
+    refused(&world, "ping", &["publish", "--dry-run"], PING_PONG);
+
+    // Through the registry the one that closes the cycle is refused.
+    let world = World::new();
+    for (name, needs) in [("ping", "mid"), ("mid", "pong"), ("pong", "ping")] {
+        library_that_needs(
+            &world,
+            name,
+            &format!("\"@acme.net.{needs}\" = \"1.0.0\"\n"),
+        );
+        world.commit(name, "1.0.0");
+    }
+    world.ok("ping", &["publish"]);
+    world.ok("mid", &["publish"]);
+    let whole = "@acme.net.mid@1.0.0 -> @acme.net.pong@1.0.0 -> @acme.net.ping@1.0.0 -> @acme.net.mid@1.0.0\n";
+    refused(&world, "pong", &["publish"], whole);
+
+    // One far down counts as well, and a package next to it does not.
+    let world = World::new();
+    old_registry_with_a_cycle(&world);
+    library_that_needs(&world, "one", "");
+    library_that_needs(&world, "top", "\"@acme.net.ping\" = \"1.0.0\"\n");
+    for name in ["one", "top"] {
+        world.commit(name, "1.0.0");
+    }
+    world.ok("one", &["publish"]);
+    refused(&world, "top", &["publish"], PING_PONG);
 }
 
 #[test]
@@ -496,7 +582,7 @@ fn a_dependency_that_leads_back_to_the_project_is_a_cycle_too() {
         said.contains("warning: circular dependency: @acme.net.plain@"),
         "{said}"
     );
-    assert!(!said.contains("E_PACKAGE_CYCLE"), "{said}");
+    assert!(!world.zed("next", &["publish"]).status.success());
 }
 
 #[test]

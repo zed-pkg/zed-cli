@@ -54,15 +54,15 @@ impl PreparedInstall {
 }
 
 #[derive(Debug, Clone)]
-struct Candidate {
-    version: VersionMetadata,
+pub(super) struct Candidate {
+    pub(super) version: VersionMetadata,
     scheme: VersionScheme,
-    dependencies: BTreeMap<String, String>,
+    pub(super) dependencies: BTreeMap<String, String>,
     exact_requirement: String,
 }
 
 #[derive(Debug, Clone)]
-struct CandidateRequest {
+pub(super) struct CandidateRequest {
     key: String,
     org: String,
     name: String,
@@ -78,19 +78,29 @@ struct Constraint {
 }
 
 #[derive(Debug, Clone)]
-struct WorkspaceMember {
-    version: String,
-    scheme: VersionScheme,
-    dependencies: BTreeMap<String, String>,
+pub(super) struct WorkspaceMember {
+    pub(super) version: String,
+    pub(super) scheme: VersionScheme,
+    pub(super) dependencies: BTreeMap<String, String>,
+}
+
+impl WorkspaceMember {
+    pub(super) fn of(manifest: &Manifest) -> Self {
+        Self {
+            version: manifest.package.version.clone(),
+            scheme: manifest.package.version_scheme,
+            dependencies: manifest.dependencies.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
-struct SolverWorkspace {
-    members: BTreeMap<String, WorkspaceMember>,
+pub(super) struct SolverWorkspace {
+    pub(super) members: BTreeMap<String, WorkspaceMember>,
 }
 
 impl SolverWorkspace {
-    fn discover(project: &Path) -> Self {
+    pub(super) fn discover(project: &Path) -> Self {
         let mut current = Some(project);
         while let Some(directory) = current {
             if directory.join(MANIFEST_FILE).is_file()
@@ -347,7 +357,7 @@ enum SearchOutcome {
     Unsatisfiable(Box<SolveFailure>),
 }
 
-trait SolveSource {
+pub(super) trait SolveSource {
     fn package(&mut self, org: &str, name: &str) -> Result<PackageMetadata>;
     fn candidate(
         &mut self,
@@ -374,7 +384,7 @@ trait SolveSource {
     fn downloaded(&self) -> usize;
 }
 
-struct RegistrySource<'a> {
+pub(super) struct RegistrySource<'a> {
     registry: &'a dyn Registry,
     pool: &'a FetchPool,
     packages: BTreeMap<String, PackageMetadata>,
@@ -385,7 +395,7 @@ struct RegistrySource<'a> {
 }
 
 impl<'a> RegistrySource<'a> {
-    fn new(registry: &'a dyn Registry, pool: &'a FetchPool) -> Self {
+    pub(super) fn new(registry: &'a dyn Registry, pool: &'a FetchPool) -> Self {
         Self {
             registry,
             pool,

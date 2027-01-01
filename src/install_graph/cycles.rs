@@ -1,7 +1,7 @@
 //! Packages that depend on each other, and what the terminal says about them.
 //!
 //! A cycle installs like any other graph, with each package once. It is still
-//! worth a warning: none of its packages can be released or installed alone.
+//! worth a warning, because none of its packages can be published.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -114,16 +114,16 @@ impl Graph {
 }
 
 /// Print them on stderr, because stdout is for programs.
-pub(super) fn report(graph: &Graph, atto: bool) {
-    for line in warnings(&graph.cycles(), atto) {
+pub(super) fn report(graph: &Graph) {
+    for line in warnings(&graph.cycles()) {
         eprintln!("{line}");
     }
 }
 
 /// What to print about these cycles, line by line.
-fn warnings(cycles: &BTreeSet<Vec<String>>, atto: bool) -> Vec<String> {
+fn warnings(cycles: &BTreeSet<Vec<String>>) -> Vec<String> {
     let more = cycles.len().saturating_sub(MAX_SHOWN);
-    let note = atto && !cycles.is_empty();
+    let note = !cycles.is_empty();
     cycles
         .iter()
         .take(MAX_SHOWN)
@@ -135,9 +135,7 @@ fn warnings(cycles: &BTreeSet<Vec<String>>, atto: bool) -> Vec<String> {
         })
         .chain((more > 0).then(|| format!("warning: {more} more circular dependencies")))
         .chain(note.then(|| {
-            "note: the Atto specification does not allow packages to depend on each other, \
-             so a compiler can refuse to build them (E_PACKAGE_CYCLE)"
-                .to_owned()
+            "note: packages that depend on each other work here, but cannot be published".to_owned()
         }))
         .collect()
 }
@@ -199,26 +197,21 @@ mod tests {
     }
 
     #[test]
-    fn warnings_stay_short_and_mention_atto_only_for_atto() {
+    fn warnings_stay_short_and_end_with_the_consequence() {
         let cycles: BTreeSet<_> = (0..7)
             .map(|at| {
                 let name = format!("acme/p{at}@1.0.0");
                 vec![name.clone(), name]
             })
             .collect();
-        let lines = warnings(&cycles, false);
-        assert_eq!(lines.len(), MAX_SHOWN + 1);
+        let lines = warnings(&cycles);
+        assert_eq!(lines.len(), MAX_SHOWN + 2);
         assert_eq!(
             lines[0],
             "warning: circular dependency: acme/p0@1.0.0 -> acme/p0@1.0.0"
         );
         assert_eq!(lines[MAX_SHOWN], "warning: 2 more circular dependencies");
-        assert!(
-            warnings(&cycles, true)
-                .last()
-                .unwrap()
-                .contains("E_PACKAGE_CYCLE")
-        );
-        assert!(warnings(&BTreeSet::new(), true).is_empty());
+        assert!(lines[MAX_SHOWN + 1].contains("cannot be published"));
+        assert!(warnings(&BTreeSet::new()).is_empty());
     }
 }

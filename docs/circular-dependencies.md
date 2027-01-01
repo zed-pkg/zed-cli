@@ -32,19 +32,39 @@ Every package on a cycle is on one of these lines. A cycle is printed once,
 however many paths lead into it, and after five of them only their number
 follows. `zed install --frozen` prints the same.
 
-For Atto projects a note follows. The Atto specification does not allow cycles
-between packages, so the packages install but a compiler can refuse to build
-them with `E_PACKAGE_CYCLE`.
+A note follows that such packages cannot be published.
 
-## Releasing packages of a cycle
+## Publishing
 
-- A registry may refuse the version that closes a cycle. `zed publish` then
-  stops with the registry's reason, and does not put the package on GitHub
-  instead. The same holds for every 403, 409 and 422 answer.
-- The first package cannot be installed until the others are published too.
-- With exact versions, as Atto libraries must have, no package of the cycle can
-  be released alone: the others still name its old version. Release them all
-  together, with versions that name each other.
+Packages on a cycle work on your computer: they install, and Atto compilers
+accept them with a warning. They cannot be published, because no one of them
+can be released or checked alone. `zed publish` looks for cycles before it
+uploads anything, also with `--dry-run`:
+
+```text
+error: @acme.net.pong@1.0.0 cannot be published: packages that depend on each other are not accepted.
+Circular dependencies found:
+  @acme.net.ping@1.0.0 -> @acme.net.pong@1.0.0 -> @acme.net.ping@1.0.0
+Move what they share into a package of its own, or make them one package.
+```
+
+- It follows every dependency down to the last one, through the newest versions
+  that fit, and through path dependencies and workspace members that are not
+  published yet. So already the first package of a cycle is refused when the
+  others are in folders next to it.
+- A cycle far down counts too, even when the package itself is not on it.
+- Every package on a cycle is on one of the lines. All possible ways round are
+  not listed, because there can be very many.
+- A package that leads to more than 400 dependencies is refused, because so many
+  cannot be checked.
+- When the registry cannot be reached, a warning names what was not checked.
+
+zpkg.net checks the same again, with the same test cases
+(`tests/fixtures/circular-publish-v1.json`), because an upload can come from
+another program. It cannot see packages that are not published yet, so there the
+package that closes the cycle is refused. When a registry answers 403, 409 or
+422, `zed publish` stops with its reason and does not put the package on GitHub
+instead.
 
 ## Same package at different versions
 

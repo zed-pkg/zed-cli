@@ -3,7 +3,6 @@ use super::cycles::Graph;
 use super::solver::{PreparedInstall, solve_install};
 use super::*;
 use crate::names::Named;
-use zed_interfaces::language::Language;
 
 /// Solve the complete active constraint set before the transactional installer
 /// mutates project output. Candidate manifests are still loaded through the
@@ -47,8 +46,7 @@ fn warn_about_cycles(graph: &mut Graph, project: Option<&Manifest>) {
             manifest.dependencies.keys(),
         );
     }
-    let atto = project.is_some_and(|it| it.package.language == Language::Attolang);
-    super::cycles::report(graph, atto);
+    super::cycles::report(graph);
 }
 
 /// Warm the content-addressed store for an install. Non-frozen installs use the
@@ -110,7 +108,7 @@ pub(super) fn normalize_concurrency(raw: Option<&str>) -> usize {
         .min(MAX_INSTALL_CONCURRENCY)
 }
 
-fn run_with_pool<T>(
+pub(super) fn run_with_pool<T>(
     cfg: &Config,
     context: &MirrorContext,
     concurrency: usize,

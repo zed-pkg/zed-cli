@@ -4309,6 +4309,7 @@ pub(crate) fn publish(
     };
 
     let packages = pack_cmd(project, None)?;
+    crate::install_graph::refuse_cycles(project, cfg, &packages)?;
 
     if dry_run {
         for package in &packages {

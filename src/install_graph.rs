@@ -223,6 +223,7 @@ mod cycle_regression_tests;
 mod cycles;
 #[cfg(test)]
 mod hardening_tests;
+mod publish_check;
 mod resolver;
 mod solver;
 #[cfg(test)]
@@ -230,5 +231,6 @@ mod tests;
 
 pub(crate) use artifact::ensure_artifact;
 use artifact::worker_loop;
+pub(crate) use publish_check::refuse_cycles;
 pub use resolver::prefetch;
 pub(crate) use resolver::{prefetch_with_mode, prepare};
