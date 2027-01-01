@@ -10,6 +10,8 @@ if bash .githooks/pre-push --ci 2>&1 | tee "$tmp/public.log"; then
 fi
 grep -qx 'error: registry error 404: http_404' "$tmp/public.log" || exit 1
 echo '::warning::Registry graph incomplete (404). Checking current public source snapshots including frozen replay.'
+cargo build --locked --example ci_source_registry
+builder="$PWD/target/debug/examples/ci_source_registry"
 mkdir "$tmp/registry"
 export ZED_PKG_REGISTRY="file://$tmp/registry"
 export ZED_PKG_HOME="$tmp/source-home"
@@ -25,7 +27,7 @@ for repo in ores-otel/ores-interfaces ores-otel/ores.otel.log \
     cd "$tmp/$repo"
     printf '%s %s\n' "$repo" "$(git rev-parse HEAD)"
     test "$ZED_PKG_REGISTRY" = "file://$tmp/registry"
-    GITHUB_REPOSITORY="$repo" zed --registry "file://$tmp/registry" publish --skip-vcs-checks
+    CI_SOURCE_ROOT="$tmp" CI_SOURCE_COMMIT="$(git rev-parse HEAD)" "$builder"
   )
 done
 bash .githooks/pre-push --ci
