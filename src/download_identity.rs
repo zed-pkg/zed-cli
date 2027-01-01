@@ -14,7 +14,9 @@ fn load_or_create(dir: &Path) -> Result<SigningKey> {
     let path = dir.join("download-v1.key");
     if !path.try_exists()? {
         let mut seed = [0u8; 32];
-        OsRng.try_fill_bytes(&mut seed).map_err(|_| anyhow::anyhow!("no entropy"))?;
+        OsRng
+            .try_fill_bytes(&mut seed)
+            .map_err(|_| anyhow::anyhow!("no entropy"))?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
         file.write_all(&seed)?;
         file.as_file().sync_all()?;
@@ -29,13 +31,17 @@ fn load_or_create(dir: &Path) -> Result<SigningKey> {
         use std::os::unix::fs::PermissionsExt;
         ensure!(meta.permissions().mode() & 0o077 == 0);
     }
-    let seed: [u8; 32] = fs::read(path)?.try_into().map_err(|_| anyhow::anyhow!("invalid key"))?;
+    let seed: [u8; 32] = fs::read(path)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid key"))?;
     Ok(SigningKey::from_bytes(&seed))
 }
 
 fn eligible(url: &Url) -> bool {
-    matches!(url.origin().ascii_serialization().as_str(), "https://registry.zpkg.net" | "https://cdn.zpkg.net" | "https://zpkg.net")
-        && url.username().is_empty()
+    matches!(
+        url.origin().ascii_serialization().as_str(),
+        "https://registry.zpkg.net" | "https://cdn.zpkg.net" | "https://zpkg.net"
+    ) && url.username().is_empty()
         && url.password().is_none()
         && url.query().is_none()
         && url.fragment().is_none()
@@ -68,7 +74,10 @@ mod tests {
     fn persistent_and_origin_scoped() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let key = load_or_create(dir.path())?;
-        assert_eq!(key.verifying_key(), load_or_create(dir.path())?.verifying_key());
+        assert_eq!(
+            key.verifying_key(),
+            load_or_create(dir.path())?.verifying_key()
+        );
         for url in [
             "https://cdn.zpkg.net.evil.test/artifacts/a",
             "http://cdn.zpkg.net/artifacts/a",
@@ -79,7 +88,10 @@ mod tests {
         }
         let url = Url::parse("https://registry.zpkg.net/v1/artifacts/a")?;
         assert!(eligible(&url));
-        assert_eq!(signed(&SigningKey::from_bytes(&[7; 32]), &url, 1800000000), "v1.1800000000.ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c.9644f3c066f3644a1af5a8917aa21be23ebdd14580f2c66b8b347ba48974f26493a45a518a0e24ad9eb7938ae0a9cb7ace8005c1d3f4bc61b29d22b9f1d1a008");
+        assert_eq!(
+            signed(&SigningKey::from_bytes(&[7; 32]), &url, 1800000000),
+            "v1.1800000000.ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c.9644f3c066f3644a1af5a8917aa21be23ebdd14580f2c66b8b347ba48974f26493a45a518a0e24ad9eb7938ae0a9cb7ace8005c1d3f4bc61b29d22b9f1d1a008"
+        );
         Ok(())
     }
 }
