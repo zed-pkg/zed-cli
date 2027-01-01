@@ -6,19 +6,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, ensure};
 use ed25519_dalek::{Signer, SigningKey};
-use rand_core::{OsRng, RngCore};
+use rand_core::OsRng;
 use reqwest::Url;
 
 fn load_or_create(dir: &Path) -> Result<SigningKey> {
     fs::create_dir_all(dir)?;
     let path = dir.join("download-v1.key");
     if !path.try_exists()? {
-        let mut seed = [0u8; 32];
-        OsRng
-            .try_fill_bytes(&mut seed)
-            .map_err(|_| anyhow::anyhow!("no entropy"))?;
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(&seed)?;
+        let key = SigningKey::generate(&mut OsRng);
+        let file = tempfile::NamedTempFile::new_in(dir)?;
+        file.as_file().write_all(key.as_bytes())?;
         file.as_file().sync_all()?;
         if let Err(error) = file.persist_noclobber(&path) {
             ensure!(error.error.kind() == std::io::ErrorKind::AlreadyExists);
