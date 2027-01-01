@@ -14,10 +14,30 @@ const MAX_GRAPH_COORDINATES: usize = 10_000;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PreparedInstall {
     packages: BTreeMap<String, Candidate>,
+    /// Without the project itself.
+    pub(super) graph: super::cycles::Graph,
     pub(crate) report: PrefetchReport,
 }
 
 impl PreparedInstall {
+    fn from_solved(solved: SolveState, downloaded: usize) -> Self {
+        let mut graph = super::cycles::Graph::default();
+        for (key, chosen) in &solved.registry {
+            graph.add(key, &chosen.version.version, chosen.dependencies.keys());
+        }
+        for (key, member) in &solved.workspace {
+            graph.add(key, &member.version, member.dependencies.keys());
+        }
+        Self {
+            report: PrefetchReport {
+                resolved: solved.registry.len(),
+                downloaded,
+            },
+            graph,
+            packages: solved.registry,
+        }
+    }
+
     pub(crate) fn exact_requirements(&self) -> BTreeMap<String, String> {
         self.packages
             .iter()
@@ -34,15 +54,15 @@ impl PreparedInstall {
 }
 
 #[derive(Debug, Clone)]
-struct Candidate {
-    version: VersionMetadata,
+pub(super) struct Candidate {
+    pub(super) version: VersionMetadata,
     scheme: VersionScheme,
-    dependencies: BTreeMap<String, String>,
+    pub(super) dependencies: BTreeMap<String, String>,
     exact_requirement: String,
 }
 
 #[derive(Debug, Clone)]
-struct CandidateRequest {
+pub(super) struct CandidateRequest {
     key: String,
     org: String,
     name: String,
@@ -58,19 +78,29 @@ struct Constraint {
 }
 
 #[derive(Debug, Clone)]
-struct WorkspaceMember {
-    version: String,
-    scheme: VersionScheme,
-    dependencies: BTreeMap<String, String>,
+pub(super) struct WorkspaceMember {
+    pub(super) version: String,
+    pub(super) scheme: VersionScheme,
+    pub(super) dependencies: BTreeMap<String, String>,
+}
+
+impl WorkspaceMember {
+    pub(super) fn of(manifest: &Manifest) -> Self {
+        Self {
+            version: manifest.package.version.clone(),
+            scheme: manifest.package.version_scheme,
+            dependencies: manifest.dependencies.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
-struct SolverWorkspace {
-    members: BTreeMap<String, WorkspaceMember>,
+pub(super) struct SolverWorkspace {
+    pub(super) members: BTreeMap<String, WorkspaceMember>,
 }
 
 impl SolverWorkspace {
-    fn discover(project: &Path) -> Self {
+    pub(super) fn discover(project: &Path) -> Self {
         let mut current = Some(project);
         while let Some(directory) = current {
             if directory.join(MANIFEST_FILE).is_file()
@@ -173,7 +203,7 @@ fn no_version(
     })
 }
 
-fn render_constraint_path(path: &[String]) -> String {
+pub(super) fn render_constraint_path(path: &[String]) -> String {
     const HEAD: usize = 4;
     const TAIL: usize = 8;
     if path.len() <= HEAD + TAIL {
@@ -327,7 +357,7 @@ enum SearchOutcome {
     Unsatisfiable(Box<SolveFailure>),
 }
 
-trait SolveSource {
+pub(super) trait SolveSource {
     fn package(&mut self, org: &str, name: &str) -> Result<PackageMetadata>;
     fn candidate(
         &mut self,
@@ -354,7 +384,7 @@ trait SolveSource {
     fn downloaded(&self) -> usize;
 }
 
-struct RegistrySource<'a> {
+pub(super) struct RegistrySource<'a> {
     registry: &'a dyn Registry,
     pool: &'a FetchPool,
     packages: BTreeMap<String, PackageMetadata>,
@@ -365,7 +395,7 @@ struct RegistrySource<'a> {
 }
 
 impl<'a> RegistrySource<'a> {
-    fn new(registry: &'a dyn Registry, pool: &'a FetchPool) -> Self {
+    pub(super) fn new(registry: &'a dyn Registry, pool: &'a FetchPool) -> Self {
         Self {
             registry,
             pool,
@@ -898,13 +928,9 @@ pub(super) fn solve_install(
     .solve(state)?;
 
     match outcome {
-        SearchOutcome::Solved(solved) => Ok(PreparedInstall {
-            report: PrefetchReport {
-                resolved: solved.registry.len(),
-                downloaded: source.downloaded(),
-            },
-            packages: solved.registry,
-        }),
+        SearchOutcome::Solved(solved) => {
+            Ok(PreparedInstall::from_solved(solved, source.downloaded()))
+        }
         SearchOutcome::Unsatisfiable(failure) => bail!(failure.render()),
     }
 }
@@ -1057,13 +1083,7 @@ mod tests {
         }
         .solve(state)?;
         match outcome {
-            SearchOutcome::Solved(solved) => Ok(PreparedInstall {
-                report: PrefetchReport {
-                    resolved: solved.registry.len(),
-                    downloaded: 0,
-                },
-                packages: solved.registry,
-            }),
+            SearchOutcome::Solved(solved) => Ok(PreparedInstall::from_solved(solved, 0)),
             SearchOutcome::Unsatisfiable(failure) => bail!(failure.render()),
         }
     }
@@ -1231,6 +1251,24 @@ mod tests {
         assert_eq!(solved.report.resolved, 2);
         assert_eq!(solved.selected_version("test/a"), Some("1.0.0"));
         assert_eq!(solved.selected_version("test/b"), Some("1.0.0"));
+
+        // One cycle, however many ways lead into it.
+        let solved = solve_memory(&mut source, &[("test/a", "^1"), ("test/b", "^1")]).unwrap();
+        let cycle = ["test/a@1.0.0", "test/b@1.0.0", "test/a@1.0.0"].map(str::to_owned);
+        assert_eq!(solved.graph.cycles(), BTreeSet::from([cycle.to_vec()]));
+    }
+
+    #[test]
+    fn a_cycle_of_versions_that_were_not_chosen_is_not_reported() {
+        let mut source = MemorySource::default();
+        source.publish("test/a", "1.0.0", &[]);
+        source.publish("test/a", "1.1.0", &[("test/b", "^1"), ("test/c", "^2")]);
+        source.publish("test/b", "1.0.0", &[("test/a", "^1")]);
+        source.publish("test/c", "1.0.0", &[]);
+        source.publish("test/c", "2.0.0", &[]);
+        let solved = solve_memory(&mut source, &[("test/a", "^1"), ("test/c", "^1")]).unwrap();
+        assert_eq!(solved.selected_version("test/a"), Some("1.0.0"));
+        assert!(solved.graph.cycles().is_empty(), "{:?}", solved.graph);
     }
 
     #[test]

@@ -180,7 +180,27 @@ fn packages_that_need_each_other_do_not_loop() {
     world.project("a", &THREE.replace("http", "a"), "\"@acme.net.b\" = \"^1\"");
     world.project("b", &THREE.replace("http", "b"), "\"@acme.net.a\" = \"^1\"");
     world.ok("a", &["publish"]);
-    world.ok("b", &["publish"]);
+    let refused = world.zed("b", &["publish"]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("depend on each other"), "{stderr}");
+
+    // A registry can have both from before they were refused.
+    let (registry, first) = (
+        world.root.path().join("registry"),
+        world.root.path().join("first"),
+    );
+    fs::rename(&registry, &first).unwrap();
+    world.ok("b", &["publish", "--allow-dirty"]);
+    for entry in walkdir::WalkDir::new(&first) {
+        let entry = entry.unwrap();
+        let to = registry.join(entry.path().strip_prefix(&first).unwrap());
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(to).unwrap();
+        } else {
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
     world.project(
         "app",
         "org = \"acme\"\nname = \"app\"",
