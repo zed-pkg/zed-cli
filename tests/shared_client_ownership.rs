@@ -1,7 +1,7 @@
 use std::{fs, path::PathBuf};
 
-const ZED_CLIENT_SHA: &str = "91cc56401b3a53c5a5cb574c4464abb6cdd25d3e";
-const ZED_INTERFACES_SHA: &str = "87f49636b779998f14d311f47e58dd954f48a661";
+const ZED_CLIENT_SHA: &str = "e39c0bfb330d06c10c2221a02a10de7d91034c69";
+const ZED_INTERFACES_SHA: &str = "f76ec6dc607bb16d517a444538bd848909211a5a";
 const RETIRED_INTERFACES_SHA: &str = "0c51d732cb01a377b2bc00e8d945b355e41961c1";
 
 fn repository_file(path: &str) -> String {

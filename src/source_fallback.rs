@@ -629,6 +629,7 @@ impl FallbackRegistry {
             mirrors: fallback_mirrors(&locators, &self.r2_base()),
             signatures: Vec::new(),
             registry_received_at: None,
+            owner_id: None,
         };
         self.fill_tag_commit(&identity, &mut metadata);
         self.fill_digest(&mut metadata)?;
@@ -792,6 +793,7 @@ impl FallbackRegistry {
                 .collect(),
             signatures: Vec::new(),
             registry_received_at: None,
+            owner_id: None,
         })
     }
 
@@ -1104,6 +1106,7 @@ fn release_asset_metadata(
                     .collect(),
                 signatures: Vec::new(),
                 registry_received_at: None,
+                owner_id: None,
             });
         }
     }
@@ -1705,6 +1708,7 @@ mod tests {
             mirrors: Vec::new(),
             signed_by: None,
             signing_key: None,
+            owner_id: None,
             unverified: false,
         }
     }

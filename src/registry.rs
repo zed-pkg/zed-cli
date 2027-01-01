@@ -381,6 +381,7 @@ impl FileRegistry {
             mirrors: Vec::new(),
             signatures: Vec::new(),
             registry_received_at: None,
+            owner_id: None,
         };
         fs::create_dir_all(version_path.parent().context("versions dir")?)?;
         fs::write(version_path, serde_json::to_string_pretty(&vm)?)?;
@@ -1655,6 +1656,7 @@ tool = "bin/tool"
             mirrors: Vec::new(),
             signatures: Vec::new(),
             registry_received_at: None,
+            owner_id: None,
         };
         let output = tempfile::tempdir().unwrap().path().join("artifact.zip");
         let error = registry.download(&metadata, &output).unwrap_err();

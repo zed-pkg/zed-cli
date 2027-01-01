@@ -131,6 +131,7 @@ fn locked_version_metadata(locked: &zed_interfaces::lockfile::LockedPackage) -> 
         mirrors: locked.mirrors.clone(),
         signatures: Vec::new(),
         registry_received_at: None,
+        owner_id: locked.owner_id.clone(),
     }
 }
 

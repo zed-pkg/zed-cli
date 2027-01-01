@@ -105,6 +105,7 @@ fn publish_fixture(
         mirrors: Vec::new(),
         signatures: Vec::new(),
         registry_received_at: None,
+        owner_id: None,
     };
     fs::write(
         package_dir.join("versions").join(format!("{version}.json")),
@@ -620,6 +621,7 @@ fn frozen_prefetch_installs_every_locked_artifact_without_a_manifest() {
             mirrors: Vec::new(),
             signed_by: None,
             signing_key: None,
+            owner_id: None,
             unverified: false,
         });
     }
