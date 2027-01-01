@@ -46,8 +46,8 @@ jobs:
       - name: Resolve latest allowed dependencies, replay lock, and compile
         working-directory: source
         shell: bash
-        # Public sources work anonymously. A missing private dependency still
-        # fails resolution, lock replay, or compilation in the same hook.
+        # Run the project's conformance checker in the disposable runner.
+        # No fleet token or persisted checkout credentials are available to it.
         env:
-          ZED_PKG_GITHUB_TOKEN: ${{ secrets.FLEET_GITHUB_READ_TOKEN }}
+          ZED_PKG_ALLOW_PROJECT_CODE: "true"
         run: bash .githooks/pre-push --ci
