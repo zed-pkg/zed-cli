@@ -173,5 +173,6 @@ pub mod update;
 pub mod validation;
 pub mod vcs;
 mod versions;
+pub mod web_login;
 
 pub mod tool_versions;

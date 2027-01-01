@@ -998,6 +998,36 @@ pub enum AuthCmd {
     /// Revoke remote sessions when possible and always delete local tokens
     #[command(alias = "logout")]
     Signout,
+    /// Get a registry token that you allow in the browser, with a passkey or an
+    /// authenticator code. It lasts for some days and can only do what you allow
+    Web {
+        /// What the token may do: upload, yank, claim or read
+        #[arg(
+            long,
+            env = "ZED_PKG_AUTH_SCOPE",
+            value_delimiter = ',',
+            default_value = "upload,yank"
+        )]
+        scope: Vec<String>,
+        /// Days until the token ends, up to 365
+        #[arg(long, env = "ZED_PKG_AUTH_DAYS", default_value_t = 30)]
+        days: u32,
+        /// Only for this organization, instead of all of yours
+        #[arg(long, env = "ZED_PKG_ORG")]
+        org: Option<String>,
+        /// Name of the token in your list on the website
+        #[arg(long, env = "ZED_PKG_NAME")]
+        name: Option<String>,
+        /// Website of another registry, such as https://app.example.com
+        #[arg(long, env = "ZED_PKG_AUTH_SITE")]
+        site: Option<String>,
+        /// Only print the address, and open no browser
+        #[arg(long, env = "ZED_PKG_AUTH_NO_BROWSER")]
+        no_browser: bool,
+        /// Print the token to stdout and save nothing, to pipe it into a secret store
+        #[arg(long, env = "ZED_PKG_AUTH_PRINT_TOKEN")]
+        print_token: bool,
+    },
     /// Save a legacy opaque registry token
     ImportToken,
     /// Show the locally authenticated identity and token expiry
