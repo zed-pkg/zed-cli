@@ -801,6 +801,15 @@ fn packages_that_depend_on_each_other_are_not_published() {
     }
     world.ok("one", &["publish"]);
     refused(&world, "top", &["publish"], PING_PONG);
+
+    // A dependency that is listed but cannot be loaded does not stop others.
+    let lost = "registry/packages/acme/net.ping/versions/1.0.0.json";
+    fs::remove_file(world.0.path().join(lost)).unwrap();
+    let text = world.ok("top", &["publish", "--allow-dirty"]);
+    assert!(
+        text.contains("could not look for circular dependencies through @acme.net.ping@1.0.0"),
+        "{text}"
+    );
 }
 
 #[test]

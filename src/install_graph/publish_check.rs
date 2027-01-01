@@ -192,9 +192,7 @@ impl Published<'_> {
             Ok(package) => Some(package),
             Err(error) => {
                 if self.may_be_unreachable && !crate::registry::is_final_answer(&error) {
-                    eprintln!(
-                        "warning: could not look for circular dependencies through {key}: {error:#}"
-                    );
+                    warn_unchecked(key, &error);
                 }
                 None
             }
@@ -230,13 +228,26 @@ impl Published<'_> {
             };
             let candidate =
                 self.source
-                    .candidate(key, &org, &name, &version, package.version_scheme)?;
-            if !candidate.version.yanked {
-                return Ok(Some((version, candidate.dependencies)));
+                    .candidate(key, &org, &name, &version, package.version_scheme);
+            match candidate {
+                Ok(candidate) if candidate.version.yanked => {}
+                Ok(candidate) => return Ok(Some((version, candidate.dependencies))),
+                // Listed, but it cannot be loaded. That is not this package's
+                // fault, and the registry goes on without it too.
+                Err(error) => {
+                    if !crate::registry::is_final_answer(&error) {
+                        warn_unchecked(&format!("{key}@{version}"), &error);
+                    }
+                    return Ok(Some((version, Dependencies::new())));
+                }
             }
         }
         Ok(None)
     }
+}
+
+fn warn_unchecked(package: &str, error: &anyhow::Error) {
+    eprintln!("warning: could not look for circular dependencies through {package}: {error:#}");
 }
 
 #[cfg(test)]
