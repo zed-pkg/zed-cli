@@ -144,6 +144,7 @@ fn sequenced_receive_buffers_later_failures_until_earlier_results_arrive() {
         .send(FetchMessage {
             sequence: 0,
             result: Ok(FetchResult {
+                atto: false,
                 dependencies: BTreeMap::new(),
                 downloaded: false,
             }),

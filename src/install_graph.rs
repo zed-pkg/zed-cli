@@ -16,6 +16,7 @@ use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, Result, bail};
 use globset::Glob;
+use zed_interfaces::language::Language;
 use zed_interfaces::lockfile::Lockfile;
 use zed_interfaces::manifest::{Manifest, is_slug};
 use zed_interfaces::paths::{LOCKFILE_FILE, MANIFEST_FILE};
@@ -52,6 +53,8 @@ struct FetchTask {
 #[derive(Debug)]
 struct FetchResult {
     dependencies: BTreeMap<String, String>,
+    /// Whether the package is written in AttoLang.
+    atto: bool,
     downloaded: bool,
 }
 
@@ -218,6 +221,7 @@ impl ArtifactProcessLock {
 }
 
 mod artifact;
+mod atto_cycles;
 #[cfg(test)]
 mod hardening_tests;
 mod resolver;

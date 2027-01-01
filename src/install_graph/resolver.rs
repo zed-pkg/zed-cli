@@ -1,4 +1,5 @@
 use super::artifact::validate_version_identity;
+use super::atto_cycles::AttoGraph;
 use super::solver::{PreparedInstall, solve_install};
 use super::*;
 use crate::names::Named;
@@ -243,17 +244,26 @@ fn prefetch_locked(project: &Path, cfg: &Config, concurrency: usize) -> Result<P
         return Ok(PrefetchReport::default());
     }
 
+    let names: Vec<String> = tasks.iter().map(|task| task.key.clone()).collect();
     run_with_pool(cfg, &context, concurrency, |pool| {
         let total = tasks.len();
         for task in tasks {
             pool.submit(task)?;
         }
+        let mut packages = Vec::with_capacity(total);
         let mut downloaded = 0usize;
         let mut buffered_results: BTreeMap<usize, Result<FetchResult>> = BTreeMap::new();
         for expected in 0..total {
             let result = receive_in_order(pool, &mut buffered_results, expected)?;
             downloaded += usize::from(result.downloaded);
+            packages.push(result);
         }
+        // A lock can come from a zed that did not look for circles.
+        let mut graph = AttoGraph::default();
+        for (name, package) in names.iter().zip(&packages).filter(|(_, one)| one.atto) {
+            graph.add(name, &package.dependencies);
+        }
+        graph.refuse_cycle()?;
         Ok(PrefetchReport {
             resolved: total,
             downloaded,

@@ -1,5 +1,17 @@
 # Circular dependency resolution
 
+## Atto packages
+
+A circle of Atto packages is refused with `E_PACKAGE_CYCLE`, also by
+`zed install --frozen`, and nothing is installed. The message names the circle.
+[package dependencies v1](https://github.com/atto-lang/atto-spec/blob/main/language/package-dependencies-v1.md#5-one-graph)
+makes it an error, so no Atto compiler could build the project. The project
+itself counts as one of the packages.
+
+The rest of this document is about packages in other languages, where a circle
+is allowed. A circle that is not made of Atto packages alone is treated like
+these.
+
 ## Identity and termination
 
 The recursive resolver treats the active provenance path as version-qualified

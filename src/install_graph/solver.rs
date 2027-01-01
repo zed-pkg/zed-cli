@@ -1,4 +1,5 @@
 use super::artifact::{split_key, validate_version_identity};
+use super::atto_cycles::AttoGraph;
 use super::*;
 use crate::local_registry::{self, LocalIndex};
 use crate::names::Named;
@@ -38,6 +39,7 @@ struct Candidate {
     version: VersionMetadata,
     scheme: VersionScheme,
     dependencies: BTreeMap<String, String>,
+    atto: bool,
     exact_requirement: String,
 }
 
@@ -62,6 +64,7 @@ struct WorkspaceMember {
     version: String,
     scheme: VersionScheme,
     dependencies: BTreeMap<String, String>,
+    atto: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -121,6 +124,7 @@ impl SolverWorkspace {
                     workspace.members.insert(
                         member.full_name(),
                         WorkspaceMember {
+                            atto: member.package.language == Language::Attolang,
                             version: member.package.version,
                             scheme: member.package.version_scheme,
                             dependencies: member.dependencies,
@@ -443,6 +447,7 @@ impl SolveSource for RegistrySource<'_> {
                         version: metadata,
                         scheme: request.scheme,
                         dependencies: BTreeMap::new(),
+                        atto: false,
                     },
                 );
                 continue;
@@ -475,6 +480,7 @@ impl SolveSource for RegistrySource<'_> {
                     version: metadata,
                     scheme,
                     dependencies: fetched.dependencies,
+                    atto: fetched.atto,
                 },
             );
         }
@@ -565,6 +571,7 @@ impl<S> GraphSolver<'_, S> {
             version: selection.manifest.package.version.clone(),
             scheme: selection.manifest.package.version_scheme,
             dependencies: selection.manifest.dependencies.clone(),
+            atto: selection.manifest.package.language == Language::Attolang,
         }))
     }
 }
@@ -873,6 +880,7 @@ pub(super) fn solve_install(
             workspace.members.insert(
                 key,
                 WorkspaceMember {
+                    atto: local.package.language == Language::Attolang,
                     version: local.package.version,
                     scheme: local.package.version_scheme,
                     dependencies: local.dependencies,
@@ -898,13 +906,23 @@ pub(super) fn solve_install(
     .solve(state)?;
 
     match outcome {
-        SearchOutcome::Solved(solved) => Ok(PreparedInstall {
-            report: PrefetchReport {
-                resolved: solved.registry.len(),
-                downloaded: source.downloaded(),
-            },
-            packages: solved.registry,
-        }),
+        SearchOutcome::Solved(solved) => {
+            let mut graph = AttoGraph::of_project(project, manifest, &root_key);
+            for (name, member) in solved.workspace.iter().filter(|(_, member)| member.atto) {
+                graph.add(name, &member.dependencies);
+            }
+            for (name, candidate) in solved.registry.iter().filter(|(_, one)| one.atto) {
+                graph.add(name, &candidate.dependencies);
+            }
+            graph.refuse_cycle()?;
+            Ok(PreparedInstall {
+                report: PrefetchReport {
+                    resolved: solved.registry.len(),
+                    downloaded: source.downloaded(),
+                },
+                packages: solved.registry,
+            })
+        }
         SearchOutcome::Unsatisfiable(failure) => bail!(failure.render()),
     }
 }
@@ -946,6 +964,7 @@ mod tests {
                 Candidate {
                     exact_requirement: format!("={version_text}"),
                     version: metadata,
+                    atto: false,
                     scheme: VersionScheme::Semver,
                     dependencies: dependencies
                         .iter()

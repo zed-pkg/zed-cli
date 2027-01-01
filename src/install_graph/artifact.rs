@@ -64,7 +64,8 @@ pub(super) fn prefetch_one(
     let (package_dir, downloaded) = ensure_artifact(registry, store, &task.version)
         .with_context(|| format!("prefetching {}@{}", task.key, task.version.version))?;
     let manifest_path = package_dir.join(MANIFEST_FILE);
-    let dependencies = if !is_from_other_registry(&task.version) && manifest_path.is_file() {
+    let (dependencies, atto) = if !is_from_other_registry(&task.version) && manifest_path.is_file()
+    {
         let manifest = read_manifest(&package_dir).with_context(|| {
             format!(
                 "reading dependency manifest for {}@{} from {}",
@@ -82,15 +83,17 @@ pub(super) fn prefetch_one(
                 task.version.version
             );
         }
-        manifest.dependencies
+        let atto = manifest.package.language == Language::Attolang;
+        (manifest.dependencies, atto)
     } else {
         // Keep legacy manifestless artifacts installable as leaves, but never
         // hide a malformed or identity-mismatched manifest when one is present.
         // A package of another registry is a leaf whatever it contains.
-        BTreeMap::new()
+        (BTreeMap::new(), false)
     };
     Ok(FetchResult {
         dependencies,
+        atto,
         downloaded,
     })
 }

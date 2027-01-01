@@ -211,6 +211,141 @@ fn an_atto_project_installs_exactly_what_it_names() {
     world.ok("app", &["install", "--frozen"]);
 }
 
+/// Publishes Atto packages `@acme.net.<name>` 1.0.0 that depend on each other.
+fn publish_graph(world: &World, graph: &[(&str, &[&str])]) {
+    for (name, needs) in graph {
+        let needs: String = needs
+            .iter()
+            .map(|one| format!("\"@acme.net.{one}\" = \"1.0.0\"\n"))
+            .collect();
+        let rest =
+            format!("{REPOSITORY}[namespaces]\ndefault = \"lib.atto\"\n[dependencies]\n{needs}");
+        world.write(
+            &format!("{name}/.atto.pkg.toml"),
+            &atto(&format!("@acme.net.{name}"), &rest),
+        );
+        world.write(&format!("{name}/lib.atto"), "pub fnc x() {}\n");
+        world.commit(name, "1.0.0");
+        world.ok(name, &["publish"]);
+    }
+}
+
+#[test]
+fn atto_packages_that_need_each_other_are_not_installed() {
+    let world = World::new();
+    publish_graph(
+        &world,
+        &[
+            ("a", &["b"]),
+            ("b", &["a"]),
+            ("x", &["y"]),
+            ("y", &["z"]),
+            ("z", &["x"]),
+            ("top", &["low", "mid"]),
+            ("mid", &["low"]),
+            ("low", &[]),
+        ],
+    );
+    let uses = |needs: &str| atto("@acme.bar.app", &format!("[dependencies]\n{needs}\n"));
+    world.write(
+        "here/.atto.pkg.toml",
+        &atto(
+            "@acme.bar.here",
+            "[dependencies]\n\"@acme.bar.there\" = { path = \"../there\" }\n",
+        ),
+    );
+    world.write(
+        "there/.atto.pkg.toml",
+        &atto(
+            "@acme.bar.there",
+            "[dependencies]\n\"@acme.bar.here\" = { path = \"../here\" }\n",
+        ),
+    );
+    for (app, text, circle) in [
+        (
+            "two",
+            uses("\"@acme.net.a\" = \"1.0.0\""),
+            "@acme.net.a -> @acme.net.b -> @acme.net.a",
+        ),
+        (
+            "three",
+            uses("\"@acme.net.y\" = \"^1.0.0\""),
+            "@acme.net.y -> @acme.net.z -> @acme.net.x -> @acme.net.y",
+        ),
+        (
+            "paths",
+            uses(
+                "\"@acme.bar.here\" = { path = \"../here\" }\n\"@acme.bar.there\" = { path = \"../there\" }",
+            ),
+            "@acme.bar.here -> @acme.bar.there -> @acme.bar.here",
+        ),
+    ] {
+        world.write(&format!("{app}/.atto.app.toml"), &text);
+        let out = world.zed(app, &["install"]);
+        assert!(!out.status.success(), "{app}");
+        assert!(said(&out).contains("E_PACKAGE_CYCLE"), "{}", said(&out));
+        assert!(said(&out).contains(circle), "{app}: {}", said(&out));
+        let app = world.0.path().join(app);
+        assert!(!app.join(".zpkg.lock").exists() && !app.join("zed_modules").exists());
+    }
+
+    // The project itself is part of the graph, also while it is a new version.
+    world.write(
+        "b/.atto.pkg.toml",
+        &atto(
+            "@acme.net.b",
+            "[dependencies]\n\"@acme.net.a\" = \"1.0.0\"\n",
+        )
+        .replace("version = \"1.0.0\"\n[dep", "version = \"1.1.0\"\n[dep"),
+    );
+    let out = world.zed("b", &["install"]);
+    assert!(said(&out).contains("E_PACKAGE_CYCLE"), "{}", said(&out));
+
+    // Several ways to one package are no circle.
+    world.write(
+        "fine/.atto.app.toml",
+        &uses("\"@acme.net.top\" = \"1.0.0\""),
+    );
+    world.ok("fine", &["install"]);
+    world.ok("fine", &["install", "--frozen"]);
+}
+
+#[test]
+fn a_lock_with_a_circle_of_atto_packages_is_not_restored() {
+    let world = World::new();
+    publish_graph(&world, &[("a", &["b"]), ("b", &["a"])]);
+    world.write(
+        "app/.atto.app.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@acme.net.a\" = \"1.0.0\"\n",
+        ),
+    );
+    // As a zed that did not look for circles wrote it.
+    let mut lock = "version = 1\n".to_owned();
+    for name in ["a", "b"] {
+        let file = format!("registry/packages/acme/net.{name}/versions/1.0.0.json");
+        let text = fs::read_to_string(world.0.path().join(file)).unwrap();
+        let about: serde_json::Value = serde_json::from_str(&text).unwrap();
+        lock.push_str(&format!(
+            "\n[[package]]\norg = \"acme\"\nproject = \"net\"\nname = \"{name}\"\nversion = \"1.0.0\"\nsha256 = {}\nsize = {}\nformat = \"tar.gz\"\nvcs_tag = \"v1.0.0\"\nvcs_commit = {}\nsource = \"file://{}\"\n",
+            about["sha256"],
+            about["size"],
+            about["vcs_commit"],
+            world.0.path().join("registry").display()
+        ));
+    }
+    world.write("app/.zpkg.lock", &lock);
+    let out = world.zed("app", &["install", "--frozen"]);
+    assert!(!out.status.success());
+    assert!(
+        said(&out).contains("@acme.net.a -> @acme.net.b -> @acme.net.a"),
+        "{}",
+        said(&out)
+    );
+    assert!(!world.installed("app", "net.a"));
+}
+
 #[test]
 fn zed_does_not_edit_an_atto_manifest() {
     let world = World::new();
