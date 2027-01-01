@@ -1129,14 +1129,14 @@ pub enum KeyCmd {
         #[arg(long, env = "ZED_PKG_ORG")]
         org: String,
     },
-    /// Print the public half of one key, ready to paste into `.zpkg.toml`
+    /// Print the public half of one key
     Show {
         #[arg(long, env = "ZED_PKG_ORG")]
         org: String,
         #[arg(long, value_name = "ID", env = "ZED_PKG_KEY_ID")]
         key_id: String,
     },
-    /// Upload the org's public key set to the registry
+    /// Register the public half. At zpkg.net an owner does it on the website
     Enroll {
         #[arg(long, env = "ZED_PKG_ORG")]
         org: String,

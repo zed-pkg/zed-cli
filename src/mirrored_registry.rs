@@ -456,6 +456,10 @@ impl Registry for MirroredRegistry {
         }
     }
 
+    fn signing_keys(&self, org: &str) -> Result<Vec<PublisherKeyV1>> {
+        self.inner.signing_keys(org)
+    }
+
     fn get_locked_version(&self, locked: &LockedPackage) -> Result<VersionMetadata> {
         match self.inner.get_locked_version(locked) {
             Err(error) if self.policy.allows_metadata() && !is_final_answer(&error) => {
