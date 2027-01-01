@@ -2,6 +2,7 @@
 //! dispatcher over these modules; integration tests drive them directly.
 
 pub mod asdf_environment;
+mod atto_lock;
 mod atto_manifest;
 mod atto_pack;
 pub mod attolang;
@@ -148,6 +149,7 @@ pub mod pack;
 pub(crate) mod pack_guard;
 pub(crate) mod pack_inputs;
 pub mod preflight;
+mod previous_binary;
 pub mod project_boundary;
 pub mod project_code;
 pub mod project_lock;

@@ -1663,7 +1663,7 @@ mod tests {
     // In particular, do NOT add `--yes` or `--no-verify` to that typed
     // parser simply to satisfy this assertion: doing so could silently
     // change update confirmation or checksum-verification policy.
-    const NON_CLAP_FLAG_ENVS: [&str; 28] = [
+    const NON_CLAP_FLAG_ENVS: [&str; 29] = [
         "CLASSPATH",
         "COMSPEC",
         "IN_NIX_SHELL",
@@ -1692,6 +1692,7 @@ mod tests {
         // `oci_command::dispatch` routes directly to `ores-clis-core`.
         "ZED_PKG_UPDATE_NON_INTERACTIVE",
         "ZED_PKG_UPDATE_NO_VERIFY",
+        "ZED_PKG_UPDATE_ROLLBACK",
         "ZED_PKG_UPDATE_VERIFY",
         "ZED_PKG_UPDATE_YES",
     ];
@@ -1750,6 +1751,7 @@ mod tests {
             ("yes", "ZED_PKG_UPDATE_YES"),
             ("verify", "ZED_PKG_UPDATE_VERIFY"),
             ("no-verify", "ZED_PKG_UPDATE_NO_VERIFY"),
+            ("rollback", "ZED_PKG_UPDATE_ROLLBACK"),
         ] {
             assert!(
                 updater

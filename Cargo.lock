@@ -1054,7 +1054,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 [[package]]
 name = "ores-clis-core"
 version = "0.1.1"
-source = "git+https://github.com/ORESoftware/ores-clis-core.git?rev=611312407dfe2e0c40d5e21fa660f22b52d60c8c#611312407dfe2e0c40d5e21fa660f22b52d60c8c"
+source = "git+https://github.com/ORESoftware/ores-clis-core.git?rev=160f0161a58f63db0df72b0c0ab328cc27a301c7#160f0161a58f63db0df72b0c0ab328cc27a301c7"
 dependencies = [
  "ctrlc",
  "flate2",
@@ -2362,6 +2362,7 @@ dependencies = [
  "reqwest",
  "rpassword",
  "rustix",
+ "self-replace",
  "semver",
  "serde",
  "serde_json",

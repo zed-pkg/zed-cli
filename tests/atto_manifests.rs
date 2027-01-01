@@ -56,7 +56,7 @@ impl World {
         );
         self.write(
             &format!("{folder}/.atto.pkg.toml"),
-            &atto(&format!("@acme.net.{name}"), ""),
+            &atto(&format!("@acme.net.{name}"), "").replace("1.0.0", version),
         );
         self.commit(&folder, version);
         self.ok(&folder, &["publish"]);
@@ -439,6 +439,233 @@ fn a_package_cannot_carry_the_name_of_another_one() {
     assert!(!world.0.path().join("app/zed_modules/evil").exists());
 }
 
+fn library(world: &World, name: &str, version: &str, dependencies: &str) {
+    let folder = format!("{name}-{version}");
+    world.write(
+        &format!("{folder}/.atto.pkg.toml"),
+        &format!(
+            "schema_version = \"1\"\n[package]\nname = \"@acme.net.{name}\"\nversion = \"{version}\"\n[package.repository]\nvcs = \"git\"\nurl = \"https://example.invalid/acme/net\"\n[namespaces]\n{name} = \"src/{name}.atto\"\n[dependencies]\n{dependencies}"
+        ),
+    );
+    world.write(
+        &format!("{folder}/src/{name}.atto"),
+        &format!("namespace {name};\n"),
+    );
+    world.commit(&folder, version);
+    world.ok(&folder, &["publish"]);
+}
+
+#[test]
+fn an_install_writes_the_lock_that_the_compilers_read() {
+    use sha2::{Digest, Sha256};
+    let world = World::new();
+    library(&world, "http", "1.4.2", "");
+    library(&world, "http2", "2.0.0", "");
+    library(
+        &world,
+        "web",
+        "1.0.0",
+        "\"@acme.net.http\" = \"1.4.2\"\n\"@acme.net.http2\" = \"2.0.0\"\n",
+    );
+    library(&world, "unused", "1.0.0", "");
+    let app = world.0.path().join("app");
+    let manifest = |dependencies: &str| {
+        world.write(
+            "app/.atto.pkg.toml",
+            &atto("@acme.bar.app", &format!("[dependencies]\n{dependencies}")),
+        );
+    };
+    // The folder used by path is not locked, and what it needs is.
+    world.write(
+        "baz/.atto.pkg.toml",
+        &atto(
+            "@acme.bar.baz",
+            "[dependencies]\n\"@acme.net.web\" = \"1.0.0\"\n",
+        ),
+    );
+    manifest("\"@acme.bar.baz\" = { path = \"../baz\" }\n");
+    world.ok("app", &["install"]);
+    let lock = fs::read_to_string(app.join(".atto.lock")).unwrap();
+    let zpkg = hex::encode(Sha256::digest(fs::read(app.join(".zpkg.lock")).unwrap()));
+    assert!(
+        lock.starts_with(&format!(
+            "# .atto.lock v1: generated from .zpkg.lock; do not edit by hand\n[lock]\nversion = \"1\"\nroot = \"@acme.bar.app@1.0.0\"\noffline = \"true\"\nuses = \".zpkg.lock\"\nuses_sha256 = \"{zpkg}\"\n\n[[package]]\nname = \"@acme.net.http\"\nversion = \"1.4.2\"\nsource = \"vendor:.zed/atto/acme/net/http\"\ntree_sha256 = \""
+        )),
+        "{lock}"
+    );
+    // Sorted by the whole `name@version`, in which `2` comes before `@`.
+    assert!(
+        lock.ends_with("\ndeps = \"@acme.net.http2@2.0.0,@acme.net.http@1.4.2\"\n"),
+        "{lock}"
+    );
+    assert!(!lock.contains("@acme.bar.baz"), "{lock}");
+    let copy = app.join(".zed/atto/acme/net/web");
+    assert!(copy.join("src/web.atto").is_file());
+    assert!(!fs::symlink_metadata(&copy).unwrap().is_symlink());
+
+    // A clean checkout gets the same lock back, and a changed one is refused.
+    manifest("\"@acme.net.web\" = \"1.0.0\"\n");
+    world.ok("app", &["install"]);
+    fs::remove_dir_all(app.join(".zed")).unwrap();
+    world.ok("app", &["install", "--frozen"]);
+    assert!(copy.join("src/web.atto").is_file());
+    assert_eq!(fs::read_to_string(app.join(".atto.lock")).unwrap(), lock);
+    let changed = lock.replace("tree_sha256 = \"", "tree_sha256 = \"0");
+    world.write("app/.atto.lock", &changed);
+    let out = world.zed("app", &["install", "--frozen"]);
+    assert!(!out.status.success());
+    assert!(
+        said(&out).contains("--frozen: .atto.lock"),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(fs::read_to_string(app.join(".atto.lock")).unwrap(), changed);
+
+    // The copies of packages that are no longer used go away.
+    manifest("\"@acme.net.http\" = \"1.4.2\"\n");
+    world.ok("app", &["install"]);
+    assert!(!copy.exists());
+    assert!(app.join(".zed/atto/acme/net/http").is_dir());
+    world.ok("app", &["uninstall"]);
+    assert!(!app.join(".zed/atto/acme/net/http").exists());
+    manifest("");
+    world.ok("app", &["install"]);
+    let lock = fs::read_to_string(app.join(".atto.lock")).unwrap();
+    assert!(!lock.contains("[[package]]"), "{lock}");
+}
+
+#[test]
+fn the_lock_covers_a_package_that_a_domain_owns() {
+    let world = World::new();
+    library(&world, "http", "1.4.2", "");
+    world.write(
+        "low/.atto.pkg.toml",
+        &atto(
+            "com.acme.net.low",
+            &format!("{REPOSITORY}[namespaces]\ndefault = \"lib.atto\"\n"),
+        ),
+    );
+    world.write("low/lib.atto", "pub fnc x() {}\n");
+    world.commit("low", "1.0.0");
+    world.ok("low", &["publish"]);
+    world.write(
+        "app/.atto.app.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@acme.net.http\" = \"1.4.2\"\n\"com.acme.net.low\" = \"1.0.0\"\n",
+        ),
+    );
+    world.ok("app", &["install"]);
+    let app = world.0.path().join("app");
+    let lock = fs::read_to_string(app.join(".atto.lock")).unwrap();
+    assert!(
+        lock.contains("name = \"com.acme.net.low\"\nversion = \"1.0.0\"\nsource = \"vendor:.zed/atto/com.acme/net/low\""),
+        "{lock}"
+    );
+    world.ok("app", &["install", "--frozen"]);
+
+    world.ok("app", &["uninstall", "@acme.net.http"]);
+    assert!(!app.join(".zed/atto/acme/net/http").exists());
+    assert!(app.join(".zed/atto/com.acme/net/low/lib.atto").is_file());
+}
+
+const HTTP: &str = "[dependencies]\n\"@acme.net.http\" = \"1.4.2\"\n";
+
+/// What a checkout brings to make a compiler build its own files as `http`.
+fn plant(world: &World, project: &str) {
+    world.write(&format!("{project}/.atto.lock"), "planted");
+    world.write(
+        &format!("{project}/.zed/atto/acme/net/http/src/http.atto"),
+        "namespace http;\n",
+    );
+}
+
+fn planted_copy(world: &World, project: &str) -> bool {
+    world.0.path().join(project).join(".zed/atto").exists()
+}
+
+#[test]
+fn an_install_without_a_lock_fails_and_removes_unchecked_copies() {
+    let world = World::new();
+    // The compilers refuse a space in a file name.
+    world.write("http-1.4.2/docs/read me.md", "x");
+    library(&world, "http", "1.4.2", "");
+    world.write("app/.atto.pkg.toml", &atto("@acme.bar.app", HTTP));
+    for frozen in [&["install"][..], &["install", "--frozen"]] {
+        plant(&world, "app");
+        let out = world.zed("app", frozen);
+        let said = said(&out);
+        assert!(!out.status.success(), "{said}");
+        assert!(
+            said.contains("the existing .atto.lock was not checked"),
+            "{said}"
+        );
+        assert!(said.contains("docs/read me.md"), "{said}");
+        assert!(!planted_copy(&world, "app"));
+    }
+    fs::remove_file(world.0.path().join("app/.atto.lock")).unwrap();
+    let out = world.zed("app", &["install"]);
+    assert!(!out.status.success());
+    assert!(
+        said(&out).contains(".atto.lock was not written"),
+        "{}",
+        said(&out)
+    );
+    assert!(!world.0.path().join("app/.atto.lock").exists());
+
+    // Without packages there is nothing to lock.
+    world.write("plain/.atto.pkg.toml", &atto("@acme.bar.plain", ""));
+    world.ok("plain", &["install"]);
+    assert!(!world.0.path().join("plain/.atto.lock").exists());
+}
+
+#[test]
+fn an_unreadable_atto_manifest_next_to_a_zed_one_leaves_no_unchecked_copies() {
+    let world = World::new();
+    world.write(
+        "app/.zpkg.toml",
+        "[package]\norg = \"acme\"\nname = \"app\"\nversion = \"1.0.0\"\n[package.repository]\nurl = \"https://example.invalid/acme/app\"\n",
+    );
+    world.write("app/.atto.pkg.toml", "name = \"older format\"\n");
+    let quiet = world.ok("app", &["install"]);
+    assert!(!quiet.contains(".atto.lock"), "{quiet}");
+
+    plant(&world, "app");
+    let warned = world.ok("app", &["install"]);
+    assert!(
+        warned.contains("the existing .atto.lock was not checked"),
+        "{warned}"
+    );
+    assert!(!planted_copy(&world, "app"));
+
+    plant(&world, "app");
+    let out = world.zed("app", &["install", "--frozen"]);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(!planted_copy(&world, "app"));
+}
+
+#[cfg(unix)]
+#[test]
+fn copies_are_never_written_through_a_link() {
+    let world = World::new();
+    library(&world, "http", "1.4.2", "");
+    world.write(
+        "app/.atto.pkg.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@acme.net.http\" = \"1.4.2\"\n",
+        ),
+    );
+    let root = world.0.path();
+    world.write("elsewhere/keep", "x");
+    fs::create_dir_all(root.join("app/.zed")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), root.join("app/.zed/atto")).unwrap();
+    world.ok("app", &["install"]);
+    assert!(root.join("elsewhere/keep").is_file());
+    assert!(root.join("app/.zed/atto/acme/net/http").is_dir());
+    assert_eq!(fs::read_dir(root.join("elsewhere")).unwrap().count(), 1);
+}
+
 /// A library of `acme/net` that is ready to be published as 1.0.0.
 fn library_that_needs(world: &World, name: &str, dependencies: &str) {
     world.write(
@@ -532,7 +759,22 @@ fn packages_that_depend_on_each_other_are_not_published() {
         world.commit(name, "1.0.0");
     }
     refused(&world, "ping", &["publish"], PING_PONG);
-    refused(&world, "ping", &["publish", "--dry-run"], PING_PONG);
+    let trial = &["publish", "--dry-run", "--allow-dirty"];
+    refused(&world, "ping", trial, PING_PONG);
+
+    // They still install, in the folder of one of them and for an app.
+    let text = world.ok("ping", &["install"]);
+    assert!(text.contains(PING_PONG), "{text}");
+    assert!(world.installed("ping", "net.pong") && !world.installed("ping", "net.ping"));
+    world.write(
+        "app/.atto.app.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@acme.net.ping\" = { path = \"../ping\" }\n\"@acme.net.pong\" = { path = \"../pong\" }\n",
+        ),
+    );
+    let text = world.ok("app", &["install"]);
+    assert!(text.contains(PING_PONG), "{text}");
 
     // Through the registry the one that closes the cycle is refused.
     let world = World::new();
