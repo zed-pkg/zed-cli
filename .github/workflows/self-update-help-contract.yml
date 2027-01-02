@@ -68,4 +68,5 @@ jobs:
           grep -Fq -- '--non-interactive' "$RUNNER_TEMP/self-update-help.txt"
           grep -Fq -- '--dry-run' "$RUNNER_TEMP/self-update-help.txt"
       - name: Record evidence boundary
-        run: echo 'CLI_HELP_ONLY: no self-update execution or release mutation was authorized'
+        run: |
+          echo 'CLI_HELP_ONLY: no self-update execution or release mutation was authorized'
