@@ -11,6 +11,7 @@ fn programs_without_a_command_tree_answer_help() {
             env!("CARGO_BIN_EXE_zed-cargo-vendor"),
             "usage: zed-cargo-vendor",
         ),
+        (env!("CARGO_BIN_EXE_zed-go"), "usage: zed-go"),
     ] {
         let empty = tempfile::tempdir().unwrap();
         let out = Command::new(program)

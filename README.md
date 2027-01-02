@@ -929,7 +929,7 @@ Use `zed install --ecosystem auto` in the directory containing one supported man
 | rust | Cargo.toml and Cargo.lock v3/v4 | Fresh zed-vendor with verified crates.io sources |
 | go | go.mod and go.sum | Verified public leaf archives in .zed-go-cache |
 
-On Linux, `zed install --ecosystem rust --install-bin my-tool` builds a trusted workspace binary using offline Cargo. Build scripts and macros have the caller's permissions. For Go use `zed install --ecosystem go --go-offline --install-bin github.com/joho/godotenv/cmd/godotenv` after acquisition. Go uses the bundled helper via Python 3 and requires the Go toolchain for compilation. See [Rust](docs/zed-cargo-vendor.md) and [Go](docs/zed-go.md) for limitations.
+On Linux, `zed install --ecosystem rust --install-bin my-tool` builds a trusted workspace binary using offline Cargo. Build scripts and macros have the caller's permissions. For Go use `zed install --ecosystem go --go-offline --install-bin github.com/joho/godotenv/cmd/godotenv` after acquisition. Building needs the Go toolchain, restoring does not. See [Rust](docs/zed-cargo-vendor.md) and [Go](docs/zed-go.md) for limitations.
 
 ### Add a native dependency and build a command
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-tool="$(realpath "$(dirname "$0")/zed-go.py")"
+# Build it first: cargo build --locked --bin zed-go
+tool="$(realpath "${ZED_GO:-target/debug/zed-go}")"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
@@ -22,7 +23,7 @@ SUM
 sed 's/producer/consumer/' producer/go.mod >consumer/go.mod
 cp producer/go.sum consumer/
 cd producer
-run() { python3 -I "$tool" "$@"; }
+run() { "$tool" "$@"; }
 reject() {
     if run "$@" >out 2>err; then exit 1; fi
     test ! -s out

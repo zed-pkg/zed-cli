@@ -2,8 +2,11 @@ name: Zed Go verified leaf installation
 on:
   pull_request:
     paths:
-      - scripts/zed-go.py
+      - src/go_install/**
+      - src/bin/zed-go.rs
+      - tests/zed_go_cli.rs
       - scripts/check-zed-go.sh
+      - scripts/check-zed-go-shared.sh
       - .github/workflows/go-verified-leaf.yml
 permissions:
   contents: read
@@ -13,10 +16,13 @@ concurrency:
 jobs:
   go:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - run: cargo build --locked --bin zed-go
       - run: bash scripts/check-zed-go.sh
+      - run: bash scripts/check-zed-go-shared.sh --build
+      - run: cargo test --locked --test zed_go_cli
