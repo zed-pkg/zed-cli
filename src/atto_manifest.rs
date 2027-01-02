@@ -8,6 +8,8 @@
 //! The rules are in atto-spec: `package-dependencies-v1`,
 //! `package-sources-and-authority-v1` and `several-packages-in-one-folder-v1`.
 
+mod folder;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -524,6 +526,7 @@ pub(crate) fn locked_library(dir: &Path) -> Result<Library> {
 }
 
 struct Package {
+    layout: folder::Layout,
     file: &'static str,
     /// `[package]`, or `[project]` in manifests from before the rename.
     about: Table,
@@ -662,7 +665,7 @@ fn read_packages(dir: &Path) -> Result<Vec<Package>> {
         .collect();
     if APP_FILES.iter().all(|file| present.contains(file)) {
         bail!(
-            "{} has both {} and {}; they are two names for the same manifest, so keep one",
+            "E_FOLDER_KIND: {} has both {} and {}; they are two names for the same manifest, so keep one",
             dir.display(),
             APP_FILES[0],
             APP_FILES[1]
@@ -680,7 +683,7 @@ fn read_packages(dir: &Path) -> Result<Vec<Package>> {
         };
         if let Some(other) = named.insert(package.name.key(), package.file) {
             bail!(
-                "{other} and {} both name {}",
+                "E_FOLDER_NAMES: {other} and {} both name {}",
                 package.file,
                 package.name.key()
             );
@@ -688,11 +691,12 @@ fn read_packages(dir: &Path) -> Result<Vec<Package>> {
         let (first_org, first_project) = *family.get_or_insert((org, project));
         ensure!(
             (first_org, first_project) == (org, project),
-            "{} names {}, but the packages of one folder share their organization ({first_org}) and project ({first_project})",
+            "E_FOLDER_NAMES: {} names {}, but the packages of one folder share their organization ({first_org}) and project ({first_project})",
             package.file,
             package.name.key()
         );
     }
+    folder::check(dir, &packages)?;
     Ok(packages)
 }
 
@@ -743,6 +747,7 @@ fn parse_overrides(file: &str, overrides: Table) -> Result<BTreeMap<String, Stri
 
 fn parse(file: &'static str, text: &str) -> Result<Package> {
     let mut document: Table = toml::from_str(text)?;
+    let layout = folder::Layout::read(&document);
     let mut table = |key: &str| -> Result<Option<Table>> {
         match document.remove(key) {
             None => Ok(None),
@@ -787,6 +792,7 @@ fn parse(file: &'static str, text: &str) -> Result<Package> {
         })
         .collect::<Result<_>>()?;
     Ok(Package {
+        layout,
         file,
         about,
         name,
@@ -1264,7 +1270,7 @@ mod tests {
             CLI_FILE,
             &package(
                 "@acme.net.http-cli",
-                "[dependencies]\n\"@acme.net.http\" = { path = \".\", version = \"1.4.2\" }\n\"@x.y.args\" = \"2.0.0\"\n",
+                "[source]\nroots = [\"cmd\"]\n[dependencies]\n\"@acme.net.http\" = { path = \".\", version = \"1.4.2\" }\n\"@x.y.args\" = \"2.0.0\"\n",
             ),
         );
         let manifest = read(dir.path()).unwrap();

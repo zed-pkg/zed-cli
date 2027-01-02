@@ -1413,3 +1413,40 @@ fn an_override_belongs_to_the_whole_folder_and_must_be_exact_and_reachable() {
     assert_eq!(read(".zpkg.lock"), manager);
     assert_eq!(read(".atto.lock"), lock);
 }
+
+#[test]
+fn shared_ownership_is_checked_before_any_lock_or_edit() {
+    let w = World::new();
+    w.write(
+        "app/.atto.pkg.toml",
+        &atto("@acme.bar.lib", "[source]\nroots=[\"src\"]\n"),
+    );
+    for (layout, code) in [
+        ("", "E_FOLDER_ROOTS"),
+        ("[source]\nroots=[\"src/cli\"]\n", "E_FOLDER_ROOTS"),
+        ("[source]\nroots=[\"../outside\"]\n", "E_FOLDER_ROOTS"),
+        (
+            "[source]\nroots=[\"cmd\"]\n[entrypoints]\nmain=\"src/private.atto\"\n",
+            "E_FOLDER_FILE",
+        ),
+    ] {
+        let original = atto("@acme.bar.cli", layout);
+        w.write("app/.atto.cli.toml", &original);
+        for args in [
+            &["validate"][..],
+            &["install"],
+            &["add", "atto:cli:@acme.net.http@1.4.2"],
+        ] {
+            let out = w.zed("app", args);
+            assert!(!out.status.success(), "{args:?}");
+            assert!(said(&out).contains(code), "{}", said(&out));
+        }
+        let root = w.0.path().join("app");
+        assert_eq!(
+            fs::read_to_string(root.join(".atto.cli.toml")).unwrap(),
+            original
+        );
+        assert!(!root.join(".zpkg.lock").exists());
+        assert!(!root.join(".atto.lock").exists());
+    }
+}
