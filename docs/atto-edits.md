@@ -31,3 +31,42 @@ Both modes use the [Atto dependency syntax](https://github.com/atto-lang/atto-sp
 Only new exact pins and removal of double-quoted keys with exact string pins are supported. Use a standard [dependencies] header. Removing a line also removes its trailing comment. The editor checks the parsed document before replacement. Avoid concurrent edits. Generic commands continue to refuse implicit edits.
 
 Built-in core, alloc and std imports never require package entries. A qualified third-party name ending in one of these words has no authority over the built-in library.
+
+## Run a shared lock end to end
+
+Build the ordinary Zed CLI and both Atto JVM compilers. Pass the absolute classpaths of Java and Graal to the smoke test. Each classpath must include the compiler's own `target/classes` and Maven dependencies.
+
+    bash scripts/check-atto-shared-lock.sh target/debug/zed "$JAVA_CP" "$GRAAL_CP"
+
+The test uses a temporary file registry and a fresh Zed home. It publishes a library, edits a sibling package, performs a frozen reinstall, checks both locks byte for byte and runs the same guest on each compiler. It then changes the installed source and requires both compilers to report `E_PACKAGE_DIGEST`.
+
+## Choose where the compiler reads packages
+
+The default is a portable copy in `.zed/atto`. On Unix, use an installed graph to switch to exact per-user links.
+
+    zed attolang deps
+    zed install --frozen
+    zed attolang vendor
+
+The first command checks the lock pair and each store digest before updating `.atto.lock`. It creates links under `$ATTO_HOME/deps`, or `~/.atto/deps` by default. Set the same absolute `ATTO_HOME` for Zed and the compiler. A frozen install can restore a missing link without changing the locks. The last command returns to project-local copies. Neither projection command resolves versions. A graph with no external dependencies has no source entries and defaults to copies on its next edit.
+
+This implementation covers Zed registry packages with ordinary three-component names and one source mode per lock. It uses the existing Zed store and its permissions. Protect that store and your Atto home from other writers.
+
+## Resolve a version conflict
+
+When two dependencies require different versions of one registry package, an app, CLI or daemon can select a single exact version for the whole folder.
+
+    [overrides]
+    "@acme.net.http" = "2.0.0"
+
+The resolver applies this decision to direct and indirect requests. Zed reports each original requirement and records it under `[[atto_override]]` in `.zpkg.lock`. The compiler lock keeps the original dependency edges and the selected package version. Frozen installation checks the recorded requests against the installed manifests.
+
+Library manifests cannot declare overrides. Conflicting decisions, ranges as override values, attempts to replace local roots and unused names fail. Review API compatibility before selecting a version outside a package's declared requirements.
+
+## Validate folders with several packages
+
+A library, CLI, app and daemon can share a folder and a lock. Each program needs its own nonempty `[source].roots`. Roots cannot overlap, and the main entrypoint must belong to its manifest. The library receives the files outside the program roots unless it declares its own roots too.
+
+Run `zed validate` before installation. To compare the CLI and both compiler readers on the [15 shared specification cases](https://github.com/atto-lang/atto-spec/blob/6b4dae81f8e736251bcd98c85d5127ed1c8413db/conformance/several-packages-v1.json), use Python 3.10 or later and both compiler classpaths.
+
+    python3 scripts/check-atto-owners.py target/debug/zed "$JAVA_CP" "$GRAAL_CP"

@@ -1,0 +1,7 @@
+# Release tags and executable fixtures
+
+Set `package.repository.vcs` explicitly. Publish a clean working tree at the exact local release tag. Git accepts annotated or lightweight tags. With Jujutsu, commit the release and use `jj tag set -r @- v1.0.0` from the empty working copy above it. One non-conflicted parent is required. A bookmark or remote tag is insufficient. A non-colocated checkout works. With Mercurial, `hg tag v1.0.0` creates another changeset recording the tag. Update to the tagged revision before publishing. The moving name `tip` is rejected.
+
+After `cargo build --locked --bin zed`, export ZED_BIN as the absolute path to the debug executable. Preserve RUSTUP_HOME and CARGO_HOME if you use rustup because the fixtures replace HOME. Run `bash tests/vcs-publish-roundtrip.sh` and `bash tests/native-consumers.sh cargo`. Repeat the second command for maven, pip, npm, pnpm, elixir and gleam. Use an isolated Python environment with setuptools and wheel. Maven may download its build plugins. The Atto C11 and Wasm checks live in zed-e2e.
+
+Each language consumes a library through a local file registry in copy mode after removing the author tree and repeating installation with a new cache and frozen lock. Native project manifests point into the installed tree. For CommonJS and Java, `zed develop` also prepends generated dependency search paths from the Node or Java adapter to NODE_PATH and CLASSPATH, preserving existing nonempty entries. Native ES modules still use the package manager's normal resolution.

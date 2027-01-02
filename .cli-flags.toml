@@ -484,7 +484,7 @@ env = "ZED_PKG_NPM"
 aliases = ["npm"]
 type = "bool"
 default = "false"
-help = "Restore supported npm v3 locked packages without running scripts."
+help = "Install the npm packages of package-lock.json without running scripts."
 
 [commands.install.flags.local_registry]
 env = "ZED_PKG_LOCAL_REGISTRY"
@@ -1197,6 +1197,12 @@ help = "Runtime environment key ZED_PKG_MAX_UNPACKED_BYTES."
 aliases = ["oreslang"]
 help = "AttoLang package import path interoperability."
 
+[commands.attolang.commands.deps]
+help = "Use verified version links in the Atto dependency folder."
+
+[commands.attolang.commands.vendor]
+help = "Copy verified dependencies into .zed/atto."
+
 [commands.attolang.commands.paths]
 help = "Export installed AttoLang import roots from .zed/paths.json."
 
@@ -1206,6 +1212,16 @@ aliases = ["json"]
 type = "bool"
 default = "false"
 help = "Emit machine-readable ATTO_PATH projection."
+
+[commands.attolang.commands.foreign]
+help = "Print the environment in which other languages find the packages of .atto.foreign.toml."
+
+[commands.attolang.commands.foreign.flags.json]
+env = "ZED_PKG_ATTOLANG_JSON"
+aliases = ["json"]
+type = "bool"
+default = "false"
+help = "Emit a JSON object instead of shell commands."
 
 [commands.attolang.commands.layers]
 help = "Plan Atto built-in library sources from the v1 inventory."

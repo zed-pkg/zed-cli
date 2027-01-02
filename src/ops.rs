@@ -585,6 +585,11 @@ fn resolve_target(project: &Path, manifest: &Manifest, flag: Option<&str>) -> Op
     if let Some(configured) = manifest.requested_target() {
         return Some(configured.to_string());
     }
+    // An Atto manifest owns the package graph. A companion package.json
+    // or Cargo.toml must not select a different language subtree.
+    if crate::atto_manifest::authority(project).is_some() {
+        return None;
+    }
     detect_target(project)
 }
 
@@ -2012,6 +2017,7 @@ fn install_locked(
         bail!("Atto receipt profile requires --install-mode copy");
     }
     let manifest = read_manifest(project)?;
+    let atto_pins = crate::atto_manifest::version_overrides(project)?;
     let raw_local_overrides = crate::local_overrides::read(project)?;
     if frozen && !raw_local_overrides.is_empty() {
         bail!(
@@ -2028,7 +2034,10 @@ fn install_locked(
         .adapter
         .as_deref()
         .map(named_adapter)
-        .transpose()?;
+        .transpose()?
+        // Atto projects already project their graph through .atto.lock.
+        // Do not install Atto packages into a companion tool's directories.
+        .or_else(|| crate::atto_manifest::authority(project).map(|_| Adapter::None));
     // CLI selection wins, then the consumer manifest, then project markers.
     // If all three leave us at `none`, each dependency may still request its
     // own adapter. Per-target publish manifests use that last path so a
@@ -2134,6 +2143,10 @@ fn install_locked(
         }
         while let Some((org, name, req_str)) = queue.pop_front() {
             let key = crate::names::join(&org, &name);
+            let req_str = atto_pins
+                .get(&key)
+                .map(|v| format!("={v}"))
+                .unwrap_or(req_str);
 
             if let Some(local_dir) = local_overrides.get(&key) {
                 if workspace_member_for_dependency(&manifest, workspace.as_ref(), &key).is_some() {
@@ -2444,6 +2457,7 @@ fn install_locked(
         ),
     )?;
     let editing = edit.is_some();
+    let linked = editing && crate::atto_lock::uses_links(project)?;
     let mut transaction = match edit {
         Some(transaction) => transaction,
         None => ProjectTransaction::begin(project)?,
@@ -2785,7 +2799,13 @@ fn install_locked(
         jars.sort();
         let classpath_file = project.join(".zed").join("classpath");
         fs::create_dir_all(classpath_file.parent().context("classpath parent")?)?;
-        fs::write(&classpath_file, jars.join(":") + "\n")?;
+        fs::write(
+            &classpath_file,
+            std::env::join_paths(&jars)?
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("non-UTF-8 classpath"))?
+                + "\n",
+        )?;
         println!(
             "wrote {} ({} jars); use: java -cp \"$(cat .zed/classpath)\" ...",
             classpath_file.display(),
@@ -2821,8 +2841,10 @@ fn install_locked(
     };
     interactive::confirm(cfg.interactive, &transaction_summary)?;
     write_resolved_lockfile(&lock_path, frozen, &resolved, &cfg.registry, &signing_keys)?;
+    crate::atto_lock::record_overrides(project, frozen, &atto_pins, &mut std::io::stderr())?;
     if editing {
-        crate::atto_lock::finish_edit(project)?;
+        crate::atto_lock::finish_edit(project, linked, store)?;
+        crate::foreign::edit(project, &cfg.home, &mut transaction)?;
     }
     store.record_project(project, shas)?;
     transaction.commit()?;
@@ -3058,7 +3080,13 @@ pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Resul
             jars.dedup();
             let classpath = project.join(".zed").join("classpath");
             fs::create_dir_all(classpath.parent().context("classpath parent")?)?;
-            fs::write(classpath, jars.join(":") + "\n")?;
+            fs::write(
+                classpath,
+                std::env::join_paths(&jars)?
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("non-UTF-8 classpath"))?
+                    + "\n",
+            )?;
         }
     }
 
