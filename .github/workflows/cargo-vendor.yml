@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - src/bin/zed-cargo-vendor.rs
+      - src/cargo_vendor.rs
+      - src/native_add/sparse.rs
+      - src/native_add/sparse/**
+      - scripts/check-cargo-targets.sh
       - scripts/check-cargo-vendor.py
       - .github/workflows/cargo-vendor.yml
       - Cargo.toml
@@ -21,5 +25,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - run: cargo build --locked --bin zed-cargo-vendor
+      - run: cargo build --locked --bin zed-cargo-vendor --bin zed
       - run: python3 scripts/check-cargo-vendor.py target/debug/zed-cargo-vendor
+      - run: cargo test --locked --lib native_add::sparse
+      - run: bash scripts/check-cargo-targets.sh target/debug/zed

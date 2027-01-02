@@ -1,4 +1,5 @@
 //! Opt-in exact crates.io resolution for standalone projects with stable registry versions.
+mod direct;
 use super::{LIMIT, read};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -115,9 +116,17 @@ impl Metadata {
                     .or_insert_with(|| edge.clone());
             } else if let Some((child, feature)) = item.split_once('/') {
                 ensure!(
-                    !child.ends_with('?') && !feature.is_empty() && !feature.contains(['/', ':']),
+                    !feature.is_empty() && !feature.contains(['/', ':', '?']),
                     "unsupported feature forwarding"
                 );
+                if let Some(name) = child.strip_suffix('?') {
+                    ensure!(
+                        self.edges.get(name).is_some_and(|(optional, _)| *optional),
+                        "weak forwarding requires an optional crate"
+                    );
+                    // Check after feature closure, independent of stack order.
+                    continue;
+                }
                 let (_, edge) = self
                     .edges
                     .get(child)
@@ -134,6 +143,23 @@ impl Metadata {
                     .context("unknown or implicit feature")?;
                 stack.extend(list.iter().map(String::as_str));
             }
+        }
+        Self::forward_weak(seen, result)
+    }
+
+    fn forward_weak(
+        seen: BTreeSet<&str>,
+        mut result: BTreeMap<String, Edge>,
+    ) -> Result<BTreeMap<String, Edge>> {
+        // Only accept weak requests when another edge already selected the
+        // crate. Cargo can retain dormant dependencies in the lock even when
+        // its compilation graph omits them.
+        for (child, feature) in seen.into_iter().filter_map(|item| item.split_once("?/")) {
+            result
+                .get_mut(child)
+                .context("inactive weak forwarding requires Cargo")?
+                .features
+                .insert(feature.into());
         }
         Ok(result)
     }
@@ -262,13 +288,17 @@ impl<F: Fn(&str) -> Result<String>> Resolver<'_, F> {
             defaults: true,
             features: Names::new(),
         };
+        self.visit_edge(name, &edge, depth)
+    }
+
+    fn visit_edge(&mut self, name: &str, edge: &Edge, depth: usize) -> Result<()> {
         let saved = self.graph.clone();
         self.search.choices.clear();
         self.search.cursor = 0;
         self.search.conflict = false;
         self.search.older.clear();
         for attempt in 0..64 {
-            match self.activate(name, &edge, depth) {
+            match self.activate(name, edge, depth) {
                 Ok(()) => {
                     for choice in &self.search.older {
                         eprintln!("note: {choice}, because newer versions conflict");
@@ -379,7 +409,7 @@ fn render(
     root: &str,
     version: &str,
     format: i64,
-    direct: &toml::Table,
+    direct: &direct::Direct,
     pins: &Graph,
 ) -> Result<String> {
     let resolve = |name: &str, req: &VersionReq| -> Result<Id> {
@@ -421,12 +451,10 @@ fn render(
     let mut entries = BTreeMap::new();
     let mut local = format!("[[package]]\nname = \"{root}\"\nversion = \"{version}\"\n");
     if !direct.is_empty() {
-        let mut names = Vec::new();
-        for (name, value) in direct {
-            let req = VersionReq::parse(value.as_str().context("expected exact version")?)?;
-            names.push(label(&resolve(name, &req)?));
-        }
-        names.sort();
+        let names = direct
+            .iter()
+            .map(|(name, edge)| resolve(name, &edge.requirement).map(|id| label(&id)))
+            .collect::<Result<Vec<_>>>()?;
         local.push_str(&format!(
             "dependencies = {}\n",
             serde_json::to_string(&names)?
@@ -460,7 +488,7 @@ pub(super) fn add(dir: &Path, raw: &str, name: &str, version: &str) -> Result<()
     ensure!(
         doc.keys().all(|s| matches!(
             s.as_str(),
-            "package" | "dependencies" | "lib" | "bin" | "profile" | "lints"
+            "package" | "dependencies" | "lib" | "bin" | "profile" | "lints" | "target"
         )),
         "unsupported Cargo project layout"
     );
@@ -483,11 +511,7 @@ pub(super) fn add(dir: &Path, raw: &str, name: &str, version: &str) -> Result<()
             .context("missing package version")?,
     )?
     .to_string();
-    let deps = doc
-        .entry("dependencies")
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-        .as_table_mut()
-        .context("invalid dependencies")?;
+    let mut deps = direct::collect(&doc)?;
     ensure!(!deps.contains_key(name), "dependency already declared");
     ensure!(deps.len() < 128, "too many native crates");
     let mut resolver = Resolver {
@@ -544,22 +568,18 @@ pub(super) fn add(dir: &Path, raw: &str, name: &str, version: &str) -> Result<()
             );
             resolver.locked.insert((id.into(), parsed), sum.into());
         }
-        for (id, value) in deps.iter() {
-            sparse_path(id)?;
-            let pin = value
-                .as_str()
-                .and_then(|s| s.strip_prefix('='))
-                .context("requires exact locked dependencies")?;
+        for (id, edge) in &deps {
             ensure!(
                 resolver
                     .locked
-                    .contains_key(&(id.clone(), Version::parse(pin)?)),
+                    .keys()
+                    .any(|(name, v)| name == id && edge.requirement.matches(v)),
                 "dependency pin drift"
             );
-            resolver.visit(id, &VersionReq::parse(&format!("={pin}"))?, 0)?;
+            resolver.visit_edge(id, edge, 0)?;
         }
         ensure!(
-            old == render(&root, &root_version, format, deps, &resolver.graph)?
+            old == render(&root, &root_version, format, &deps, &resolver.graph)?
                 .parse::<toml::Table>()?,
             "unsupported or stale lock"
         );
@@ -568,9 +588,22 @@ pub(super) fn add(dir: &Path, raw: &str, name: &str, version: &str) -> Result<()
         deps.is_empty() || !resolver.graph.is_empty(),
         "requires exact locked dependencies"
     );
-    deps.insert(name.to_owned(), toml::Value::String(format!("={version}")));
-    resolver.visit(name, &VersionReq::parse(&format!("={version}"))?, 0)?;
-    let generated = render(&root, &root_version, format, deps, &resolver.graph)?;
+    doc.entry("dependencies")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .context("invalid dependencies")?
+        .insert(name.to_owned(), toml::Value::String(format!("={version}")));
+    let requirement = VersionReq::parse(&format!("={version}"))?;
+    resolver.visit(name, &requirement, 0)?;
+    deps.insert(
+        name.to_owned(),
+        Edge {
+            requirement,
+            defaults: true,
+            features: Names::new(),
+        },
+    );
+    let generated = render(&root, &root_version, format, &deps, &resolver.graph)?;
     let mut edited = raw.to_owned();
     if let Some(index) = raw.lines().position(|l| l.trim() == "[dependencies]") {
         let offset = raw
@@ -593,6 +626,7 @@ pub(super) fn add(dir: &Path, raw: &str, name: &str, version: &str) -> Result<()
 
 #[cfg(test)]
 mod tests {
+    mod targets;
     use super::*;
     use serde_json::json;
     #[test]
