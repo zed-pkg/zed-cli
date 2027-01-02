@@ -6,7 +6,9 @@
 //! projection names verified links into the user's Zed store instead.
 
 mod links;
+mod overrides;
 pub use links::project_dependencies;
+pub(crate) use overrides::record_overrides;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -314,9 +316,14 @@ fn collect(
                 "{by} uses {name}, which is installed from a local folder and not from the registry"
             )
         })?;
+        let effective = request
+            .pins
+            .get(&name)
+            .map(|version| format!("={version}"))
+            .unwrap_or_else(|| requirement.clone());
         ensure!(
-            Requirement::parse(&requirement).matches(&locked.version),
-            "{by} needs {name} {requirement}, but {LOCKFILE_FILE} has {}",
+            Requirement::parse(&effective).matches(&locked.version),
+            "{by} needs {name} {effective}, but {LOCKFILE_FILE} has {}",
             locked.version
         );
         if entries.contains_key(&name) {

@@ -45,6 +45,12 @@ git add .
 git -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm fixture
 git -c tag.gpgsign=false tag v1.4.2
 "$zed" publish
+sed -i 's/1\.4\.2/1.4.3/g' .atto.pkg.toml .zpkg.toml
+echo 'pub fnc value(): int { return 50; }' > src/lib.atto
+git add .
+git -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm update
+git -c tag.gpgsign=false tag v1.4.3
+"$zed" publish
 
 cd "$work/consumer"
 cat > .atto.pkg.toml <<'TOML'
@@ -102,13 +108,13 @@ class Run {
         LinkedProgramRunner.run(Path.of("cmd/main.atto").toRealPath(), IsolatePolicy.developer(),
             ExecutionProfile.serverJit(), Set.of(), Map.of("ATTO_HOME", System.getenv("ATTO_HOME")), stdout, System.err);
         var result = stdout.toString(StandardCharsets.UTF_8);
-        if (!"42".equals(result)) throw new AssertionError(result);
+        if (!args[0].equals(result)) throw new AssertionError(result);
         System.out.println("guest output " + result);
     }
 }
 JAVA
 run_guest() {
-    java -cp "$1" "$work/Run.java"
+    java -cp "$1" "$work/Run.java" "${2:-42}"
 }
 for target in java graal; do
     cp_var="${target}_cp"
@@ -133,10 +139,22 @@ done
 "$zed" attolang vendor
 cmp .atto.lock "$work/compiler.lock"
 cmp .zpkg.lock "$work/manager.lock"
+cat >> .atto.cli.toml <<'TOML'
+[overrides]
+"@acme.net.numbers" = "1.4.3"
+TOML
+"$zed" install --install-mode copy
+grep -F '@acme.demo.lib =1.4.2' .zpkg.lock
+"$zed" install --frozen --install-mode copy
+for target in java graal; do
+    cp_var="${target}_cp"
+    echo "running $target against the shared override"
+    run_guest "${!cp_var}" 51
+done
 echo '// changed' >> .zed/atto/acme/net/numbers/src/lib.atto
 for target in java graal; do
     cp_var="${target}_cp"
-    if run_guest "${!cp_var}" > "$work/rejected" 2>&1; then
+    if run_guest "${!cp_var}" 51 > "$work/rejected" 2>&1; then
         echo "$target accepted modified vendor bytes" >&2
         exit 1
     fi

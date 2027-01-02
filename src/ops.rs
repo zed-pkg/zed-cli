@@ -2012,6 +2012,7 @@ fn install_locked(
         bail!("Atto receipt profile requires --install-mode copy");
     }
     let manifest = read_manifest(project)?;
+    let atto_pins = crate::atto_manifest::version_overrides(project)?;
     let raw_local_overrides = crate::local_overrides::read(project)?;
     if frozen && !raw_local_overrides.is_empty() {
         bail!(
@@ -2134,6 +2135,10 @@ fn install_locked(
         }
         while let Some((org, name, req_str)) = queue.pop_front() {
             let key = crate::names::join(&org, &name);
+            let req_str = atto_pins
+                .get(&key)
+                .map(|v| format!("={v}"))
+                .unwrap_or(req_str);
 
             if let Some(local_dir) = local_overrides.get(&key) {
                 if workspace_member_for_dependency(&manifest, workspace.as_ref(), &key).is_some() {
@@ -2822,6 +2827,7 @@ fn install_locked(
     };
     interactive::confirm(cfg.interactive, &transaction_summary)?;
     write_resolved_lockfile(&lock_path, frozen, &resolved, &cfg.registry, &signing_keys)?;
+    crate::atto_lock::record_overrides(project, frozen, &atto_pins, &mut std::io::stderr())?;
     if editing {
         crate::atto_lock::finish_edit(project, linked, store)?;
     }

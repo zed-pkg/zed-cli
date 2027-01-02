@@ -219,14 +219,18 @@ pub(super) fn render_constraint_path(path: &[String]) -> String {
 
 #[derive(Debug, Clone, Default)]
 struct SolveState {
+    atto_pins: BTreeMap<String, String>,
     constraints: BTreeMap<String, Vec<Constraint>>,
     registry: BTreeMap<String, Candidate>,
     workspace: BTreeMap<String, WorkspaceMember>,
 }
 
 impl SolveState {
-    fn add_constraint(&mut self, key: String, constraint: Constraint) -> Result<bool> {
+    fn add_constraint(&mut self, key: String, mut constraint: Constraint) -> Result<bool> {
         split_key(&key)?;
+        if let Some(version) = self.atto_pins.get(&key) {
+            constraint.requirement = format!("={version}");
+        }
         let depth = constraint.path.len().saturating_sub(1);
         if depth > MAX_DEPENDENCY_DEPTH {
             bail!(
@@ -861,7 +865,10 @@ pub(super) fn solve_install(
     }
 
     let root = format!("{}@{}", manifest.full_name(), manifest.package.version);
-    let mut state = SolveState::default();
+    let mut state = SolveState {
+        atto_pins: crate::atto_manifest::version_overrides(project)?,
+        ..SolveState::default()
+    };
     for (key, requirement) in &manifest.dependencies {
         split_key(key)?;
         state.add_constraint(
@@ -929,6 +936,15 @@ pub(super) fn solve_install(
 
     match outcome {
         SearchOutcome::Solved(solved) => {
+            for (key, version) in &solved.atto_pins {
+                if !solved
+                    .registry
+                    .get(key)
+                    .is_some_and(|pkg| pkg.version.version == *version)
+                {
+                    bail!("unused or non-registry Atto override {key}@{version}");
+                }
+            }
             Ok(PreparedInstall::from_solved(solved, source.downloaded()))
         }
         SearchOutcome::Unsatisfiable(failure) => bail!(failure.render()),

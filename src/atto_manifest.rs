@@ -287,7 +287,43 @@ pub(crate) fn validate(path: &Path) -> Result<Option<Checked>> {
     }))
 }
 
+/// Only the root folder owns version decisions. Reading an installed library
+/// must never give it the ability to override another package's requirements.
+pub(crate) fn version_overrides(dir: &Path) -> Result<BTreeMap<String, String>> {
+    if authority(dir).is_none() {
+        return Ok(BTreeMap::new());
+    }
+    merged_overrides(&read_packages(dir)?)
+}
+
+fn merged_overrides(packages: &[Package]) -> Result<BTreeMap<String, String>> {
+    packages.iter().flat_map(|p| &p.overrides).try_fold(
+        BTreeMap::new(),
+        |mut pins, (key, value)| {
+            ensure!(
+                !packages.iter().any(|p| p.raw_name() == key
+                    || p.dependencies
+                        .get(key)
+                        .is_some_and(|dep| dep.path.is_some())),
+                "[overrides] cannot replace a root or path package {key}"
+            );
+            ensure!(
+                packages.iter().any(|p| !p.dependencies.is_empty()),
+                "[overrides] names {key}, which no package uses"
+            );
+            if let Some(old) = pins.insert(key.clone(), value.clone()) {
+                ensure!(
+                    old == *value,
+                    "conflicting overrides for {key}: {old} and {value}"
+                );
+            }
+            Ok(pins)
+        },
+    )
+}
+
 fn packages_text(dir: &Path, packages: &[Package]) -> Result<Option<String>> {
+    let pins = merged_overrides(packages)?;
     let Some(first) = packages.first() else {
         return Ok(None);
     };
@@ -297,7 +333,10 @@ fn packages_text(dir: &Path, packages: &[Package]) -> Result<Option<String>> {
             if is_sibling(package, name, dependency, packages)? {
                 continue;
             }
-            let wanted = dependency.requirement();
+            let wanted = pins
+                .get(name)
+                .map(|v| format!("={v}"))
+                .unwrap_or_else(|| dependency.requirement());
             let all = requirements.entry(name.clone()).or_default();
             if wanted != "*" && !all.contains(&wanted) {
                 all.push(wanted);
@@ -417,6 +456,7 @@ pub(crate) struct LockRequest {
     pub(crate) root: String,
     /// The packages that must come from the lock.
     pub(crate) wanted: Vec<Wanted>,
+    pub(crate) pins: BTreeMap<String, String>,
 }
 
 /// One version dependency, and the package that asks for it.
@@ -454,6 +494,7 @@ pub(crate) fn lock_request(dir: &Path) -> Result<Option<LockRequest>> {
     }
     Ok(Some(LockRequest {
         root: roots.join(","),
+        pins: merged_overrides(&packages)?,
         wanted,
     }))
 }
@@ -490,6 +531,7 @@ struct Package {
     version: Option<String>,
     dependencies: BTreeMap<String, Dependency>,
     namespaces: Vec<String>,
+    overrides: BTreeMap<String, String>,
 }
 
 enum Name {
@@ -681,6 +723,24 @@ fn read_package(dir: &Path, file: &'static str) -> Result<Package> {
     parse(file, &text).with_context(|| format!("invalid manifest {}", path.display()))
 }
 
+fn parse_overrides(file: &str, overrides: Table) -> Result<BTreeMap<String, String>> {
+    overrides
+        .into_iter()
+        .map(|(key, value)| {
+            split_full(&key)?;
+            ensure!(
+                file != LIBRARY_FILE,
+                "[overrides] is not allowed in {LIBRARY_FILE}"
+            );
+            let version = value
+                .as_str()
+                .filter(|version| is_exact(version))
+                .with_context(|| format!("override {key} requires an exact MAJOR.MINOR.PATCH"))?;
+            Ok((key, version.to_owned()))
+        })
+        .collect()
+}
+
 fn parse(file: &'static str, text: &str) -> Result<Package> {
     let mut document: Table = toml::from_str(text)?;
     let mut table = |key: &str| -> Result<Option<Table>> {
@@ -694,13 +754,7 @@ fn parse(file: &'static str, text: &str) -> Result<Package> {
         Some(about) => about,
         None => table("project")?.context("it has no [package] table")?,
     };
-    if table("overrides")?.is_some_and(|overrides| !overrides.is_empty()) {
-        ensure!(
-            file != LIBRARY_FILE,
-            "[overrides] is not allowed in {LIBRARY_FILE}; only the app, CLI or daemon at the root decides"
-        );
-        bail!("[overrides] is not supported yet");
-    }
+    let overrides = parse_overrides(file, table("overrides")?.unwrap_or_default())?;
     let string = |key: &str| match about.get(key) {
         None => Ok(None),
         Some(Value::String(value)) => Ok(Some(value.clone())),
@@ -739,6 +793,7 @@ fn parse(file: &'static str, text: &str) -> Result<Package> {
         version,
         dependencies,
         namespaces,
+        overrides,
     })
 }
 
@@ -1180,10 +1235,10 @@ mod tests {
     }
 
     #[test]
-    fn overrides_are_refused_until_they_work() {
+    fn libraries_and_unused_overrides_are_refused() {
         for (file, message) in [
             (LIBRARY_FILE, "is not allowed"),
-            (CLI_FILE, "not supported yet"),
+            (CLI_FILE, "which no package uses"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             write(
