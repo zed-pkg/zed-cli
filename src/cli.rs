@@ -359,7 +359,9 @@ pub enum EnvironmentExportManagerArg {
 pub enum Cmd {
     /// Validate package manifest and lock metadata without network or filesystem mutation
     Validate {
-        /// Package manifest to validate
+        /// Package manifest to validate. An Atto manifest, such as .atto.pkg.toml,
+        /// is checked together with the others in its folder, and so are they
+        /// when there is no .zpkg.toml
         #[arg(long, env = "ZED_PKG_VALIDATE_MANIFEST", default_value = ".zpkg.toml")]
         manifest: PathBuf,
         /// Package lockfile to validate when present
@@ -777,15 +779,26 @@ pub enum Cmd {
 
 #[derive(Debug, Subcommand)]
 pub enum AttolangCmd {
+    /// Use the exact installed Zed store entries through ATTO_HOME/deps
+    Deps,
+    /// Copy installed Atto libraries into .zed/atto for a portable build
+    Vendor,
     /// Plan built-in library sources from a common-source v1 inventory
     Layers {
         inventory: PathBuf,
-        #[arg(long, env = "ZED_PKG_ATTOLANG_PROFILE", value_parser = ["core", "alloc", "std"])]
+        #[arg(long, env = "ZED_PKG_ATTOLANG_PROFILE", value_parser = ["core", "alloc", "std", "actor", "alloc+actor", "std+actor"])]
         profile: String,
     },
     /// Export installed AttoLang package paths as ATTO_PATH (or JSON)
     Paths {
         /// Emit a machine-readable object containing env, paths, and value
+        #[arg(long, env = "ZED_PKG_ATTOLANG_JSON")]
+        json: bool,
+    },
+    /// Print the environment in which Python, Node.js, Java and Go find the
+    /// packages of .atto.foreign.toml
+    Foreign {
+        /// Emit a JSON object instead of shell commands
         #[arg(long, env = "ZED_PKG_ATTOLANG_JSON")]
         json: bool,
     },

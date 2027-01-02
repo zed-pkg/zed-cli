@@ -279,7 +279,7 @@ fn add_native_file_artifact(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ExtractionStats {
+pub(crate) struct ExtractionStats {
     entries: usize,
     unpacked_bytes: u64,
 }
@@ -313,7 +313,10 @@ fn verify_sha256(path: &Path, expected_sha256: &str) -> Result<()> {
     Ok(())
 }
 
-fn extract_native_archive(archive: &Path, destination: &Path) -> Result<ExtractionStats> {
+pub(crate) fn extract_native_archive(
+    archive: &Path,
+    destination: &Path,
+) -> Result<ExtractionStats> {
     let mut file = fs::File::open(archive)?;
     let mut magic = [0_u8; 4];
     let read = file.read(&mut magic)?;

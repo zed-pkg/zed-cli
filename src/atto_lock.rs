@@ -2,9 +2,14 @@
 //! each package of a build.
 //!
 //! The format is section 4 of atto-spec's `package-dependencies-v1`.
-//! `.zpkg.lock` decides the versions; this file is generated from it. The
-//! compilers accept only real folders inside the project, so the packages are
-//! copied to `.zed/atto`, also when `zed_modules` has links to the store.
+//! The default is a copy inside the project. An explicit dependency-folder
+//! projection names verified links into the user's Zed store instead.
+
+mod links;
+mod overrides;
+pub(crate) use links::linked_packages;
+pub use links::project_dependencies;
+pub(crate) use overrides::record_overrides;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -48,13 +53,20 @@ struct Entry {
 /// A checkout can bring its own `.atto.lock` and `.zed/atto`. Unless both are
 /// checked here, the copies are removed, so that a compiler cannot build them.
 /// A frozen install never changes an existing `.atto.lock`.
-pub(crate) fn refresh(project: &Path, frozen: bool) -> Result<()> {
+pub(crate) fn refresh(project: &Path, frozen: bool, home: &Path) -> Result<()> {
     let request = atto_manifest::lock_request(project);
     if matches!(request, Ok(None)) {
         return Ok(());
     }
+    if uses_links(project)? {
+        let request = request?.context("missing Atto manifest")?;
+        let store = crate::store::Store::new(home);
+        let _lock = store.install_lock()?;
+        return write_links(project, &request, &store, frozen);
+    }
     let unreadable = request.is_err();
-    let written = request.and_then(|request| write(project, &request.unwrap_or_default(), frozen));
+    let written =
+        request.and_then(|request| write(project, &request.unwrap_or_default(), frozen, false));
     let Err(error) = written else {
         return Ok(());
     };
@@ -80,10 +92,118 @@ pub(crate) fn refresh(project: &Path, frozen: bool) -> Result<()> {
     Err(error)
 }
 
-fn write(project: &Path, request: &LockRequest, frozen: bool) -> Result<()> {
+pub(crate) fn uses_links(project: &Path) -> Result<bool> {
+    Ok(read_regular(&project.join(FILE))?.is_some_and(|text| text.contains("\nsource = \"deps:")))
+}
+
+fn write_links(
+    project: &Path,
+    request: &LockRequest,
+    store: &crate::store::Store,
+    frozen: bool,
+) -> Result<()> {
+    let (_staging, entries, text) = prepare(project, request)?;
+    let linked = links::render(&text, &entries)?;
+    let previous = read_regular(&project.join(FILE))?;
+    let changed = previous.as_deref() != Some(linked.as_str());
+    ensure!(
+        !frozen || !changed,
+        "--frozen: {FILE} differs from the installed dependency graph"
+    );
+    links::install(project, store, &entries)?;
+    if changed {
+        replace_file(&project.join(FILE), linked.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Refuse to edit on top of stale, partial or unverifiable compiler inputs.
+pub(crate) fn check_edit(project: &Path) -> Result<()> {
+    let request = atto_manifest::lock_request(project)?.context("missing Atto manifest")?;
+    let manager = project.join(LOCKFILE_FILE);
+    let prior = project.join(FILE);
+    let zed = project.join(ZED_FOLDER);
+    let vendor = zed.join(VENDOR_FOLDER);
+    for path in [&zed, &vendor] {
+        ensure!(
+            !path.try_exists()? || is_real_folder(path)?,
+            "{} must be a real folder",
+            path.display()
+        );
+        ensure!(!path.is_symlink(), "{} must not be a link", path.display());
+    }
+    for path in [&manager, &prior] {
+        if let Some(metadata) = path.symlink_metadata().map(Some).or_else(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        })? {
+            ensure!(
+                metadata.is_file() && metadata.len() <= MAX_LOCK_BYTES as u64,
+                "invalid {}",
+                path.display()
+            );
+        }
+    }
+    let Some(previous) = read_regular(&prior)? else {
+        ensure!(!vendor.try_exists()?, "untracked Atto vendor tree");
+        if let Some(text) = read_regular(&manager)? {
+            ensure!(
+                request.wanted.is_empty() && Lockfile::parse(&text)?.packages.is_empty(),
+                "incomplete Atto lock pair, run zed install first"
+            );
+        }
+        return Ok(());
+    };
+    let (_staging, entries, expected) = prepare(project, &request)?;
+    if previous.contains("\nsource = \"deps:") {
+        ensure!(
+            links::render(&expected, &entries)? == previous,
+            "stale Atto dependency lock"
+        );
+        return entries.iter().try_for_each(links::verify);
+    }
+    ensure!(
+        expected == previous,
+        "stale Atto lock pair, run zed install first"
+    );
+    for entry in entries {
+        let slot = vendor_path(&entry.name)?;
+        let directory =
+            slot.split('/')
+                .try_fold(vendor.clone(), |parent, part| -> Result<PathBuf> {
+                    let child = parent.join(part);
+                    ensure!(
+                        is_real_folder(&child)?,
+                        "missing or linked Atto vendor folder"
+                    );
+                    Ok(child)
+                })?;
+        ensure!(
+            tree_digest(&directory)? == entry.tree_sha256,
+            "changed Atto vendor files for {}",
+            entry.name
+        );
+    }
+    Ok(())
+}
+
+/// The transaction owns the old vendor directory and lock. Render even the
+/// empty graph so removing the last dependency leaves a verifiable lock pair.
+pub(crate) fn finish_edit(project: &Path, linked: bool, store: &crate::store::Store) -> Result<()> {
+    let request = atto_manifest::lock_request(project)?.context("missing Atto manifest")?;
+    if linked {
+        return write_links(project, &request, store, false);
+    }
+    write(project, &request, false, true)
+}
+
+fn write(project: &Path, request: &LockRequest, frozen: bool, keep_empty: bool) -> Result<()> {
     let lock_path = project.join(FILE);
     let previous = read_regular(&lock_path)?;
-    if previous.is_none() && request.wanted.is_empty() {
+    if !keep_empty && previous.is_none() && request.wanted.is_empty() {
         return remove_copies(project);
     }
     let (staged, entries, text) = prepare(project, request)?;
@@ -197,9 +317,14 @@ fn collect(
                 "{by} uses {name}, which is installed from a local folder and not from the registry"
             )
         })?;
+        let effective = request
+            .pins
+            .get(&name)
+            .map(|version| format!("={version}"))
+            .unwrap_or_else(|| requirement.clone());
         ensure!(
-            Requirement::parse(&requirement).matches(&locked.version),
-            "{by} needs {name} {requirement}, but {LOCKFILE_FILE} has {}",
+            Requirement::parse(&effective).matches(&locked.version),
+            "{by} needs {name} {effective}, but {LOCKFILE_FILE} has {}",
             locked.version
         );
         if entries.contains_key(&name) {
@@ -326,7 +451,7 @@ fn modules_folder(project: &Path) -> Result<PathBuf> {
     Ok(project.join(crate::config::read_manifest(project)?.modules_dir()))
 }
 
-fn is_real_folder(path: &Path) -> Result<bool> {
+pub(crate) fn is_real_folder(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(found) => Ok(found.is_dir()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -335,7 +460,7 @@ fn is_real_folder(path: &Path) -> Result<bool> {
 }
 
 /// The text of a file that is not a link. None when there is no such file.
-fn read_regular(path: &Path) -> Result<Option<String>> {
+pub(crate) fn read_regular(path: &Path) -> Result<Option<String>> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         found => ensure!(
@@ -349,7 +474,7 @@ fn read_regular(path: &Path) -> Result<Option<String>> {
         .with_context(|| format!("reading {}", path.display()))
 }
 
-fn replace_file(path: &Path, contents: &[u8]) -> Result<()> {
+pub(crate) fn replace_file(path: &Path, contents: &[u8]) -> Result<()> {
     let folder = path.parent().context("the lock has no folder")?;
     let mut temporary = NamedTempFile::new_in(folder)?;
     temporary.write_all(contents)?;

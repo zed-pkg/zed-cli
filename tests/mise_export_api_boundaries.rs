@@ -153,6 +153,8 @@ fn startup_recovery_waits_for_checkout_operation_lock() {
     fs::create_dir_all(&home).unwrap();
     fs::write(root.join("plan.json"), valid_plan_json()).unwrap();
 
+    // The interrupted transaction has to be from the same zed home.
+    assert!(zed_cli::transaction::configure(&home.join(".zed-pkg")).is_ok());
     let sentinel = root.join("sentinel.txt");
     fs::write(&sentinel, "before").unwrap();
 
