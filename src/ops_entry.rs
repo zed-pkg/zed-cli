@@ -348,13 +348,18 @@ pub(crate) fn install_with_permissions(
     crate::project_lock::with_lock(project, operation, || {
         crate::git_submodules::preflight_gitmodules_metadata(project)?;
         let git_lock = crate::git_submodules::prepare_install(project, frozen)?;
+        if implementation::RECEIPT_REQUIRED && !frozen {
+            anyhow::bail!("Atto receipt profile requires --frozen");
+        }
         let outcome = if frozen {
-            crate::install_graph::prefetch_with_mode(
-                project,
-                cfg,
-                true,
-                permissions.local_registry,
-            )?;
+            if !implementation::RECEIPT_REQUIRED {
+                crate::install_graph::prefetch_with_mode(
+                    project,
+                    cfg,
+                    true,
+                    permissions.local_registry,
+                )?;
+            }
             implementation::install_with_permissions(
                 project,
                 cfg,
@@ -401,6 +406,9 @@ pub(crate) fn install_frozen_lock_only_with_permissions(
     crate::project_lock::with_lock(project, "restore manifestless frozen Zed graph", || {
         crate::git_submodules::preflight_gitmodules_metadata(project)?;
         let git_lock = crate::git_submodules::prepare_install(project, true)?;
+        if implementation::RECEIPT_REQUIRED {
+            anyhow::bail!("Atto receipt profile requires a project manifest");
+        }
         crate::install_graph::prefetch_with_mode(project, cfg, true, permissions.local_registry)?;
         let outcome = implementation::install_frozen_lock_only_with_permissions(
             project,

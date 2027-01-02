@@ -1,3 +1,8 @@
+#[path = "atto_receipt.rs"]
+mod atto_receipt;
+
+pub(super) const RECEIPT_REQUIRED: bool = atto_receipt::POLICY.is_some();
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::BufRead;
@@ -1928,7 +1933,18 @@ fn install_locked(
     validate_manifest_requirements: bool,
     allow_ecosystem_mismatch: bool,
 ) -> Result<InstallOutcome> {
+    if atto_receipt::POLICY.is_some()
+        && (!frozen
+            || permissions.allow_build
+            || permissions.allow_native_deps
+            || permissions.allow_install_hooks)
+    {
+        bail!("Atto receipt profile requires --frozen without build, native or hook permissions");
+    }
     let mode = effective_install_mode(mode);
+    if atto_receipt::POLICY.is_some() && !matches!(mode, InstallMode::Copy) {
+        bail!("Atto receipt profile requires --install-mode copy");
+    }
     let manifest = read_manifest(project)?;
     let raw_local_overrides = crate::local_overrides::read(project)?;
     if frozen && !raw_local_overrides.is_empty() {
@@ -1995,6 +2011,15 @@ fn install_locked(
             &workspace_links,
             validate_manifest_requirements,
         )?;
+        if let Some(directory) = atto_receipt::POLICY {
+            atto_receipt::admit(
+                Path::new(directory),
+                &text,
+                lock.packages.len(),
+                !workspace_links.is_empty(),
+            )
+            .map_err(|reason| anyhow::anyhow!(reason))?;
+        }
         for locked in &lock.packages {
             if !locked.has_valid_name() {
                 bail!(
@@ -2003,7 +2028,9 @@ fn install_locked(
                 );
             }
             require_sha256(&locked.sha256)?;
-            let vm = if store.has(&locked.sha256) || store.cached_artifact(&locked.sha256).is_file()
+            let vm = if RECEIPT_REQUIRED
+                || store.has(&locked.sha256)
+                || store.cached_artifact(&locked.sha256).is_file()
             {
                 // The lock already carries every immutable field needed
                 // to authenticate locally cached bytes. Avoid turning an
@@ -2023,6 +2050,14 @@ fn install_locked(
                 vm
             };
             validate_version_metadata(&vm)?;
+            if atto_receipt::POLICY.is_some()
+                && (vm.org != locked.org
+                    || vm.project != locked.project
+                    || vm.name != locked.name
+                    || vm.version != locked.version)
+            {
+                bail!("Atto registry identity differs from frozen lock");
+            }
             resolved.insert(locked.full_name(), vm);
         }
     } else {
@@ -2243,8 +2278,15 @@ fn install_locked(
         manifest.effective_native_dependencies(root_target)?,
     ));
 
+    let projection = atto_receipt::POLICY
+        .map(|policy| tempfile::tempdir().map(|temp| (policy, temp)))
+        .transpose()?;
     for (key, vm) in &resolved {
-        let dir = ensure_artifact(reg.as_ref(), store, vm)?;
+        let dir = if let Some((policy, temp)) = &projection {
+            atto_receipt::stage(Path::new(policy), key, &vm.sha256, temp.path(), store)?
+        } else {
+            ensure_artifact(reg.as_ref(), store, vm)?
+        };
         let package_manifest = read_artifact_manifest(&dir, vm)?;
         let (native_dependencies, hooks) =
             package_install_metadata(package_manifest.as_ref(), resolved_target.as_deref())?;
@@ -2442,6 +2484,9 @@ fn install_locked(
         crate::atto_manifest::check_name(&link_src, &key)?;
         let dest = modules.join(&vm.org).join(&*vm.folder_name()?);
         link_or_copy(&link_src, &dest, mode)?;
+        if let Some(policy) = atto_receipt::POLICY {
+            atto_receipt::tree(Path::new(policy), &key, &vm.sha256, &dest)?;
+        }
         if let Some(pm) = &pkg_manifest {
             for (bin_name, rel_target) in &pm.bin {
                 bins.insert(bin_name.clone(), dest.join(rel_target));

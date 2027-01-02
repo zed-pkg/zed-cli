@@ -1,0 +1,106 @@
+name: Atto receipt frozen restore
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/atto-receipt-restore.yml'
+      - 'src/atto_receipt.rs'
+      - 'src/ops.rs'
+permissions:
+  contents: read
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: zed
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: atto-lang/atto-source.rs
+          ref: 8adeab1b369ceff78fb2b0c8ca19dd25ef771498
+          path: compiler
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: atto-lang/atto-formal-verification
+          ref: c291785543b61d6fc0f1e59db805e990b870c2d2
+          path: formal
+          persist-credentials: false
+      - name: Build and replay compiler and C11 evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/atto"
+          mkdir "$work"
+          export ATTO_LOAN_CHECKER="$work/check-loan"
+          export ATTO_ZED_EXPORT_FIXTURE="$work/policy"
+          cc -std=c11 -Wall -Wextra -Werror -O2 formal/experiments/verify_loan_v1.c -o "$ATTO_LOAN_CHECKER"
+          cargo build --offline --manifest-path compiler/Cargo.toml --lib --target-dir "$work/target"
+          flags=(--edition=2021 --cfg atto_loan_replay --cfg atto_c_loan_replay --extern "atto_compiler=$work/target/debug/libatto_compiler.rlib")
+          rustc "${flags[@]}" --test formal/experiments/verify_zed_v0.rs -o "$work/generate"
+          "$work/generate" --exact tests::offline_snapshot --nocapture
+          rustc "${flags[@]}" formal/experiments/verify_zed_v0.rs -o "$work/policy/verify-zed-both"
+          "$work/policy/verify-zed-both" "$work/policy" "$work/policy/proof.apb" 7 wasm32-shared-class-loan-v1
+      - name: Restore verified graph and reject changed indirect inputs
+        working-directory: zed
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/atto"
+          export ZED_ATTO_RECEIPT_DIR="$work/policy"
+          export ZED_PKG_INTERACTIVE=false
+          cargo build --locked --bin zed
+          zed="$PWD/target/debug/zed"
+          mkdir -p "$work/home/cache" "$work/project" "$work/registry"
+          cd "$work/project"
+          cat > .zpkg.toml <<'MANIFEST'
+          [package]
+          org = "example"
+          name = "consumer"
+          version = "1.0.0"
+          [package.repository]
+          vcs = "git"
+          url = "https://github.com/example/consumer"
+          [dependencies]
+          "example/root" = "=1.2.3"
+          MANIFEST
+          policy="$ZED_ATTO_RECEIPT_DIR"
+          cp "$policy/.zpkg.lock" .
+          for archive in "$policy"/*.tar.gz; do
+            sha=$(sha256sum "$archive" | cut -d' ' -f1)
+            cp "$archive" "$work/home/cache/$sha.tar.gz"
+          done
+          restore() {
+            "$zed" --registry "file://$work/registry" --home "$work/home" install --frozen --install-mode copy
+          }
+          restore
+          archive=$(find "$work/home/cache" -name '*.tar.gz' -print -quit)
+          test -n "$archive"
+          cp "$archive" "$work/clean"
+          printf 'tampered' >> "$archive"
+          if restore > "$work/cache-rejection" 2>&1; then exit 1; fi
+          grep -F 'Atto cache mismatch' "$work/cache-rejection"
+          cp "$work/clean" "$archive"
+          names=(base middle root)
+          for i in 0 1 2; do
+            for member in main.atto .zpkg.toml; do
+              tar -xOzf "$policy/$i.tar.gz" "$member" | cmp - "zed_modules/example/${names[i]}/$member"
+            done
+          done
+          mv zed_modules "$work/first"
+          cp "$policy/0.mir" "$work/original"
+          printf 'extra\n' >> "$policy/0.mir"
+          if restore > "$work/rejection" 2>&1; then exit 1; fi
+          cat "$work/rejection"
+          grep -F 'Atto combined receipt replay failed' "$work/rejection"
+          test ! -e zed_modules/example/root/main.atto
+          cp "$work/original" "$policy/0.mir"
+          restore
+          cmp "$work/first/example/base/main.atto" zed_modules/example/base/main.atto
