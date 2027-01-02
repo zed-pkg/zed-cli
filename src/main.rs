@@ -359,8 +359,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 #[inline(never)]
 fn run_configured(cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
     let cfg = Config::from_globals(&cli.globals)?;
+    zed_cli::transaction::configure(&cfg.home)?;
     let git_submodules = cli.globals.git_submodules;
-    if cwd.join(zed_cli::transaction::STAGING_DIR).is_dir() {
+    if cwd
+        .join(zed_cli::transaction::STAGING_DIR)
+        .symlink_metadata()
+        .is_ok()
+    {
         // Recovery mutates the checkout and must use the same canonical
         // descriptor-lock boundary as every new lifecycle mutation. Unlike the
         // old Store install lock, this also coordinates processes using

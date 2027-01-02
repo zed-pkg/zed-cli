@@ -1224,4 +1224,4 @@ help = "Plan Atto built-in library sources from the v1 inventory."
 env = "ZED_PKG_ATTOLANG_PROFILE"
 aliases = ["profile"]
 type = "string"
-help = "Select core, alloc or std."
+help = "Select core, alloc, std, actor, alloc+actor or std+actor."
