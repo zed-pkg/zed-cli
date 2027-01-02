@@ -88,7 +88,7 @@ fn read_entries(path: &Path) -> Vec<Entry> {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).expect("read ZIP entry");
         entries.push(Entry {
-            name: file.name().to_owned(),
+            name: file.name().expect("read ZIP entry name").into_owned(),
             bytes,
             mode: file.unix_mode().unwrap_or(0o644) & 0o777,
             compression: file.compression(),
@@ -412,6 +412,69 @@ fn patch_zip_headers(path: &Path, mut patch: impl FnMut(&mut [u8], usize, bool))
     }
     assert!(patched >= 2, "expected local and central ZIP headers");
     fs::write(path, bytes).expect("write patched ZIP");
+}
+
+/// zed on Windows writes archives that say they are from MS-DOS and carry the
+/// Unix mode. They must verify everywhere, with their modes still checked.
+#[test]
+fn an_archive_made_on_windows_verifies_with_its_modes() {
+    let fixture = fixture();
+    let say_ms_dos = |path: &Path| {
+        patch_zip_headers(path, |bytes, offset, central| {
+            if central {
+                bytes[offset + 5] = 0;
+            }
+        });
+    };
+
+    let valid = mutate(&fixture, "ms-dos.zip", |_| {});
+    say_ms_dos(&valid);
+    verify_binary_zip(&valid, Some(&platform())).expect("archive made on Windows must verify");
+
+    let mode_mismatch = mutate(&fixture, "ms-dos-mode.zip", |entries| {
+        payload_entry(entries).mode = 0o644;
+    });
+    say_ms_dos(&mode_mismatch);
+    assert_rejected(&mode_mismatch, "executable mode");
+
+    let link = mutate(&fixture, "ms-dos-link.zip", |_| {});
+    patch_zip_headers(&link, |bytes, offset, central| {
+        if central {
+            bytes[offset + 5] = 0;
+            let mode = offset + 40;
+            bytes[mode..mode + 2].copy_from_slice(&0o120777_u16.to_le_bytes());
+        }
+    });
+    assert_rejected(&link, "is a symlink");
+}
+
+/// The first entry claims the next entry's header as its own data, so the two
+/// data ranges touch but do not overlap.
+#[test]
+fn rejects_an_entry_whose_data_contains_the_next_header() {
+    const LOCAL_FIXED_BYTES: u32 = 30;
+    let fixture = fixture();
+    let archive = mutate(&fixture, "header-in-data.zip", |entries| {
+        for entry in entries.iter_mut() {
+            entry.compression = CompressionMethod::Stored;
+        }
+    });
+    let entries = read_entries(&archive);
+    let swallowed = LOCAL_FIXED_BYTES + entries[1].name.len() as u32;
+    let claimed = entries[0].bytes.len() as u32 + swallowed;
+    let mut seen = (false, false);
+    patch_zip_headers(&archive, |bytes, offset, central| {
+        let (first, sizes) = if central {
+            (&mut seen.1, offset + 20)
+        } else {
+            (&mut seen.0, offset + 18)
+        };
+        if !std::mem::replace(first, true) {
+            bytes[sizes..sizes + 4].copy_from_slice(&claimed.to_le_bytes());
+            bytes[sizes + 4..sizes + 8].copy_from_slice(&claimed.to_le_bytes());
+        }
+    });
+    assert_rejected(&archive, "overlapping file ranges");
 }
 
 fn eocd_offset(bytes: &[u8]) -> usize {

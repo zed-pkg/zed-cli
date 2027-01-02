@@ -23,6 +23,7 @@ use zed_lock::{LockClass, LockManager, LockRequest};
 use crate::names::Named;
 use crate::native_artifact_source::NativeArtifactSource;
 use crate::store::{Store, require_sha256};
+use crate::zip_entry;
 
 const DEFAULT_MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 200_000;
@@ -426,7 +427,7 @@ fn extract_zip<R: Read + Seek>(reader: R, destination: &Path) -> Result<Extracti
     let mut unpacked_bytes = 0_u64;
     for index in 0..archive.len() {
         let mut item = archive.by_index(index)?;
-        if is_zip_symlink_or_special(item.unix_mode()) {
+        if is_zip_symlink_or_special(zip_entry::unix_mode(&item)) {
             bail!("native zip contains a link or special filesystem entry");
         }
         let enclosed = item
@@ -443,7 +444,7 @@ fn extract_zip<R: Read + Seek>(reader: R, destination: &Path) -> Result<Extracti
             fs::create_dir_all(&output)?;
             continue;
         }
-        if !item.is_file() {
+        if !zip_entry::is_file(&item) {
             bail!("native zip contains an unsupported entry type");
         }
 
@@ -462,7 +463,7 @@ fn extract_zip<R: Read + Seek>(reader: R, destination: &Path) -> Result<Extracti
             .open(&output)
             .with_context(|| format!("creating native zip entry {}", output.display()))?;
         std::io::copy(&mut item, &mut target)?;
-        set_executable_if_requested(&output, item.unix_mode().unwrap_or(0))?;
+        set_executable_if_requested(&output, zip_entry::unix_mode(&item).unwrap_or(0))?;
     }
 
     Ok(ExtractionStats {
