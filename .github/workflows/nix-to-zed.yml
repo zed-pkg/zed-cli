@@ -6,15 +6,21 @@ on:
     paths:
       - ".github/workflows/nix-to-zed.yml"
       - "docs/nix-to-zed.md"
-      - "tools/nix_to_zed.py"
-      - "tools/test_nix_to_zed.py"
+      - "src/bin/zed-nix-seal.rs"
+      - "src/nix_seal.rs"
+      - "src/nix_seal/**"
+      - "tests/nix_seal.rs"
+      - "Cargo.lock"
       - "tests/fixtures/nix-to-zed/**"
   pull_request:
     paths:
       - ".github/workflows/nix-to-zed.yml"
       - "docs/nix-to-zed.md"
-      - "tools/nix_to_zed.py"
-      - "tools/test_nix_to_zed.py"
+      - "src/bin/zed-nix-seal.rs"
+      - "src/nix_seal.rs"
+      - "src/nix_seal/**"
+      - "tests/nix_seal.rs"
+      - "Cargo.lock"
       - "tests/fixtures/nix-to-zed/**"
   workflow_dispatch:
 
@@ -26,23 +32,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  python-contract:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          show-progress: false
-
-      - name: Compile the sealing oracle
-        run: python3 -m py_compile tools/nix_to_zed.py tools/test_nix_to_zed.py
-
-      - name: Run fail-closed sealing tests
-        working-directory: tools
-        run: python3 -m unittest -v test_nix_to_zed.py
-
   portable-output:
     name: Closure-free output on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -58,6 +47,16 @@ jobs:
         with:
           persist-credentials: false
           show-progress: false
+
+      - name: Install pinned Rust
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: 1.98.1
+
+      - name: Test and build the sealer
+        run: |
+          cargo test --locked --test nix_seal
+          cargo build --locked --bin zed-nix-seal
 
       - name: Install pinned Nix
         uses: cachix/install-nix-action@8aa03977d8d733052d78f4e008a241fd1dbf36b3
@@ -102,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           for destination in "$RUNNER_TEMP/sealed-a" "$RUNNER_TEMP/sealed-b"; do
-            python3 tools/nix_to_zed.py seal \
+            target/debug/zed-nix-seal seal \
               --store-path "$OUTPUT" \
               --path-info "$RUNNER_TEMP/path-info.json" \
               --derivation-json "$RUNNER_TEMP/derivation.json" \
@@ -119,7 +118,7 @@ jobs:
               --description 'Closure-free Nix output sealed for Zed' \
               --nix-version "$(nix --version)" \
               --out-dir "$destination"
-            python3 tools/nix_to_zed.py verify --directory "$destination"
+            target/debug/zed-nix-seal verify --directory "$destination"
           done
           cmp \
             "$RUNNER_TEMP/sealed-a/nix-portable-1.0.0.tar.gz" \

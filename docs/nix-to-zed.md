@@ -8,6 +8,9 @@ selected, already-realized output and refuses to evaluate arbitrary expressions
 or infer a package from a flake. The resulting `tar.gz` is an ordinary Zed
 artifact: installing or running it does not require Nix.
 
+`zed-nix-seal` is a program of this repository for Linux and macOS:
+`cargo build --locked --bin zed-nix-seal`.
+
 ## Seal one explicit output
 
 ```sh
@@ -23,7 +26,7 @@ derivation=$(nix-store --query --deriver "$output")
 nix derivation show "$derivation" > derivation.json
 system=$(nix eval --raw --impure --expr builtins.currentSystem)
 
-python3 tools/nix_to_zed.py seal \
+zed-nix-seal seal \
   --store-path "$output" \
   --path-info path-info.json \
   --derivation-json derivation.json \
@@ -41,7 +44,7 @@ python3 tools/nix_to_zed.py seal \
   --nix-version "$(nix --version)" \
   --out-dir dist/zed
 
-python3 tools/nix_to_zed.py verify --directory dist/zed
+zed-nix-seal verify --directory dist/zed
 ```
 
 ## Outputs
@@ -68,8 +71,8 @@ Sealing fails unless all of the following hold:
   Nix version, and store-info JSON version are supplied;
 - the realized output has no external Nix store references;
 - regular files contain no concrete `/nix/store/<hash>-...` strings;
-- symlinks are relative, remain inside the selected output, and do not point to
-  the Nix store;
+- symlinks are relative, remain inside the selected output also when they lead
+  through other symlinks, and do not point to the Nix store;
 - all entries are regular files, directories, or safe symlinks;
 - every exported binary exists inside the output and is executable;
 - the package identity, repository, source revision, license, and description
@@ -84,7 +87,7 @@ ship a launcher that calls Nix, or hide store dependencies in wrappers.
 
 ## Publication
 
-This PR only creates and verifies package bytes plus canonical provenance.
+This program only creates and verifies package bytes plus canonical provenance.
 Registry upload remains a separately authorized Zed publish action. A future
 `zed interop nix import|verify|publish` Rust command should consume the same
 canonical record and preserve confirmation, signing, and registry policy.
