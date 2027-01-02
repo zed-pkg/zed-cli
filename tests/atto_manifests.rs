@@ -1070,3 +1070,119 @@ fn what_the_registry_refuses_does_not_go_to_github_instead() {
         "{asked:?}"
     );
 }
+
+#[test]
+fn scoped_edit_updates_one_member_and_replays_the_shared_lock() {
+    use sha2::{Digest, Sha256};
+    let w = World::new();
+    w.publish("http", "1.4.2");
+    let folder = w.0.path().join("app");
+    let library = atto("@acme.bar.lib", "");
+    let cli = atto(
+        "@acme.bar.cli",
+        "[source]\nroots=[\"cmd\"]\n[dependencies]\n\"@acme.bar.lib\"={path=\".\", version=\"1.0.0\"}\n",
+    );
+    w.write("app/.atto.pkg.toml", &library);
+    w.write("app/.atto.cli.toml", &cli);
+    w.write("app/cmd/main.atto", "");
+    let read = |file: &str| fs::read_to_string(folder.join(file)).unwrap();
+    w.ok("app", &["add", "atto:cli:@acme.net.http@1.4.2"]);
+    assert_eq!(read(".atto.pkg.toml"), library);
+    assert!(read(".atto.cli.toml").contains("\"@acme.net.http\" = \"1.4.2\""));
+    let lock = read(".atto.lock");
+    assert!(lock.contains("root = \"@acme.bar.cli@1.0.0,@acme.bar.lib@1.0.0\""));
+    assert!(lock.contains(&hex::encode(Sha256::digest(read(".zpkg.lock").as_bytes()))));
+    assert!(lock.contains("vendor:.zed/atto/acme/net/http"));
+    assert!(w.installed("app", "net.http"));
+    w.ok("app", &["install", "--frozen"]);
+    assert_eq!(read(".atto.lock"), lock);
+    w.ok("app", &["remove", "atto:cli:@acme.net.http"]);
+    assert_eq!(read(".atto.cli.toml"), cli);
+    assert_eq!(read(".atto.pkg.toml"), library);
+    assert!(!w.installed("app", "net.http"));
+    assert!(!folder.join(".zed/atto/acme/net/http").exists());
+    assert!(!read(".atto.lock").contains("[[package]]"));
+    assert!(
+        read(".atto.lock").contains(&hex::encode(Sha256::digest(read(".zpkg.lock").as_bytes())))
+    );
+    w.ok("app", &["install", "--frozen"]);
+}
+
+#[test]
+fn failed_scoped_resolution_and_late_vendor_errors_restore_the_project() {
+    let w = World::new();
+    w.publish("http", "1.4.2");
+    // Valid registry package with no compiler manifest. Resolution succeeds,
+    // but preparing the Atto projection after writing the Zed lock must fail.
+    w.write("bare/.zpkg.toml", "[package]\norg=\"acme\"\nproject=\"net\"\nname=\"bare\"\nversion=\"1.0.0\"\nlanguage=\"attolang\"\n[package.repository]\nurl=\"https://example.invalid/acme/net\"\n");
+    w.commit("bare", "1.0.0");
+    w.ok("bare", &["publish"]);
+    w.write(
+        "app/.atto.app.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@acme.net.http\"=\"1.4.2\"\n",
+        ),
+    );
+    w.ok("app", &["install"]);
+    let folder = w.0.path().join("app");
+    let snapshot = || {
+        [
+            ".atto.app.toml",
+            ".zpkg.lock",
+            ".atto.lock",
+            ".zed/paths.json",
+            ".zed/atto/acme/net/http/.atto.pkg.toml",
+            "zed_modules/acme/net.http/.atto.pkg.toml",
+        ]
+        .map(|p| fs::read(folder.join(p)).unwrap())
+    };
+    let before = snapshot();
+    for spec in [
+        "atto:cli:@acme.net.http@1.4.2",
+        "atto:app:@acme.net.missing@1.0.0",
+        "atto:app:@acme.net.bare@1.0.0",
+    ] {
+        let out = w.zed("app", &["add", spec]);
+        let msg = said(&out);
+        assert!(!out.status.success(), "{msg}");
+        if spec.contains(".bare@") {
+            assert!(msg.contains("only a library can be a dependency"), "{msg}");
+        }
+        assert_eq!(snapshot(), before);
+        assert!(!w.installed("app", "net.bare"));
+    }
+    w.ok("app", &["install", "--frozen"]);
+}
+
+#[test]
+fn scoped_edits_reject_stale_lock_pairs_and_changed_vendor_content() {
+    let w = World::new();
+    w.publish("http", "1.4.2");
+    let original = atto(
+        "@acme.bar.lib",
+        "[dependencies]\n\"@acme.net.http\"=\"1.4.2\"\n",
+    );
+    w.write("app/.atto.pkg.toml", &original);
+    w.ok("app", &["install"]);
+    let folder = w.0.path().join("app");
+    let unchanged = || {
+        let out = w.zed("app", &["remove", "atto:pkg:@acme.net.http"]);
+        assert!(!out.status.success(), "{}", said(&out));
+        assert_eq!(
+            fs::read_to_string(folder.join(".atto.pkg.toml")).unwrap(),
+            original
+        );
+    };
+    let lock = fs::read_to_string(folder.join(".atto.lock")).unwrap();
+    w.write("app/.atto.lock", "stale\n");
+    unchanged();
+    assert_eq!(
+        fs::read_to_string(folder.join(".atto.lock")).unwrap(),
+        "stale\n"
+    );
+    w.write("app/.atto.lock", &lock);
+    w.write("app/.zed/atto/acme/net/http/extra.atto", "stale");
+    unchanged();
+    assert!(folder.join(".zed/atto/acme/net/http/extra.atto").exists());
+}
