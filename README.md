@@ -709,9 +709,28 @@ A passkey always needs you at the device. For what runs without you, allow a
 small token once and put it into the secret store there:
 
 ```sh
-zed auth web --scope upload --org acme --days 30 --name "acme CI" --print-token \
+zed auth web --scope packages:publish --org acme --days 30 --name "acme CI" --print-token \
   | gh secret set ZED_PKG_TOKEN --repo acme/http
 ```
+
+`--scope` takes one or more of these, separated by commas. A token never does
+more than your role in the organization allows.
+
+| Permission | Allows |
+| --- | --- |
+| `packages:create` | the first version of a new package |
+| `packages:publish` | new versions of packages that exist |
+| `packages:modify` | withdrawing and restoring versions |
+| `packages:admin` | moving a package to another name |
+| `orgs:create` | claiming an organization |
+| `orgs:modify` | inviting and removing members |
+| `orgs:admin` | the same for admins and owners, and changing roles |
+| `mcp:read` | the MCP server for AI tools, to search and read |
+| `mcp:write` | the MCP server, also for the changes that the other permissions allow |
+
+The older names still work: `upload` is `packages:create,packages:publish`,
+`yank` is `packages:modify`, `claim` is `orgs:create` and `read` is
+`mcp:read`. Without `--scope`, zed asks for `upload,yank`.
 
 ## Containers & OCI
 
