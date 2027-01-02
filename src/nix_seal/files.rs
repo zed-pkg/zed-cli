@@ -140,7 +140,7 @@ fn read_entry(
     Ok(reading.with(name, file))
 }
 
-/// A name that every system reads in one way. Other letters than those of
+/// A name that Linux and macOS read in the same way. Other letters than those of
 /// ASCII have several forms, which macOS takes for the same name.
 fn check_name(path: &str) -> Result<()> {
     ensure!(
@@ -159,7 +159,7 @@ fn check_name(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// zed can unpack the files on every system, none takes the place of another,
+/// zed can unpack the files on Linux and macOS, none takes the place of another,
 /// and none needs the Nix store.
 pub(super) fn check(files: &Files) -> Result<()> {
     ensure!(

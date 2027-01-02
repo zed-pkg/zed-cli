@@ -87,8 +87,9 @@ Sealing fails unless all of the following hold:
 - the output is a folder within zed's own limits for packages. Files, folders and
   bytes behind links count each time;
 - names have only ASCII characters, at most 255 bytes, and 512 in a whole path;
-- no two names differ only in upper and lower case, also not a file and a folder:
-  macOS can hold only one of them;
+- no two files, and no file and folder, have names that differ only in upper and
+  lower case: macOS can hold only one of them. This also refuses some Linux
+  outputs, such as kernel headers;
 - every symlink leads to a file or folder of the selected output, and not to a
   folder that it lies in;
 - all entries are regular files, directories, or such symlinks;
@@ -111,7 +112,7 @@ rules for names above apply too, so that no file takes the place of another when
 the archive is unpacked.
 
 It holds the unpacked files in memory: up to 2 GiB, or the limit in
-`ZED_PKG_MAX_UNPACKED_BYTES`.
+`ZED_PKG_MAX_UNPACKED_BYTES`. `seal` needs about twice as much.
 
 It does not show who made the package. Somebody who replaces a file and writes
 all records and hashes again gets a package that passes. Only the signature of
