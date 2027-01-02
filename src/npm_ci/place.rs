@@ -1,6 +1,7 @@
 //! Chooses versions for a project without a complete lock, and places them the
 //! way npm does: as high in the tree as every requirement allows.
 use super::bins;
+use super::overrides::Overrides;
 use super::plan::{Package, source};
 use super::project::{Project, member_name};
 use super::range::{Spec, Want, parse_version};
@@ -23,10 +24,6 @@ pub(super) fn lock(
     previous: Option<&Value>,
     registry: &dyn Listings,
 ) -> Result<Value> {
-    ensure!(
-        project.root.get("overrides").is_none(),
-        "zed cannot choose versions with `overrides` yet. Make the lock with `npm install --package-lock-only`"
-    );
     let tree = Tree::new(project, previous, registry)?;
     let queue = project
         .folders()
@@ -216,6 +213,7 @@ fn pick(listing: &Listing, wants: &[&Want]) -> Result<Option<Value>> {
 
 struct Tree<'a> {
     packages: Packages,
+    overrides: Overrides,
     /// Who needs a name, for quick checks before a package takes a place.
     needs: BTreeMap<String, Vec<(String, Edge)>>,
     registry: &'a dyn Listings,
@@ -229,6 +227,7 @@ impl<'a> Tree<'a> {
     ) -> Result<Self> {
         let tree = Self {
             packages: Packages::new(),
+            overrides: Overrides::from_root(&project.root)?,
             needs: BTreeMap::new(),
             registry,
         };
@@ -282,7 +281,7 @@ impl<'a> Tree<'a> {
         ensure!(self.packages.len() < MAX_PACKAGES, "too many packages");
         ensure!(slot.len() <= 2048, "the packages are nested too deeply");
         if entry.get("link").is_none() {
-            for edge in edges(&entry, is_folder(&slot))? {
+            for edge in self.overrides.edges(&entry, is_folder(&slot))? {
                 self.needs
                     .entry(edge.name.clone())
                     .or_default()
@@ -305,7 +304,10 @@ impl<'a> Tree<'a> {
 
     fn open_edges(&self, slot: &str) -> Result<Vec<Edge>> {
         let mut open = Vec::new();
-        for edge in edges(&self.packages[slot], is_folder(slot))? {
+        for edge in self
+            .overrides
+            .edges(&self.packages[slot], is_folder(slot))?
+        {
             let fits = matches!(self.found(edge_start(slot, &edge), &edge)?, Some((_, true)));
             if !fits && edge.kind != Kind::OptionalPeer {
                 open.push(edge);
@@ -510,7 +512,7 @@ impl<'a> Tree<'a> {
                 return Ok(Some(format!("{slot} needs {name} {}", edge.spec)));
             }
         }
-        for peer in edges(entry, false)? {
+        for peer in self.overrides.edges(entry, false)? {
             if !matches!(peer.kind, Kind::Peer | Kind::OptionalPeer) {
                 continue;
             }

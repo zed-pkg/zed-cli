@@ -41,7 +41,21 @@ versions with it.
 | An older version in `.zpkg.lock` was signed with another key | warns |
 | The organization has no key | installs, and checks only the hash |
 
+## When an organization changes hands
+
+An organization on zpkg.net can be handed over to somebody else. `.zpkg.lock`
+keeps the owner of each package as `owner_id`. When an installation would take a
+version from another owner, `zed` names the package and asks first. Without a
+terminal, as in CI, it refuses. Either way the project stays as it is until
+somebody says yes.
+
+To accept the new owner without a terminal, delete the `owner_id` lines of its
+packages from `.zpkg.lock`.
+
+## Frozen installations
+
 `zed install --frozen` checks the hash in the lockfile and no signature: it takes
-exactly the bytes that were checked when they were locked.
+exactly the bytes that were checked when they were locked. It never asks about a
+new owner either.
 
 A signature says who published a package. It does not say that the package is good.

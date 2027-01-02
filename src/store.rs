@@ -18,7 +18,7 @@ use crate::zip_entry;
 /// decompression bombs. Override with `ZED_PKG_MAX_UNPACKED_BYTES`.
 const DEFAULT_MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Ceiling on archive entry count (inode-exhaustion guard).
-const MAX_ARCHIVE_ENTRIES: usize = 200_000;
+pub(crate) const MAX_ARCHIVE_ENTRIES: usize = 200_000;
 /// Checkout mutation ownership is rank 10. The global install lock is
 /// acquired after it and before refs/artifact/build locks.
 const STORE_INSTALL_LOCK_CLASS: LockClass = LockClass::Custom(15);
@@ -29,7 +29,7 @@ const STORE_INSTALL_LOCK_CLASS: LockClass = LockClass::Custom(15);
 #[cfg(test)]
 const MAX_GC_AGE_DAYS: u64 = 3_650_000;
 
-fn max_unpacked_bytes() -> u64 {
+pub(crate) fn max_unpacked_bytes() -> u64 {
     std::env::var("ZED_PKG_MAX_UNPACKED_BYTES")
         .ok()
         .and_then(|v| v.parse().ok())

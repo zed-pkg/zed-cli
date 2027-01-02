@@ -1900,7 +1900,7 @@ fn write_resolved_lockfile(
             mirrors: vm.mirrors.clone(),
             signed_by,
             signing_key,
-            owner_id: vm.owner_id.clone(),
+            owner_id: crate::new_owner::owner_to_lock(vm, locked),
             unverified: crate::source_fallback::is_unverified(vm, locked),
         });
     }
@@ -2339,6 +2339,7 @@ fn install_locked(
             .and_then(|text| Lockfile::parse(&text).ok())
         {
             crate::signature_check::compare_with_lock(&previous, &cfg.registry, &resolved, &keys)?;
+            crate::new_owner::confirm(&previous, &resolved)?;
         }
         keys
     };

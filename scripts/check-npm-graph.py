@@ -86,6 +86,17 @@ def exercise(case):
         if case == "parent-link":
             cache.rename(root/"outside")
             cache.symlink_to(root/"outside")
+        if case in ("empty-overrides", "unrelated-override"):
+            project["overrides"] = {} if case == "empty-overrides" else {"shared":"0.1.4"}
+            a["dependencies"]["b"] = "^2.0.0"
+        if case in ("override-match", "override-drift", "peer-override-drift"):
+            project["overrides"] = {"shared":"0.2.0" if case == "override-drift" else "0.1.4"}
+            a["dependencies"]["shared"] = "^1.0.0"
+            if case == "peer-override-drift":
+                del a["dependencies"]["shared"]
+                del tool["dependencies"]["shared"]
+                tool["peerDependencies"]["shared"] = "0.1.4"
+                project["overrides"]["shared"] = "0.2.0"
         if case == "range":
             project["dependencies"]["b"] = "~2.0.0"
         if case == "invalid-path":
@@ -103,7 +114,9 @@ def exercise(case):
             os.mkfifo(root/"package.json")
         result = subprocess.run([binary], cwd=root, env=dict(os.environ, PATH="", ZED_NPM_OFFLINE="1"),
                                 timeout=15, capture_output=True)
-        expected = {"shadow": "the lock has b 2.1.3", "range": "the lock has b 2.1.3",
+        expected = {"empty-overrides": "the lock has b 1.0.1", "unrelated-override": "the lock has b 1.0.1",
+                    "override-drift": "the lock has shared 0.1.4", "peer-override-drift": "the lock has shared 0.1.4",
+                    "shadow": "the lock has b 2.1.3", "range": "the lock has b 2.1.3",
                     "invalid-path": "invalid package name", "url": "only from registry.npmjs.org",
                     "fifo": "not a regular file", "parent-link": "cache directory", "cache-link": "cache file"}
         if case not in expected:
@@ -123,7 +136,8 @@ def exercise(case):
         print("PASS", case)
 
 
-for test in ["nested", "shadow", "orphan", "drift", "peer", "parent-link", "cache-link", "range", "invalid-path", "fifo", "overlap", "url",
+for test in ["empty-overrides", "unrelated-override", "override-match", "override-drift", "peer-override-drift",
+             "nested", "shadow", "orphan", "drift", "peer", "parent-link", "cache-link", "range", "invalid-path", "fifo", "overlap", "url",
              "peer-exact", "peer-tilde", "peer-shadow", "peer-version", "peer-unsupported",
              "peer-meta", "peer-transitive", "peer-overlap", "peer-drift", "peer-omitted", "peer-root"]:
     exercise(test)

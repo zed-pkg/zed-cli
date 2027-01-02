@@ -188,6 +188,38 @@ fn replace_exe(exe: &Path, new_bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The program `file_name` from the archive of release `tag` for this
+/// computer, after the archive was checked against its published SHA-256.
+pub(crate) fn download_program(tag: &str, file_name: &str) -> Result<Vec<u8>> {
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(concat!("zed-cli/", env!("CARGO_PKG_VERSION")))
+        .https_only(true)
+        // The default of 30 seconds is too short for a slow connection.
+        .timeout(std::time::Duration::from_secs(10 * 60))
+        .build()?;
+    let get = |asset: &str| {
+        let url = format!("https://github.com/{REPO}/releases/download/{tag}/{asset}");
+        client
+            .get(&url)
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::bytes)
+            .with_context(|| format!("downloading {url}"))
+    };
+    let is_zip = cfg!(windows);
+    let extension = if is_zip { "zip" } else { "tar.gz" };
+    let asset = format!("zed-{}.{extension}", asset_target()?);
+    let checksum = get(&format!("{asset}.sha256"))?;
+    let expected = expected_sha256_for(&String::from_utf8_lossy(&checksum), &asset)
+        .with_context(|| format!("release {tag} has no SHA-256 for {asset}"))?;
+    let archive = get(&asset)?;
+    let actual = format!("{:x}", Sha256::digest(&archive));
+    if actual != expected {
+        bail!("SHA-256 mismatch for {asset}: expected {expected}, got {actual}");
+    }
+    extract_binary(&archive, file_name, is_zip)
+}
+
 /// Run the self-update. `check` only reports; `force` reinstalls even when
 /// already current; `skip_checksum` bypasses SHA256SUMS verification (unsafe,
 /// local testing only).
