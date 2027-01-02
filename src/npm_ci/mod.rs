@@ -5,6 +5,7 @@ mod bins;
 mod cache;
 mod config;
 mod flags;
+mod overrides;
 mod place;
 mod plan;
 mod platform;
