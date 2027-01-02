@@ -162,35 +162,9 @@ fn edited(file: &'static str, original: &[u8], spec: &str, add: bool) -> Result<
         .or_insert_with(|| Value::Table(Table::new()))
         .as_table_mut()
         .context("expected dependency table")?;
-    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut next = text.to_owned();
     if let Some(version) = pin {
-        ensure!(
-            deps.insert(key.into(), Value::String(version.into()))
-                .is_none(),
-            "already declared"
-        );
-        let entry = format!("\"{key}\" = \"{version}\"{nl}");
-        if !has_table {
-            if !next.ends_with('\n') {
-                next.push_str(nl);
-            }
-            next.push_str(&format!("[dependencies]{nl}{entry}"));
-        } else {
-            let mut offset = 0;
-            let header = text
-                .split_inclusive('\n')
-                .find(|line| {
-                    offset += line.len();
-                    line.split('#').next().unwrap_or_default().trim() == "[dependencies]"
-                })
-                .context("expected [dependencies] on its own line")?;
-            if !header.ends_with('\n') {
-                next.push_str(nl);
-                offset = next.len();
-            }
-            next.insert_str(offset, &entry);
-        }
+        add_pin(deps, key, version, text, has_table, &mut next)?;
     } else {
         remove_pin(deps, key, text, &mut next)?;
     }
@@ -204,6 +178,44 @@ fn edited(file: &'static str, original: &[u8], spec: &str, add: bool) -> Result<
         "ambiguous edit"
     );
     Ok(next)
+}
+
+fn add_pin(
+    deps: &mut Table,
+    key: &str,
+    version: &str,
+    text: &str,
+    has_table: bool,
+    next: &mut String,
+) -> Result<()> {
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    ensure!(
+        deps.insert(key.into(), Value::String(version.into()))
+            .is_none(),
+        "already declared"
+    );
+    let entry = format!("\"{key}\" = \"{version}\"{nl}");
+    if !has_table {
+        if !next.ends_with('\n') {
+            next.push_str(nl);
+        }
+        next.push_str(&format!("[dependencies]{nl}{entry}"));
+    } else {
+        let mut offset = 0;
+        let header = text
+            .split_inclusive('\n')
+            .find(|line| {
+                offset += line.len();
+                line.split('#').next().unwrap_or_default().trim() == "[dependencies]"
+            })
+            .context("expected [dependencies] on its own line")?;
+        if !header.ends_with('\n') {
+            next.push_str(nl);
+            offset = next.len();
+        }
+        next.insert_str(offset, &entry);
+    }
+    Ok(())
 }
 
 fn remove_pin(deps: &mut Table, key: &str, text: &str, next: &mut String) -> Result<()> {
