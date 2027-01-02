@@ -1,6 +1,6 @@
 # Shared npm tarball cache on Unix
 
-By default each project uses `.zed/npm`. To reuse locked npm tarballs across projects, create a private directory once in a trusted location and opt in for each invocation.
+By default each [npm project](npm.md) uses `.zed/npm`. To reuse locked npm tarballs across projects, create a private directory once in a trusted location and opt in for each invocation.
 
 ```sh
 mkdir -m 700 "$HOME/zed-native-cache"

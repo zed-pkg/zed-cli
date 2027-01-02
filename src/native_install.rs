@@ -48,6 +48,16 @@ fn detect(root: &Path) -> Result<&'static str> {
     selected.context("no native manifest in the current directory")
 }
 
+/// `zed install` without anything else, in a project that only npm knows.
+/// False leaves the folder to the rest of zed.
+pub fn plain(root: &Path, frozen: bool) -> Result<bool> {
+    if !present(root, "package.json").unwrap_or(false) || !matches!(detect(root), Ok("npm")) {
+        return Ok(false);
+    }
+    crate::npm_ci::install_project(frozen)?;
+    Ok(true)
+}
+
 pub fn run(root: &Path, mode: &str, bin: Option<&str>, offline: bool) -> Result<()> {
     let kind = if mode == "auto" {
         ensure!(bin.is_none(), "building requires an explicit ecosystem");
@@ -60,7 +70,8 @@ pub fn run(root: &Path, mode: &str, bin: Option<&str>, offline: bool) -> Result<
         .into_iter()
         .find(|(name, _)| *name == kind)
         .context("unknown ecosystem")?;
-    if kind != "go" || !present(root, "go.work")? {
+    // npm reads the project's lock itself, which may have another name.
+    if kind != "npm" && (kind != "go" || !present(root, "go.work")?) {
         for file in files {
             ensure!(present(root, file)?, "missing required {file}");
         }
@@ -68,6 +79,10 @@ pub fn run(root: &Path, mode: &str, bin: Option<&str>, offline: bool) -> Result<
     match kind {
         "npm" => {
             ensure!(bin.is_none(), "npm does not support --install-bin");
+            ensure!(
+                present(root, "package.json")?,
+                "missing required package.json"
+            );
             crate::npm_ci::install()
         }
         "rust" => crate::cargo_vendor::install(bin),
