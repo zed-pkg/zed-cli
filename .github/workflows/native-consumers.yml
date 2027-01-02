@@ -1,0 +1,67 @@
+name: Native consumers and release tags
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.*'
+      - 'tests/native-consumers.sh'
+      - 'tests/vcs-publish-roundtrip.sh'
+      - '.github/workflows/native-consumers.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  consumers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      ERL_FLAGS: '+S 2:2'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: 1.98.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24.19.0'
+          package-manager-cache: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124
+        with:
+          otp-version: '27.3.4.1'
+          elixir-version: '1.18.4'
+      - name: Prepare toolchains and verify release downloads
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y mercurial python3-venv
+          cd "$RUNNER_TEMP"
+          python3 -m venv consumer-env
+          consumer-env/bin/python -m pip install setuptools wheel
+          mkdir consumer-bin
+          npm install --prefix consumer-tools --ignore-scripts pnpm@10.28.0
+          curl -fsSL --retry 2 --max-time 90 https://github.com/jj-vcs/jj/releases/download/v0.48.0/jj-v0.48.0-x86_64-unknown-linux-musl.tar.gz -o jj.tar.gz
+          echo '8b9f6a597d9c06a6e12cc4462438ce0b19c8bf493344423f8d66a099601ffd2e  jj.tar.gz' | sha256sum -c -
+          tar xzf jj.tar.gz -C consumer-bin ./jj
+          curl -fsSL --retry 2 --max-time 90 https://github.com/gleam-lang/gleam/releases/download/v1.20.0/gleam-v1.20.0-x86_64-unknown-linux-musl.tar.gz -o gleam.tar.gz
+          echo 'e956f644dc0417c96bd4c950e76923b688c095966c44fc1a32444a93e96bf786  gleam.tar.gz' | sha256sum -c -
+          tar xzf gleam.tar.gz -C consumer-bin gleam
+          printf '%s\n' "$PWD/consumer-bin" "$PWD/consumer-env/bin" "$PWD/consumer-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: cargo build --locked --bin zed
+      - name: Publish, reinstall and execute every lane
+        run: |
+          set -euo pipefail
+          export RUSTUP_HOME="$(rustup show home)" CARGO_HOME="$HOME/.cargo" ZED_BIN="$PWD/target/debug/zed"
+          failed=0
+          timeout 120 bash tests/vcs-publish-roundtrip.sh || failed=1
+          for lane in cargo maven pip npm pnpm elixir gleam; do
+            echo "::group::$lane"
+            timeout 300 bash tests/native-consumers.sh "$lane" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
