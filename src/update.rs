@@ -130,7 +130,7 @@ fn extract_binary(bytes: &[u8], bin_name: &str, is_zip: bool) -> Result<Vec<u8>>
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
-            let name = file.name().rsplit('/').next().unwrap_or("").to_string();
+            let name = file.name()?.rsplit('/').next().unwrap_or("").to_string();
             if name == bin_name {
                 let mut out = Vec::new();
                 file.read_to_end(&mut out)?;

@@ -456,6 +456,15 @@ fn validate_portable_archive_path(field: &str, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Check a name that the `zip` crate refuses, unless it climbs out with `..`,
+/// which is the reason to report then.
+fn validate_refused_name_is_portable(name: &str) -> Result<()> {
+    if name.split('/').any(|component| component == "..") {
+        return Ok(());
+    }
+    validate_portable_archive_path("ZIP entry path", name.trim_end_matches('/'))
+}
+
 fn validate_no_file_directory_collision(
     existing: &BTreeMap<String, bool>,
     portable: &str,

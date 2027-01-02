@@ -113,7 +113,11 @@ mod tests {
     fn names(manifest: Value) -> Vec<(String, String)> {
         of(&manifest, "@org/tool")
             .into_iter()
-            .map(|bin| (bin.name, bin.file.display().to_string()))
+            .map(|bin| {
+                // Windows shows the same path with backslashes.
+                let file = bin.file.display().to_string().replace('\\', "/");
+                (bin.name, file)
+            })
             .collect()
     }
 

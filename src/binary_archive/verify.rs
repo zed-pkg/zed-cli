@@ -31,8 +31,10 @@ pub fn verify_binary_zip(
     file.seek(SeekFrom::Start(0))?;
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("opening binary ZIP {}", archive_path.display()))?;
+    // `has_overlapping_files` no longer counts an entry whose header lies
+    // inside another entry's data, so ask about whole entries.
     ensure!(
-        !archive.has_overlapping_files()?,
+        !archive.has_overlapping_entries()?,
         "binary ZIP contains overlapping file ranges; refusing"
     );
     ensure!(
@@ -57,37 +59,37 @@ pub fn verify_binary_zip(
 
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
-        ensure!(!entry.encrypted(), "ZIP entry `{}` is encrypted", entry.name());
+        ensure!(!entry.encrypted(), "ZIP entry `{}` is encrypted", zip_entry::display_name(&entry));
         ensure!(
             matches!(
                 entry.compression(),
                 zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated
             ),
             "ZIP entry `{}` uses unsupported compression {:?}",
-            entry.name(),
+            zip_entry::display_name(&entry),
             entry.compression()
         );
         if ordinary_zip_limits_suffice {
             ensure!(
-                !zip_extra_contains_field(entry.extra_data().unwrap_or_default(), 0x0001)?,
+                !zip_extra_contains_field(&entry.extra_data().unwrap_or_default(), 0x0001)?,
                 "ZIP entry `{}` uses unnecessary ZIP64 metadata",
-                entry.name()
+                zip_entry::display_name(&entry)
             );
         }
-        ensure!(!entry.is_symlink(), "ZIP entry `{}` is a symlink", entry.name());
+        ensure!(!zip_entry::is_symlink(&entry), "ZIP entry `{}` is a symlink", zip_entry::display_name(&entry));
         ensure!(
-            entry.is_file() || entry.is_dir(),
+            zip_entry::is_file(&entry) || entry.is_dir(),
             "ZIP entry `{}` is neither a regular file nor a directory",
-            entry.name()
+            zip_entry::display_name(&entry)
         );
-        if let Some(mode) = entry.unix_mode() {
+        if let Some(mode) = zip_entry::unix_mode(&entry) {
             let kind = mode & 0o170000;
             ensure!(
                 kind == 0
-                    || (entry.is_file() && kind == 0o100000)
+                    || (zip_entry::is_file(&entry) && kind == 0o100000)
                     || (entry.is_dir() && kind == 0o040000),
                 "ZIP entry `{}` carries unsupported Unix file type {:o}",
-                entry.name(),
+                zip_entry::display_name(&entry),
                 kind
             );
         }
@@ -102,8 +104,13 @@ pub fn verify_binary_zip(
             !raw_name.contains('\\'),
             "ZIP entry `{raw_name}` uses a backslash path separator"
         );
-        let enclosed = entry
-            .enclosed_name()
+        let enclosed = entry.enclosed_name();
+        if enclosed.is_none() {
+            // On Windows the crate also refuses names that are only not
+            // portable. Say so, as on other systems.
+            validate_refused_name_is_portable(raw_name)?;
+        }
+        let enclosed = enclosed
             .with_context(|| format!("ZIP entry `{raw_name}` escapes the archive root"))?;
         let normalized = enclosed.to_string_lossy().replace('\\', "/");
         if entry.is_dir() && normalized.trim_end_matches('/') == BINARY_ARCHIVE_ROOT {
@@ -175,7 +182,7 @@ pub fn verify_binary_zip(
 
         if relative == BINARY_DESCRIPTOR_PATH {
             ensure!(descriptor_bytes.is_none(), "binary ZIP has multiple descriptors");
-            if let Some(mode) = entry.unix_mode() {
+            if let Some(mode) = zip_entry::unix_mode(&entry) {
                 ensure!(
                     mode & 0o111 == 0,
                     "pkg/{BINARY_DESCRIPTOR_PATH} must not be executable"
@@ -275,7 +282,7 @@ pub fn verify_binary_zip(
         let mut entry = archive
             .by_name(&archive_name)
             .with_context(|| format!("opening `{archive_name}` for integrity verification"))?;
-        if let Some(mode) = entry.unix_mode() {
+        if let Some(mode) = zip_entry::unix_mode(&entry) {
             let executable = mode & 0o111 != 0;
             ensure!(
                 executable == expected.executable,

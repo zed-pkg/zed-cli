@@ -12,6 +12,8 @@ use zed_interfaces::manifest::is_sha256_hex;
 use zed_interfaces::paths::{ARCHIVE_ROOT, STORE_PKG_DIR, build_entry_rel, store_entry_rel};
 use zed_lock::{LockClass, LockManager, LockRequest};
 
+use crate::zip_entry;
+
 /// Ceiling on the bytes an artifact may expand to, guarding against
 /// decompression bombs. Override with `ZED_PKG_MAX_UNPACKED_BYTES`.
 const DEFAULT_MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -609,13 +611,22 @@ fn extract_archive_from_file(mut file: fs::File, archive: &Path, dest: &Path) ->
             let mut entry = zip.by_index(index)?;
             // enclosed_name() is the zip crate's traversal-safe accessor.
             let Some(path) = entry.enclosed_name() else {
-                bail!("zip entry `{}` escapes the extraction root", entry.name());
+                bail!(
+                    "zip entry `{}` escapes the extraction root",
+                    zip_entry::display_name(&entry)
+                );
             };
             if !safe_entry_path(&path) {
-                bail!("zip entry `{}` escapes the extraction root", entry.name());
+                bail!(
+                    "zip entry `{}` escapes the extraction root",
+                    zip_entry::display_name(&entry)
+                );
             }
-            if entry.is_symlink() {
-                bail!("zip entry `{}` is a symlink; refusing", entry.name());
+            if zip_entry::is_symlink(&entry) {
+                bail!(
+                    "zip entry `{}` is a symlink; refusing",
+                    zip_entry::display_name(&entry)
+                );
             }
             charge(entry.size(), &mut entries)?;
             let target = dest.join(&path);
@@ -634,7 +645,7 @@ fn extract_archive_from_file(mut file: fs::File, archive: &Path, dest: &Path) ->
                 bail!("zip entry `{}` exceeds its declared size", target.display());
             }
             #[cfg(unix)]
-            if let Some(mode) = entry.unix_mode() {
+            if let Some(mode) = zip_entry::unix_mode(&entry) {
                 use std::os::unix::fs::PermissionsExt;
                 let mode = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
                 let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode));

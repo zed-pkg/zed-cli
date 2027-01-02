@@ -182,5 +182,6 @@ pub mod validation;
 pub mod vcs;
 mod versions;
 pub mod web_login;
+mod zip_entry;
 
 pub mod tool_versions;
