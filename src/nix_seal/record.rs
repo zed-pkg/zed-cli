@@ -1,7 +1,7 @@
 //! What is written beside and into a sealed package.
 use std::collections::BTreeMap;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use zed_interfaces::{
     Manifest, NixBuilderNetwork, NixOutputOrigin, NixPackageIdentity, NixPolicyEvidence,
@@ -23,6 +23,7 @@ pub(super) const STRICT_POLICY: NixPolicyEvidence = NixPolicyEvidence {
 
 /// The hashes that bind the files of one sealed package together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Bridge {
     pub adapter_file: String,
     pub adapter_sha256: String,
@@ -32,6 +33,15 @@ pub struct Bridge {
     pub manifest_sha256: String,
     pub runtime_projection_sha256: String,
     pub schema: String,
+}
+
+/// What the author of the package says about it.
+pub(super) struct Details<'a> {
+    pub(super) bins: &'a BTreeMap<String, String>,
+    pub(super) description: &'a str,
+    pub(super) license: &'a str,
+    pub(super) repository: &'a str,
+    pub(super) source_revision: &'a str,
 }
 
 /// The origin inside the package: the adapter record without the store path.
@@ -54,7 +64,7 @@ pub(super) struct Origin {
     nar_size: u64,
     nix_version: String,
     output: String,
-    pub(super) repository: String,
+    repository: String,
     pub(super) source_revision: String,
     store_info_json_version: u32,
     store_path_sha256: String,
@@ -73,8 +83,7 @@ impl Runtime {
     pub(super) fn new(
         package: &NixPackageIdentity,
         source: &NixOutputOrigin,
-        repository: &str,
-        source_revision: &str,
+        details: &Details,
         sealed_paths: Vec<String>,
     ) -> Self {
         let realized = &source.realized;
@@ -88,8 +97,8 @@ impl Runtime {
                 nar_size: realized.nar_size,
                 nix_version: realized.nix_version.clone(),
                 output: realized.output.clone(),
-                repository: repository.to_owned(),
-                source_revision: source_revision.to_owned(),
+                repository: details.repository.to_owned(),
+                source_revision: details.source_revision.to_owned(),
                 store_info_json_version: realized.store_info_json_version,
                 store_path_sha256: super::sha256(realized.store_path.as_bytes()),
                 system: realized.system.clone(),
@@ -131,39 +140,24 @@ struct Repository<'a> {
 }
 
 /// The `.zpkg.toml` of the package, which zed itself has to accept.
-pub(super) fn manifest(
-    package: &NixPackageIdentity,
-    description: &str,
-    license: &str,
-    repository: &str,
-    bins: &BTreeMap<String, String>,
-) -> Result<String> {
+pub(super) fn manifest(package: &NixPackageIdentity, details: &Details) -> Result<String> {
     let text = toml::to_string(&SealedManifest {
         package: SealedPackage {
             org: &package.org,
             name: &package.name,
             version: &package.version,
-            description,
-            license,
+            description: details.description,
+            license: details.license,
             keywords: ["nix", "sealed", "immutable"],
             repository: Repository {
                 vcs: "git",
-                url: repository,
+                url: details.repository,
             },
         },
-        bin: bins,
+        bin: details.bins,
     })?;
-    check_manifest(&text, package)?;
+    Manifest::parse(&text)
+        .and_then(|manifest| manifest.validate())
+        .context("zed does not accept the manifest of this package")?;
     Ok(text)
-}
-
-pub(super) fn check_manifest(text: &str, package: &NixPackageIdentity) -> Result<()> {
-    let manifest = Manifest::parse(text)?;
-    manifest.validate()?;
-    let own = &manifest.package;
-    ensure!(
-        (&own.org, &own.name, &own.version) == (&package.org, &package.name, &package.version),
-        "the manifest names another package than the adapter record"
-    );
-    Ok(())
 }

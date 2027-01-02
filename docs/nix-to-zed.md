@@ -5,8 +5,8 @@ interoperability RFC in `zed-docs/docs/23-nix-zed-interop.md`.
 
 Nix remains the only resolution authority. The bridge accepts one explicitly
 selected, already-realized output and refuses to evaluate arbitrary expressions
-or infer a package from a flake. The resulting `tar.gz` is an ordinary Zed
-artifact: installing or running it does not require Nix.
+or infer a package from a flake. `zed install` takes the resulting `tar.gz` like
+any other package: installing or running it does not require Nix.
 
 `zed-nix-seal` is a program of this repository for Linux and macOS:
 `cargo build --locked --bin zed-nix-seal`.
@@ -57,10 +57,15 @@ The output directory contains:
 - `bridge.json`: hashes binding the artifact, adapter, manifest, and embedded
   runtime-safe provenance projection.
 
-The archive contains the exact selected output tree, a generated `.zpkg.toml`,
-`README.zed-nix.md`, and `zed-nix-runtime.json`. The runtime projection contains
-a SHA-256 of the selected store path, never the exact `/nix/store/...` string.
-The exact diagnostic store path remains only in the external canonical adapter.
+The archive contains the files of the selected output below `pkg/`, a generated
+`.zpkg.toml`, `README.zed-nix.md`, and `zed-nix-runtime.json`. zed refuses
+symlinks in packages, so each one becomes a copy of the file or folder that it
+leads to. Folders without a file are left out. An output with many links to one
+large program, such as BusyBox, therefore becomes much larger.
+
+The runtime projection contains a SHA-256 of the selected store path, never the
+exact `/nix/store/...` string. The exact diagnostic store path remains only in
+the external canonical adapter.
 
 ## Strict-v1 acceptance boundary
 
@@ -70,10 +75,12 @@ Sealing fails unless all of the following hold:
 - exact `flake.lock`, derivation JSON, attribute, system, output, NAR hash/size,
   Nix version, and store-info JSON version are supplied;
 - the realized output has no external Nix store references;
-- regular files contain no concrete `/nix/store/<hash>-...` strings;
-- symlinks are relative, remain inside the selected output also when they lead
-  through other symlinks, and do not point to the Nix store;
-- all entries are regular files, directories, or safe symlinks;
+- no file, also none that sealing adds, contains a concrete
+  `/nix/store/<hash>-...` string;
+- the output is a folder within zed's own limits for packages;
+- every symlink leads to a file or folder of the selected output, and not to a
+  folder that it lies in;
+- all entries are regular files, directories, or such symlinks;
 - every exported binary exists inside the output and is executable;
 - the package identity, repository, source revision, license, and description
   are explicit;
@@ -84,6 +91,16 @@ The canonical policy record is fail-closed: pure evaluation, IFD disabled,
 sandbox required, builder network disabled, clean source, and publishable
 output. Contract v1 does not bundle a Nix closure, rewrite ELF/Mach-O binaries,
 ship a launcher that calls Nix, or hide store dependencies in wrappers.
+
+## What `verify` shows
+
+`verify` makes the archive's tar, the added files and `bridge.json` again from
+what it reads, and accepts only the same bytes. So an archive has one reading,
+in every program that unpacks it.
+
+It does not show who made the package. Somebody who replaces a file and writes
+all records and hashes again gets a package that passes. Only the signature of
+the published package protects against that.
 
 ## Publication
 

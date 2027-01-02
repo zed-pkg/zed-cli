@@ -1,6 +1,11 @@
 //! Sealing a Nix output as a zed package, and checking what was sealed.
 #![cfg(unix)]
 
+#[path = "nix_seal/forged.rs"]
+mod forged;
+#[path = "nix_seal/support.rs"]
+mod support;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -9,98 +14,14 @@ use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use support::{
+    ARCHIVE, OTHER_PATH, REVISION, STORE_PATH, extract, info, refused, request, seal_refused,
+    sealed,
+};
 use zed_cli::nix_seal::{Bridge, Request, parse_bins, parse_package, seal, verify};
-
-const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
-const STORE_PATH: &str = "/nix/store/00000000000000000000000000000000-portable-1.0.0";
-const OTHER_PATH: &str = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-glibc";
-const ARCHIVE: &str = "nix-portable-1.0.0.tar.gz";
-
-fn info(changes: Value) -> Result<Vec<u8>> {
-    let record = json!({
-        "path": STORE_PATH,
-        "narHash": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        "narSize": 123,
-        "references": [STORE_PATH],
-        "signatures": ["cache-2:b", "cache-1:a"],
-    });
-    let fields = [&record, &changes]
-        .into_iter()
-        .filter_map(Value::as_object)
-        .flatten()
-        .map(|(name, value)| (name.clone(), value.clone()));
-    Ok(serde_json::to_vec(&json!([Value::Object(
-        fields.collect()
-    )]))?)
-}
-
-/// An output with a program, a link to it, a text and a path longer than the
-/// name field of a tar header.
-fn request(root: &Path) -> Result<Request> {
-    let files = root.join("output");
-    let deep = format!("share/{}/{}", "a".repeat(90), "b".repeat(90));
-    fs::create_dir_all(files.join("bin"))?;
-    fs::create_dir_all(files.join("libexec"))?;
-    fs::create_dir_all(files.join(&deep))?;
-    fs::write(files.join("libexec/portable"), "#!/bin/sh\necho portable\n")?;
-    fs::set_permissions(
-        files.join("libexec/portable"),
-        fs::Permissions::from_mode(0o555),
-    )?;
-    symlink("../libexec/portable", files.join("bin/portable"))?;
-    fs::write(files.join("share/message.txt"), "sealed bytes\n")?;
-    fs::write(files.join(deep).join("deep.txt"), "deep\n")?;
-    Ok(Request {
-        files,
-        store_path: STORE_PATH.to_owned(),
-        path_info: info(json!({}))?,
-        derivation_json: br#"{"drv":{"outputs":{"out":{}}}}"#.to_vec(),
-        flake_lock: br#"{"nodes":{"root":{}},"root":"root","version":7}"#.to_vec(),
-        locked_ref: format!("github:acme/portable/{REVISION}"),
-        attribute: "packages.x86_64-linux.portable".to_owned(),
-        system: "x86_64-linux".to_owned(),
-        output: "out".to_owned(),
-        nix_version: "nix (Nix) 2.31.0".to_owned(),
-        store_info_json_version: 1,
-        package: parse_package("acme/nix-portable@1.0.0", None)?,
-        bins: parse_bins(&["portable=bin/portable".to_owned()])?,
-        repository: "https://github.com/acme/portable".to_owned(),
-        source_revision: REVISION.to_owned(),
-        license: "MIT".to_owned(),
-        description: "A \"portable\" fixture \\ é".to_owned(),
-        out_dir: root.join("sealed"),
-        force: false,
-    })
-}
-
-fn sealed(root: &Path) -> Result<(Request, Bridge)> {
-    let request = request(root)?;
-    let bridge = seal(&request)?;
-    Ok((request, bridge))
-}
-
-fn refused<T>(result: Result<T>, reason: &str) -> Result<()> {
-    let error = result
-        .err()
-        .with_context(|| format!("accepted: {reason}"))?;
-    let text = format!("{error:#}");
-    ensure!(text.contains(reason), "expected {reason:?}, got {text:?}");
-    Ok(())
-}
-
-/// Seal a changed request or output, which has to be refused.
-fn seal_refused(change: impl Fn(Request) -> Result<Request>, reason: &str) -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let request = change(request(root.path())?)?;
-    refused(seal(&request), reason)?;
-    ensure!(!request.out_dir.exists(), "wrote files: {reason}");
-    Ok(())
-}
-
-fn extract(archive: &Path, to: &Path) -> Result<()> {
-    let gzip = flate2::read::GzDecoder::new(fs::File::open(archive)?);
-    Ok(tar::Archive::new(gzip).unpack(to)?)
-}
+use zed_cli::registry::{FileRegistry, Registry};
+use zed_interfaces::artifact::ArtifactFormat;
+use zed_interfaces::registry::PublishMeta;
 
 fn read_json(path: PathBuf) -> Result<Value> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
@@ -122,11 +43,67 @@ fn the_same_output_gives_the_same_bytes() -> Result<()> {
 }
 
 #[test]
-fn the_package_runs_without_nix_and_does_not_name_the_store() -> Result<()> {
+fn zed_installs_the_package() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (request, bridge) = sealed(root.path())?;
+    let archive = request.out_dir.join(ARCHIVE);
+    extract(&archive, &root.path().join("unpacked"))?;
+    let manifest = fs::read_to_string(root.path().join("unpacked/pkg/.zpkg.toml"))?;
+    let registry = root.path().join("registry");
+    let meta = PublishMeta {
+        manifest: zed_interfaces::Manifest::parse(&manifest)?,
+        vcs_tag: "v1.0.0".to_owned(),
+        vcs_commit: Some(REVISION.to_owned()),
+        sha256: bridge.artifact_sha256,
+        size: bridge.artifact_size,
+        format: ArtifactFormat::TarGz,
+        mirrors: Vec::new(),
+        published_at: None,
+        signatures: Vec::new(),
+    };
+    FileRegistry::new(registry.clone()).publish(&meta, &archive, None)?;
+
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    fs::write(
+        project.join(".zpkg.toml"),
+        "[package]\norg = \"acme\"\nname = \"app\"\nversion = \"1.0.0\"\n\
+         [package.repository]\nurl = \"https://github.com/acme/app\"\n\
+         [dependencies]\n\"acme/nix-portable\" = \"1.0.0\"\n",
+    )?;
+    let zed = |arguments: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_zed"))
+            .args(["--registry", &format!("file://{}", registry.display())])
+            .arg("--home")
+            .arg(root.path().join("home"))
+            .args(arguments)
+            .current_dir(&project)
+            .output()
+    };
+    let install = zed(&["install"])?;
+    ensure!(
+        install.status.success(),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    assert_eq!(zed(&["run", "portable"])?.stdout, b"portable\n");
+    Ok(())
+}
+
+#[test]
+fn zed_unpacks_the_package_and_it_runs_without_nix() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (request, _) = sealed(root.path())?;
-    let unpacked = root.path().join("unpacked");
-    extract(&request.out_dir.join(ARCHIVE), &unpacked)?;
+    extract(
+        &request.out_dir.join(ARCHIVE),
+        &root.path().join("unpacked"),
+    )?;
+    let unpacked = root.path().join("unpacked/pkg");
+    assert_eq!(
+        fs::read_to_string(unpacked.join("doc/message.txt"))?,
+        "sealed bytes\n"
+    );
+    ensure!(!unpacked.join("bin/portable").is_symlink());
 
     let run = Command::new(unpacked.join("bin/portable")).output()?;
     assert_eq!(run.stdout, b"portable\n");
@@ -172,17 +149,25 @@ fn an_output_that_needs_the_store_is_refused() -> Result<()> {
             symlink(OTHER_PATH, request.files.join("lib"))?;
             Ok(request)
         },
-        "does not stay inside",
+        "leads to nothing",
     )?;
-    // Found while the archive is written, which is before any file is placed.
-    let root = tempfile::tempdir()?;
-    let request = request(root.path())?;
-    fs::write(
-        request.files.join("share/store.txt"),
-        format!("x\0{OTHER_PATH}\0"),
+    seal_refused(
+        |request| {
+            let text = format!("x\0{OTHER_PATH}\0");
+            fs::write(request.files.join("share/store.txt"), text)?;
+            Ok(request)
+        },
+        "store.txt needs a file of the Nix store",
     )?;
-    refused(seal(&request), "needs a file of the Nix store")?;
-    assert_eq!(fs::read_dir(&request.out_dir)?.count(), 0);
+    seal_refused(
+        |request| {
+            Ok(Request {
+                description: format!("see {OTHER_PATH}"),
+                ..request
+            })
+        },
+        ".zpkg.toml needs a file of the Nix store",
+    )?;
     Ok(())
 }
 
@@ -190,14 +175,30 @@ fn an_output_that_needs_the_store_is_refused() -> Result<()> {
 fn unsafe_files_are_refused() -> Result<()> {
     seal_refused(
         |request| {
-            symlink("../../outside", request.files.join("escape"))?;
+            symlink("../..", request.files.join("escape"))?;
             Ok(request)
         },
-        "leaves the package",
+        "the link escape leaves the output",
     )?;
     seal_refused(
         |request| {
-            fs::write(request.files.join(".zpkg.toml"), "")?;
+            symlink("..", request.files.join("share/up"))?;
+            Ok(request)
+        },
+        "leads to a folder that it lies in",
+    )?;
+    seal_refused(
+        |request| {
+            Ok(Request {
+                files: request.files.join("share/message.txt"),
+                ..request
+            })
+        },
+        "the output is not a folder",
+    )?;
+    seal_refused(
+        |request| {
+            fs::write(request.files.join(".ZPKG.toml"), "")?;
             Ok(request)
         },
         "which sealing adds itself",
@@ -208,7 +209,7 @@ fn unsafe_files_are_refused() -> Result<()> {
             ensure!(Command::new("mkfifo").arg(pipe).status()?.success());
             Ok(request)
         },
-        "not a file, a folder or a link",
+        "not a file or a folder",
     )
 }
 
@@ -338,13 +339,37 @@ fn unclear_requests_are_refused() -> Result<()> {
 #[test]
 fn every_form_of_the_path_info_is_read() -> Result<()> {
     let record: Value = serde_json::from_slice::<Vec<Value>>(&info(json!({}))?)?.remove(0);
-    for path_info in [record.clone(), json!({ STORE_PATH: record })] {
+    let name = STORE_PATH.trim_start_matches("/nix/store/");
+    let fields = record.as_object().context("a record")?.clone();
+    let with = |changes: Value| -> Value {
+        let changes = changes.as_object().cloned().unwrap_or_default();
+        Value::Object(fields.clone().into_iter().chain(changes).collect())
+    };
+    let second = with(json!({ "references": [name] }));
+    let third = with(json!({
+        "references": [name],
+        "signatures": [
+            { "keyName": "cache-2", "sig": "b" },
+            { "keyName": "cache-1", "sig": "a" },
+        ],
+    }));
+    for path_info in [
+        record.clone(),
+        json!({ STORE_PATH: record }),
+        json!({ "version": 2, "info": { name: second } }),
+        json!({ "version": 3, "info": { name: third } }),
+    ] {
         let root = tempfile::tempdir()?;
         let request = Request {
             path_info: serde_json::to_vec(&path_info)?,
             ..request(root.path())?
         };
         seal(&request)?;
+        let adapter = read_json(request.out_dir.join("zed-nix-adapter.json"))?;
+        assert_eq!(
+            adapter["source"]["realized"]["signatures"],
+            json!(["cache-1:a", "cache-2:b"])
+        );
     }
     Ok(())
 }
@@ -390,53 +415,6 @@ fn earlier_files_are_replaced_only_with_force() -> Result<()> {
     Ok(())
 }
 
-/// Replace a file of the archive and write the hashes of all files again, as
-/// somebody would who wants to hide the change.
-fn forge(directory: &Path, path: &str, bytes: &[u8]) -> Result<()> {
-    let digest = |bytes: &[u8]| {
-        use sha2::{Digest, Sha256};
-        hex::encode(Sha256::digest(bytes))
-    };
-    let unpacked = tempfile::tempdir()?;
-    extract(&directory.join(ARCHIVE), unpacked.path())?;
-    fs::write(unpacked.path().join(path), bytes)?;
-    let status = Command::new("tar")
-        .env("COPYFILE_DISABLE", "1")
-        .args(["-czf", ARCHIVE, "-C"])
-        .arg(unpacked.path())
-        .args(
-            fs::read_dir(unpacked.path())?
-                .map(|item| Ok(item?.file_name()))
-                .collect::<Result<Vec<_>>>()?,
-        )
-        .current_dir(directory)
-        .status()?;
-    ensure!(status.success());
-    let archive = fs::read(directory.join(ARCHIVE))?;
-    let with = |path: &str, changes: Value| -> Result<Vec<u8>> {
-        let fields = [read_json(directory.join(path))?, changes];
-        let fields = fields.iter().filter_map(Value::as_object).flatten();
-        let all = fields
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
-        Ok(serde_json::to_vec(&Value::Object(all))?)
-    };
-    let artifact = json!({ "format": "tar.gz", "sha256": digest(&archive), "size": archive.len() });
-    let adapter = with("zed-nix-adapter.json", json!({ "artifact": artifact }))?;
-    let bridge = with(
-        "bridge.json",
-        json!({
-            "artifact_sha256": digest(&archive),
-            "artifact_size": archive.len(),
-            "adapter_sha256": digest(&adapter),
-            "manifest_sha256": digest(&fs::read(unpacked.path().join(".zpkg.toml"))?),
-            "runtime_projection_sha256": digest(&fs::read(unpacked.path().join("zed-nix-runtime.json"))?),
-        }),
-    )?;
-    fs::write(directory.join("zed-nix-adapter.json"), adapter)?;
-    Ok(fs::write(directory.join("bridge.json"), bridge)?)
-}
-
 #[test]
 fn a_changed_file_is_found() -> Result<()> {
     for (name, reason) in [
@@ -449,45 +427,6 @@ fn a_changed_file_is_found() -> Result<()> {
         let path = request.out_dir.join(name);
         fs::write(&path, [fs::read(&path)?, b"x".to_vec()].concat())?;
         refused(verify(&request.out_dir), reason)?;
-    }
-    Ok(())
-}
-
-#[test]
-fn a_change_with_new_hashes_is_found_too() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let (request, _) = sealed(root.path())?;
-    let manifest = "[package]\norg = \"acme\"\nname = \"other\"\nversion = \"1.0.0\"\n\
-                    [package.repository]\nvcs = \"git\"\nurl = \"https://github.com/acme/portable\"\n";
-    for (path, bytes, reason) in [
-        ("share/message.txt", "the same files".to_owned(), None),
-        ("share/new.txt", String::new(), Some("does not match")),
-        (
-            "share/message.txt",
-            OTHER_PATH.to_owned(),
-            Some("needs a file of the Nix store"),
-        ),
-        (
-            ".zpkg.toml",
-            manifest.to_owned(),
-            Some("names another package"),
-        ),
-        (
-            "zed-nix-runtime.json",
-            "{}".to_owned(),
-            Some("zed-nix-runtime.json is not valid"),
-        ),
-    ] {
-        seal(&Request {
-            force: true,
-            ..request.clone()
-        })?;
-        forge(&request.out_dir, path, bytes.as_bytes())?;
-        match reason {
-            Some(reason) => refused(verify(&request.out_dir), reason)?,
-            // Only a signature can show this one; the hashes do not.
-            None => drop(verify(&request.out_dir)?),
-        }
     }
     Ok(())
 }

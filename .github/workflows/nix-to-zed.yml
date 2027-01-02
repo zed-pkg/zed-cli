@@ -9,8 +9,13 @@ on:
       - "src/bin/zed-nix-seal.rs"
       - "src/nix_seal.rs"
       - "src/nix_seal/**"
+      - "src/lib.rs"
+      - "src/store.rs"
       - "tests/nix_seal.rs"
+      - "tests/nix_seal/**"
+      - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - "tests/fixtures/nix-to-zed/**"
   pull_request:
     paths:
@@ -19,8 +24,13 @@ on:
       - "src/bin/zed-nix-seal.rs"
       - "src/nix_seal.rs"
       - "src/nix_seal/**"
+      - "src/lib.rs"
+      - "src/store.rs"
       - "tests/nix_seal.rs"
+      - "tests/nix_seal/**"
+      - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - "tests/fixtures/nix-to-zed/**"
   workflow_dispatch:
 
@@ -56,6 +66,7 @@ jobs:
       - name: Test and build the sealer
         run: |
           cargo test --locked --test nix_seal
+          cargo test --locked --lib nix_seal
           cargo build --locked --bin zed-nix-seal
 
       - name: Install pinned Nix
@@ -136,13 +147,13 @@ jobs:
           mkdir -p "$unpacked"
           tar -xzf "$sealed/nix-portable-1.0.0.tar.gz" -C "$unpacked"
           env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" \
-            "$unpacked/bin/zed-nix-portable" \
+            "$unpacked/pkg/bin/zed-nix-portable" \
             | grep -Fx 'portable Nix output sealed for Zed'
           if grep -R -a -E '/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-' "$unpacked"; then
             echo 'sealed package retained a concrete Nix store reference' >&2
             exit 1
           fi
-          test -f "$unpacked/.zpkg.toml"
-          test -f "$unpacked/zed-nix-runtime.json"
+          test -f "$unpacked/pkg/.zpkg.toml"
+          test -f "$unpacked/pkg/zed-nix-runtime.json"
           test -f "$sealed/zed-nix-adapter.json"
           test -f "$sealed/bridge.json"

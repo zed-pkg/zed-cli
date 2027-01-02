@@ -2,8 +2,8 @@
 //! package. Nix alone resolves and builds; the package needs no Nix to run.
 //! See docs/nix-to-zed.md.
 mod archive;
+mod files;
 mod record;
-mod tree;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,13 +18,16 @@ use tempfile::NamedTempFile;
 use zed_interfaces::artifact::ArtifactFormat;
 use zed_interfaces::manifest::is_safe_relative_path;
 use zed_interfaces::{
-    NixAdapterRecord, NixInteropArtifact, NixOutputOrigin, NixPackageIdentity, NixRealizedOutput,
+    Manifest, NixAdapterRecord, NixInteropArtifact, NixOutputOrigin, NixPackageIdentity,
+    NixRealizedOutput,
 };
 
+use crate::store::max_unpacked_bytes;
+use files::{File, Files};
 pub use record::Bridge;
-use record::{BRIDGE_SCHEMA, Runtime, STRICT_POLICY, check_manifest, manifest};
-use tree::Tree;
+use record::{BRIDGE_SCHEMA, Details, Runtime, STRICT_POLICY, manifest};
 
+const STORE: &str = "/nix/store/";
 const ADAPTER: &str = "zed-nix-adapter.json";
 const BRIDGE: &str = "bridge.json";
 const MANIFEST: &str = ".zpkg.toml";
@@ -95,183 +98,206 @@ pub fn parse_bins(values: &[String]) -> Result<BTreeMap<String, String>> {
 /// Write the package, its adapter record and the hashes that bind them.
 pub fn seal(request: &Request) -> Result<Bridge> {
     let package = &request.package;
-    package.validate()?;
-    let artifact_file = artifact_file(package)?;
     let source = origin(request)?;
     source.validate()?;
     let revision = request.source_revision.to_ascii_lowercase();
-    check_source(&source.locked_ref, &request.repository, &revision)?;
-
-    let files = package_files(request)?;
-    let manifest = manifest(
-        package,
-        &request.description,
-        &request.license,
-        &request.repository,
-        &request.bins,
-    )?;
-    let names = files.keys().cloned().collect();
-    let runtime = Runtime::new(package, &source, &request.repository, &revision, names);
-    let runtime = pretty(&runtime)?;
-    let readme = readme(package);
-
-    let targets = prepare_targets(request, &artifact_file)?;
-    let extras = [
-        (MANIFEST, manifest.as_bytes()),
-        (README, readme.as_bytes()),
-        (RUNTIME, runtime.as_slice()),
-    ];
-    let artifact = archive::write(&request.files, &files, &extras, Vec::new())?;
-    let artifact_sha256 = sha256(&artifact);
-    let artifact_size = artifact.len() as u64;
-    let adapter = NixAdapterRecord::nix_to_zed(
-        package.clone(),
-        source,
-        NixInteropArtifact {
-            format: ArtifactFormat::TarGz,
-            sha256: artifact_sha256.clone(),
-            size: artifact_size,
-        },
-        STRICT_POLICY,
-    )
-    .canonical_json_bytes()?;
-    let bridge = Bridge {
-        adapter_file: ADAPTER.to_owned(),
-        adapter_sha256: sha256(&adapter),
-        artifact_file,
-        artifact_sha256,
-        artifact_size,
-        manifest_sha256: sha256(manifest.as_bytes()),
-        runtime_projection_sha256: sha256(&runtime),
-        schema: BRIDGE_SCHEMA.to_owned(),
+    let details = Details {
+        bins: &request.bins,
+        description: &request.description,
+        license: &request.license,
+        repository: &request.repository,
+        source_revision: &revision,
     };
-    targets
-        .iter()
-        .zip([&artifact, &adapter, &pretty(&bridge)?])
-        .try_for_each(|(path, bytes)| write(path, bytes, request.force))?;
-    Ok(bridge)
-}
+    let targets = prepare_targets(request)?;
 
-/// Check every hash and rule of a sealed package again.
-pub fn verify(directory: &Path) -> Result<Bridge> {
-    let bridge: Bridge = serde_json::from_slice(&read_regular(&directory.join(BRIDGE))?)
-        .with_context(|| format!("{BRIDGE} is not valid"))?;
-    ensure!(
-        bridge.schema == BRIDGE_SCHEMA && bridge.adapter_file == ADAPTER,
-        "{BRIDGE} has an unknown format"
-    );
-    let (package, source, artifact) = read_record(directory, &bridge)?;
-    ensure!(
-        bridge.artifact_file == artifact_file(&package)?,
-        "{BRIDGE} names another archive than {ADAPTER}"
-    );
-    let bytes = read_regular(&directory.join(&bridge.artifact_file))?;
-    check_hash("archive", &bytes, &bridge.artifact_sha256)?;
-    let expected = NixInteropArtifact {
+    let own = files::read(&request.files)?;
+    let added = added_files(package, &source, &details, own_names(&own)?)?;
+    let files = own
+        .into_iter()
+        .chain(added.iter().map(|(name, bytes)| plain(name, bytes)))
+        .collect();
+    let artifact = archive::pack(&files)?;
+    let evidence = NixInteropArtifact {
         format: ArtifactFormat::TarGz,
-        sha256: bridge.artifact_sha256.clone(),
-        size: bytes.len() as u64,
+        sha256: sha256(&artifact),
+        size: artifact.len() as u64,
     };
-    ensure!(
-        artifact == expected && bridge.artifact_size == expected.size,
-        "{ADAPTER} and {BRIDGE} describe another archive"
-    );
+    let adapter = NixAdapterRecord::nix_to_zed(package.clone(), source, evidence, STRICT_POLICY)
+        .canonical_json_bytes()?;
+    let bridge = pretty(&bridge(package, &artifact, &adapter, &added)?)?;
+    let checked = check(&bridge, &adapter, |_| Ok(artifact.clone()))?;
 
-    check_archive(&bytes, &bridge, &package, &source)?;
-    Ok(bridge)
-}
-
-/// The paths of the three files, in the order of writing.
-fn prepare_targets(request: &Request, artifact_file: &str) -> Result<[PathBuf; 3]> {
-    let targets = [artifact_file, ADAPTER, BRIDGE].map(|name| request.out_dir.join(name));
+    fs::create_dir_all(&request.out_dir)?;
     targets
         .iter()
-        .try_for_each(|path| check_target(path, request.force))?;
-    fs::create_dir_all(&request.out_dir)?;
-    Ok(targets)
+        .zip([&artifact, &adapter, &bridge])
+        .try_for_each(|(path, bytes)| write(path, bytes, request.force))?;
+    Ok(checked)
 }
 
-/// The files of the output, if each of them can be in a package.
-fn package_files(request: &Request) -> Result<Tree> {
-    let files = tree::read(&request.files)?;
-    tree::check(&files)?;
-    if let Some(taken) = ADDED.iter().find(|name| files.contains_key(**name)) {
-        bail!("the output has a file {taken}, which sealing adds itself");
-    }
-    request
-        .bins
-        .iter()
-        .try_for_each(|(name, path)| tree::check_binary(&files, name, path))?;
-    Ok(files)
+/// Check every rule and hash of a sealed package again.
+pub fn verify(directory: &Path) -> Result<Bridge> {
+    let read = |name: &str| read_regular(&directory.join(name));
+    check(&read(BRIDGE)?, &read(ADAPTER)?, read)
 }
 
-fn read_record(
-    directory: &Path,
-    bridge: &Bridge,
-) -> Result<(NixPackageIdentity, NixOutputOrigin, NixInteropArtifact)> {
-    let adapter = read_regular(&directory.join(ADAPTER))?;
-    check_hash("adapter record", &adapter, &bridge.adapter_sha256)?;
+/// Make everything that follows from the files and the adapter record again,
+/// and compare it. `archive` gives the archive of a name.
+fn check(
+    bridge_json: &[u8],
+    adapter: &[u8],
+    archive: impl Fn(&str) -> Result<Vec<u8>>,
+) -> Result<Bridge> {
+    let found: Bridge =
+        serde_json::from_slice(bridge_json).with_context(|| format!("{BRIDGE} is not valid"))?;
+    check_hash("adapter record", adapter, &found.adapter_sha256)?;
     let record: NixAdapterRecord =
-        serde_json::from_slice(&adapter).with_context(|| format!("{ADAPTER} is not valid"))?;
-    record.validate()?;
+        serde_json::from_slice(adapter).with_context(|| format!("{ADAPTER} is not valid"))?;
+    ensure!(
+        record.canonical_json_bytes()? == adapter,
+        "{ADAPTER} is not in its canonical form"
+    );
     let NixAdapterRecord::NixToZed {
         package,
         source,
-        artifact,
+        artifact: evidence,
         ..
     } = record
     else {
         bail!("{ADAPTER} describes an export from zed to Nix");
     };
-    Ok((package, source, artifact))
+    let artifact = archive(&artifact_file(&package)?)?;
+    check_hash("archive", &artifact, &evidence.sha256)?;
+    ensure!(
+        evidence.format == ArtifactFormat::TarGz && evidence.size == artifact.len() as u64,
+        "{ADAPTER} describes another archive"
+    );
+
+    let added = check_files(&artifact, &package, &source)?;
+    ensure!(
+        bridge(&package, &artifact, adapter, &added)? == found,
+        "{BRIDGE} does not match the other files"
+    );
+    Ok(found)
 }
 
-fn check_archive(
-    bytes: &[u8],
-    bridge: &Bridge,
+/// Check the files of an archive, and give those that sealing adds.
+fn check_files(
+    artifact: &[u8],
     package: &NixPackageIdentity,
     source: &NixOutputOrigin,
-) -> Result<()> {
-    let members = archive::read(bytes, &[MANIFEST, RUNTIME])?;
-    let files = archive::tree(&members)?;
-    tree::check(&files)?;
-    let find = |name: &str| {
-        members
-            .iter()
-            .find(|member| member.path == name)
-            .map(|member| member.bytes.as_slice())
+) -> Result<Added> {
+    let tar = archive::unpack(artifact, max_unpacked_bytes())?;
+    let files = archive::read(&tar)?;
+    files::check(&files)?;
+    let bytes = |name: &str| {
+        files
+            .get(name)
+            .map(|file| file.bytes.as_ref())
             .with_context(|| format!("the archive has no {name}"))
     };
-    let (manifest, runtime) = (find(MANIFEST)?, find(RUNTIME)?);
-    check_hash("manifest", manifest, &bridge.manifest_sha256)?;
-    check_hash("runtime record", runtime, &bridge.runtime_projection_sha256)?;
-    check_manifest(std::str::from_utf8(manifest)?, package)?;
+    let manifest = Manifest::parse(std::str::from_utf8(bytes(MANIFEST)?)?)?;
+    let runtime: Runtime = serde_json::from_slice(bytes(RUNTIME)?)
+        .with_context(|| format!("{RUNTIME} is not valid"))?;
+    manifest
+        .bin
+        .iter()
+        .try_for_each(|(name, path)| files::check_binary(&files, name, path))?;
 
-    let runtime: Runtime =
-        serde_json::from_slice(runtime).with_context(|| format!("{RUNTIME} is not valid"))?;
-    let Runtime { origin, .. } = &runtime;
-    check_source(
-        &source.locked_ref,
-        &origin.repository,
-        &origin.source_revision,
-    )?;
-    let sealed = files
-        .keys()
-        .filter(|path| !ADDED.contains(&path.as_str()))
-        .cloned()
+    let details = Details {
+        bins: &manifest.bin,
+        description: manifest.package.description.as_deref().unwrap_or_default(),
+        license: manifest.package.license.as_deref().unwrap_or_default(),
+        repository: &manifest.package.repository.url,
+        source_revision: &runtime.origin.source_revision,
+    };
+    check_source(&source.locked_ref, &details)?;
+    let own = files
+        .iter()
+        .filter(|(name, _)| !ADDED.contains(&name.as_str()))
+        .map(|(name, file)| (name.clone(), file.clone()))
         .collect();
-    ensure!(
-        runtime
-            == Runtime::new(
-                package,
-                source,
-                &origin.repository,
-                &origin.source_revision,
-                sealed
-            ),
-        "{RUNTIME} does not match {ADAPTER} and the archive"
-    );
-    Ok(())
+    let added = added_files(package, source, &details, own_names(&own)?)?;
+    added.iter().try_for_each(|(name, bytes)| {
+        let (_, expected) = plain(name, bytes);
+        ensure!(
+            files.get(*name) == Some(&expected),
+            "{name} does not match {ADAPTER} and the archive"
+        );
+        Ok(())
+    })?;
+    Ok(added)
+}
+
+/// The files that sealing adds to the output's own.
+type Added = [(&'static str, Vec<u8>); 3];
+
+fn added_files(
+    package: &NixPackageIdentity,
+    source: &NixOutputOrigin,
+    details: &Details,
+    names: Vec<String>,
+) -> Result<Added> {
+    check_source(&source.locked_ref, details)?;
+    let runtime = Runtime::new(package, source, details, names);
+    Ok([
+        (MANIFEST, manifest(package, details)?.into_bytes()),
+        (README, readme(package).into_bytes()),
+        (RUNTIME, pretty(&runtime)?),
+    ])
+}
+
+fn plain<'a>(name: &str, bytes: &'a [u8]) -> (String, File<'a>) {
+    let file = File {
+        executable: false,
+        bytes: bytes.into(),
+    };
+    (name.to_owned(), file)
+}
+
+/// The names of the output's own files. macOS takes `.ZPKG.toml` for
+/// `.zpkg.toml`, so neither may be among them.
+fn own_names(files: &Files) -> Result<Vec<String>> {
+    files
+        .keys()
+        .map(|name| {
+            let taken = ADDED.iter().find(|added| added.eq_ignore_ascii_case(name));
+            ensure!(
+                taken.is_none(),
+                "the output has a file {name}, which sealing adds itself"
+            );
+            Ok(name.clone())
+        })
+        .collect()
+}
+
+fn bridge(
+    package: &NixPackageIdentity,
+    artifact: &[u8],
+    adapter: &[u8],
+    added: &Added,
+) -> Result<Bridge> {
+    let [(_, manifest), _, (_, runtime)] = added;
+    Ok(Bridge {
+        adapter_file: ADAPTER.to_owned(),
+        adapter_sha256: sha256(adapter),
+        artifact_file: artifact_file(package)?,
+        artifact_sha256: sha256(artifact),
+        artifact_size: artifact.len() as u64,
+        manifest_sha256: sha256(manifest),
+        runtime_projection_sha256: sha256(runtime),
+        schema: BRIDGE_SCHEMA.to_owned(),
+    })
+}
+
+/// The paths of the three files, in the order of writing.
+fn prepare_targets(request: &Request) -> Result<[PathBuf; 3]> {
+    let artifact = artifact_file(&request.package)?;
+    let targets = [&artifact, ADAPTER, BRIDGE].map(|name| request.out_dir.join(name));
+    targets
+        .iter()
+        .try_for_each(|path| check_target(path, request.force))?;
+    Ok(targets)
 }
 
 fn artifact_file(package: &NixPackageIdentity) -> Result<String> {
@@ -284,7 +310,8 @@ fn artifact_file(package: &NixPackageIdentity) -> Result<String> {
     Ok(file)
 }
 
-fn check_source(locked_ref: &str, repository: &str, revision: &str) -> Result<()> {
+fn check_source(locked_ref: &str, details: &Details) -> Result<()> {
+    let (repository, revision) = (details.repository, details.source_revision);
     ensure!(
         reqwest::Url::parse(repository).is_ok_and(|url| url.scheme() == "https"),
         "the repository has to be an https address: {repository}"
@@ -300,14 +327,17 @@ fn check_source(locked_ref: &str, repository: &str, revision: &str) -> Result<()
     Ok(())
 }
 
-/// The record of the selected output, from every form that Nix has printed.
+/// The record of the selected output: in a list, under its path, or under
+/// `info` and its name as in versions 2 and 3.
 fn path_info(json: &[u8], store_path: &str) -> Result<Value> {
     let named = |record: &Value| record.get("path").and_then(Value::as_str) == Some(store_path);
+    let short = store_path.strip_prefix(STORE).unwrap_or(store_path);
     let value: Value = serde_json::from_slice(json).context("the path info is not valid JSON")?;
     let found = match &value {
         Value::Array(records) => records.iter().find(|record| named(record)),
         Value::Object(records) => records
             .get(store_path)
+            .or_else(|| value.get("info")?.get(short))
             .or_else(|| named(&value).then_some(&value)),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
     };
@@ -317,22 +347,33 @@ fn path_info(json: &[u8], store_path: &str) -> Result<Value> {
         .with_context(|| format!("the path info has no record of {store_path}"))
 }
 
-fn strings(record: &Value, names: &[&str]) -> Result<Vec<String>> {
-    names.iter().find_map(|name| record.get(name)).map_or_else(
-        || Ok(Vec::new()),
-        |value| {
-            serde_json::from_value(value.clone())
-                .with_context(|| format!("{} in the path info is not a list of texts", names[0]))
-        },
-    )
+/// A list of texts, or of signatures with a key name as in version 3.
+fn strings(record: &Value, name: &str) -> Result<Vec<String>> {
+    let text = |value: &Value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Object(fields) => {
+            let field = |name| fields.get(name).and_then(Value::as_str);
+            Some(format!("{}:{}", field("keyName")?, field("sig")?))
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => None,
+    };
+    match record.get(name) {
+        None => Some(Vec::new()),
+        Some(value) => value
+            .as_array()
+            .and_then(|items| items.iter().map(text).collect()),
+    }
+    .with_context(|| format!("{name} in the path info is not a list of texts"))
 }
 
 fn origin(request: &Request) -> Result<NixOutputOrigin> {
     let store_path = &request.store_path;
     let info = path_info(&request.path_info, store_path)?;
-    let outside: Vec<String> = strings(&info, &["references"])?
+    let outside: Vec<String> = strings(&info, "references")?
         .into_iter()
-        .filter(|reference| reference != store_path)
+        .filter(|reference| {
+            reference != store_path && Some(reference.as_str()) != store_path.strip_prefix(STORE)
+        })
         .collect();
     ensure!(
         outside.is_empty(),
@@ -350,6 +391,14 @@ fn origin(request: &Request) -> Result<NixOutputOrigin> {
             .with_context(|| format!("{name} is not valid JSON"))
     })?;
     let text = |name: &str| info.get(name).and_then(Value::as_str).unwrap_or_default();
+    let nar_size = info
+        .get("narSize")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    ensure!(
+        nar_size <= max_unpacked_bytes(),
+        "the output is larger than zed installs"
+    );
     Ok(NixOutputOrigin {
         locked_ref: request.locked_ref.clone(),
         flake_lock_sha256: sha256(&request.flake_lock),
@@ -360,12 +409,9 @@ fn origin(request: &Request) -> Result<NixOutputOrigin> {
             derivation_json_sha256: sha256(&request.derivation_json),
             store_path: store_path.clone(),
             nar_hash: text("narHash").to_owned(),
-            nar_size: info
-                .get("narSize")
-                .and_then(Value::as_u64)
-                .unwrap_or_default(),
+            nar_size,
             references: Vec::new(),
-            signatures: strings(&info, &["signatures", "sigs"])?,
+            signatures: [strings(&info, "signatures")?, strings(&info, "sigs")?].concat(),
             nix_version: request.nix_version.clone(),
             store_info_json_version: request.store_info_json_version,
         },

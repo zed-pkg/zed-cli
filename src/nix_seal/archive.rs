@@ -1,156 +1,130 @@
-//! The `tar.gz` of a package: the same files always give the same bytes.
-use std::fs;
-use std::io::{Read, Write};
-use std::path::Path;
+//! The `tar.gz` of a package: the same files always give the same bytes, and
+//! only those bytes are accepted for them.
+use std::io::{Error, Read, Write};
 
 use anyhow::{Context, Result, bail, ensure};
-use flate2::read::MultiGzDecoder;
+use flate2::bufread::GzDecoder;
 use flate2::{Compression, GzBuilder};
-use tar::{Archive, Builder, EntryType, Header};
+use tar::{Archive, Builder, Entry, EntryType, Header};
+use zed_interfaces::paths::ARCHIVE_ROOT;
 
-use super::tree::{Entry, Tree, check_contents};
+use super::files::{File, Files};
 
-/// A file that the sealer adds.
-pub(super) type Extra<'a> = (&'a str, &'a [u8]);
-
-/// An entry of an archive, with its bytes if they were asked for.
-pub(super) struct Member {
-    pub(super) path: String,
-    pub(super) entry: Entry,
-    pub(super) bytes: Vec<u8>,
+pub(super) fn pack(files: &Files) -> Result<Vec<u8>> {
+    let gzip = GzBuilder::new()
+        .mtime(0)
+        .write(Vec::new(), Compression::best());
+    Ok(write(files, gzip)?.finish()?)
 }
 
-/// Write the files below `root`, and refuse one that names a store path.
-pub(super) fn write<W: Write>(root: &Path, tree: &Tree, extras: &[Extra], out: W) -> Result<W> {
-    let gzip = GzBuilder::new().mtime(0).write(out, Compression::best());
-    let builder =
-        tree.iter()
-            .try_fold(Builder::new(gzip), |builder, (path, entry)| match entry {
-                Entry::Dir => append(
-                    builder,
-                    &format!("{path}/"),
-                    EntryType::Directory,
-                    0o755,
-                    &[],
-                ),
-                Entry::Link(target) => append_link(builder, path, target),
-                Entry::File { executable } => {
-                    let bytes =
-                        fs::read(root.join(path)).with_context(|| format!("read {path}"))?;
-                    check_contents(path, &bytes)?;
-                    let mode = if *executable { 0o755 } else { 0o644 };
-                    append(builder, path, EntryType::Regular, mode, &bytes)
-                }
-            })?;
-    let builder = extras.iter().try_fold(builder, |builder, (path, bytes)| {
-        append(builder, path, EntryType::Regular, 0o644, bytes)
-    })?;
-    Ok(builder.into_inner()?.finish()?)
+/// The tar inside a gzip file, which has to end where the gzip data ends.
+pub(super) fn unpack(gzip: &[u8], limit: u64) -> Result<Vec<u8>> {
+    let (tar, rest) = decode(GzDecoder::new(gzip), limit, Vec::new())
+        .context("the archive is not a complete gzip file")?;
+    ensure!(
+        tar.len() as u64 <= limit,
+        "the archive unpacks to more than {limit} bytes"
+    );
+    ensure!(rest.is_empty(), "the archive has data after its end");
+    Ok(tar)
 }
 
-/// A header without the time, the user or the system of this build.
-fn header(mut header: Header, kind: EntryType, mode: u32) -> Result<Header> {
-    header.set_entry_type(kind);
-    header.set_mode(mode);
-    header.set_uid(0);
-    header.set_gid(0);
-    header.set_username("root")?;
-    header.set_groupname("root")?;
-    header.set_mtime(0);
-    header.set_size(0);
-    Ok(header)
+fn decode(mut gzip: GzDecoder<&[u8]>, limit: u64, mut tar: Vec<u8>) -> Result<(Vec<u8>, &[u8])> {
+    gzip.by_ref()
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut tar)?;
+    Ok((tar, gzip.into_inner()))
 }
 
-fn append<W: Write>(
-    mut builder: Builder<W>,
-    path: &str,
-    kind: EntryType,
-    mode: u32,
-    bytes: &[u8],
-) -> Result<Builder<W>> {
-    let sized = |mut header: Header| {
-        header.set_size(bytes.len() as u64);
-        header
-    };
-    builder.append_data(
-        &mut sized(header(Header::new_gnu(), kind, mode)?),
-        path,
-        bytes,
-    )?;
-    Ok(builder)
+/// The files of a tar, if writing them gives exactly this tar again. So it has
+/// nothing that another program could read in another way.
+pub(super) fn read(tar: &[u8]) -> Result<Files<'_>> {
+    let files = entries(tar, Archive::new(tar))?;
+    let rest = write(&files, Expected(tar))
+        .context("the archive was not written by this program or was changed")?;
+    ensure!(rest.0.is_empty(), "the archive has data after its end");
+    Ok(files)
 }
 
-fn append_link<W: Write>(mut builder: Builder<W>, path: &str, target: &str) -> Result<Builder<W>> {
-    builder.append_link(
-        &mut header(Header::new_gnu(), EntryType::Symlink, 0o777)?,
-        path,
-        target,
-    )?;
-    Ok(builder)
-}
-
-/// Every entry, with the bytes of the files named in `keep`.
-pub(super) fn read(archive: &[u8], keep: &[&str]) -> Result<Vec<Member>> {
-    members(Archive::new(MultiGzDecoder::new(archive)), keep)
-}
-
-fn members<R: Read>(mut archive: Archive<R>, keep: &[&str]) -> Result<Vec<Member>> {
+fn entries<'a>(tar: &'a [u8], mut archive: Archive<&[u8]>) -> Result<Files<'a>> {
     archive
         .entries()?
-        .map(|item| {
-            let item = item?;
-            let path = String::from_utf8(item.path_bytes().into_owned())?
-                .trim_end_matches('/')
-                .to_owned();
-            let kind = item.header().entry_type();
-            if kind.is_dir() {
-                return Ok(Member {
-                    path,
-                    entry: Entry::Dir,
-                    bytes: Vec::new(),
-                });
+        .try_fold(Files::new(), |mut files, item| {
+            let (path, file) = entry(tar, &item?)?;
+            if files.insert(path.clone(), file).is_some() {
+                bail!("the archive has {path} twice");
             }
-            if kind.is_symlink() {
-                let target = item.link_name_bytes().context("a link has no target")?;
-                let entry = Entry::Link(String::from_utf8(target.into_owned())?);
-                return Ok(Member {
-                    path,
-                    entry,
-                    bytes: Vec::new(),
-                });
-            }
-            ensure!(kind.is_file(), "{path} is not a file, a folder or a link");
-            let executable = item.header().mode()? & 0o111 != 0;
-            let bytes = contents(item, Vec::new())?;
-            check_contents(&path, &bytes)?;
-            let bytes = if keep.contains(&path.as_str()) {
-                bytes
-            } else {
-                Vec::new()
-            };
-            Ok(Member {
-                path,
-                entry: Entry::File { executable },
-                bytes,
-            })
+            Ok(files)
         })
-        .collect()
 }
 
-fn contents(mut file: impl Read, mut bytes: Vec<u8>) -> Result<Vec<u8>> {
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
+fn entry<'a, R: Read>(tar: &'a [u8], item: &Entry<'_, R>) -> Result<(String, File<'a>)> {
+    let path = String::from_utf8(item.path_bytes().into_owned())?;
+    let kind = item.header().entry_type();
+    ensure!(
+        kind == EntryType::Regular,
+        "{path} is not a plain file: {kind:?}"
+    );
+    let path = path
+        .strip_prefix(ARCHIVE_ROOT)
+        .and_then(|path| path.strip_prefix('/'))
+        .with_context(|| format!("{path} is not below {ARCHIVE_ROOT}/"))?
+        .to_owned();
+    let start = usize::try_from(item.raw_file_position())?;
+    let bytes = start
+        .checked_add(usize::try_from(item.size())?)
+        .and_then(|end| tar.get(start..end))
+        .with_context(|| format!("{path} is not complete"))?;
+    let file = File {
+        executable: item.header().mode()? & 0o111 != 0,
+        bytes: bytes.into(),
+    };
+    Ok((path, file))
 }
 
-/// The entries by path. An archive may hold each path once.
-pub(super) fn tree(members: &[Member]) -> Result<Tree> {
-    members.iter().try_fold(Tree::new(), |mut tree, member| {
-        if tree
-            .insert(member.path.clone(), member.entry.clone())
-            .is_some()
-        {
-            bail!("the archive has two entries for {}", member.path);
-        }
-        Ok(tree)
-    })
+fn write<W: Write>(files: &Files, out: W) -> Result<W> {
+    let builder = files
+        .iter()
+        .try_fold(Builder::new(out), |builder, (path, file)| {
+            append(builder, Header::new_gnu(), path, file)
+        })?;
+    Ok(builder.into_inner()?)
+}
+
+/// Add a file without the time, the user or the system of this build.
+fn append<W: Write>(
+    mut builder: Builder<W>,
+    mut header: Header,
+    path: &str,
+    file: &File,
+) -> Result<Builder<W>> {
+    header.set_entry_type(EntryType::Regular);
+    header.set_mode(if file.executable { 0o755 } else { 0o644 });
+    header.set_uid(0);
+    header.set_gid(0);
+    header.set_mtime(0);
+    header.set_size(file.bytes.len() as u64);
+    builder.append_data(
+        &mut header,
+        format!("{ARCHIVE_ROOT}/{path}"),
+        file.bytes.as_ref(),
+    )?;
+    Ok(builder)
+}
+
+/// Takes only the bytes that it expects.
+struct Expected<'a>(&'a [u8]);
+
+impl Write for Expected<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .strip_prefix(bytes)
+            .ok_or_else(|| Error::other("the bytes differ"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
