@@ -83,6 +83,14 @@ fn gzip(bytes: &[u8]) -> Result<Vec<u8>> {
     contents(encoder, Vec::new())
 }
 
+/// The same data with a file name in the header.
+fn named_gzip(bytes: &[u8]) -> Result<Vec<u8>> {
+    let encoder = flate2::GzBuilder::new()
+        .filename("../../evil")
+        .read(bytes, flate2::Compression::best());
+    contents(encoder, Vec::new())
+}
+
 fn sealed_items(directory: &Path) -> Result<Vec<Item>> {
     let file = fs::File::open(directory.join(ARCHIVE))?;
     items(tar::Archive::new(flate2::read::GzDecoder::new(file)))
@@ -144,7 +152,10 @@ fn another_archive_is_refused_with_the_right_hashes_too() -> Result<()> {
         (item("z", ""), "z is not below pkg/"),
         (item("pkg/zz\\y", ""), "not a portable path"),
         (item("pkg/bin/portable", ""), "twice"),
-        (item("pkg/zed-nix-runtime.json/x", ""), "below another file"),
+        (
+            item("pkg/zed-nix-runtime.json/x", ""),
+            "macOS cannot hold both",
+        ),
         (item("pkg/zpkg", ""), "zed-nix-runtime.json does not match"),
         (item("pkg/zz", OTHER_PATH), "needs a file of the Nix store"),
         // Files have one order, mode and form.
@@ -162,6 +173,39 @@ fn another_archive_is_refused_with_the_right_hashes_too() -> Result<()> {
             ..request.clone()
         })?;
         attempt(add(new)(sealed_items(directory)?), reason)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_name_cannot_take_the_place_of_another() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (request, _) = sealed(root.path())?;
+    let directory = &request.out_dir;
+    let deep = format!("pkg/{}f", "z/".repeat(2_000_000));
+    for (name, reason) in [
+        ("pkg/.zp\u{212a}g.toml", "not a portable path"),
+        ("pkg/.ZPKG.toml", "macOS cannot hold both"),
+        ("pkg/ZED-nix-runtime.json/x", "macOS cannot hold both"),
+        ("pkg/share/Message.txt", "macOS cannot hold both"),
+        ("pkg/SHARE/message.txt/x", "macOS cannot hold both"),
+        (&deep, "a name is longer"),
+    ] {
+        seal(&Request {
+            force: true,
+            ..request.clone()
+        })?;
+        // In the right order, so that only the name is wrong.
+        let (before, after): (Vec<Item>, Vec<Item>) = sealed_items(directory)?
+            .into_iter()
+            .partition(|item| item.path.as_str() < name);
+        let items: Vec<Item> = before
+            .into_iter()
+            .chain([item(name, "[hooks]")])
+            .chain(after)
+            .collect();
+        forge(directory, &gzip(&tar_of(&items)?)?)?;
+        refused(verify(directory), reason)?;
     }
     Ok(())
 }
@@ -243,6 +287,7 @@ fn bytes_around_the_files_are_refused() -> Result<()> {
             "data after its end",
         ),
         (gzip(&with(&tar, &tar))?, "data after its end"),
+        (named_gzip(&tar)?, "was not written by this program"),
         (
             gzip(&tar[..tar.len() - 512])?,
             "was not written by this program",

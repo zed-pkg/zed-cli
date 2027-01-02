@@ -17,8 +17,15 @@ pub(super) fn pack(files: &Files) -> Result<Vec<u8>> {
     Ok(write(files, gzip)?.finish()?)
 }
 
+/// How every gzip file of this program begins: no name, no comment, no time.
+const GZIP_START: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 255];
+
 /// The tar inside a gzip file, which has to end where the gzip data ends.
 pub(super) fn unpack(gzip: &[u8], limit: u64) -> Result<Vec<u8>> {
+    ensure!(
+        gzip.starts_with(&GZIP_START),
+        "the archive was not written by this program"
+    );
     let (tar, rest) = decode(GzDecoder::new(gzip), limit, Vec::new())
         .context("the archive is not a complete gzip file")?;
     ensure!(

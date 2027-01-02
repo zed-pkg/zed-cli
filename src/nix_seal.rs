@@ -255,15 +255,14 @@ fn plain<'a>(name: &str, bytes: &'a [u8]) -> (String, File<'a>) {
     (name.to_owned(), file)
 }
 
-/// The names of the output's own files. macOS takes `.ZPKG.toml` for
-/// `.zpkg.toml`, so neither may be among them.
+/// The names of the output's own files. `files::check` refuses a name that
+/// macOS takes for an added one.
 fn own_names(files: &Files) -> Result<Vec<String>> {
     files
         .keys()
         .map(|name| {
-            let taken = ADDED.iter().find(|added| added.eq_ignore_ascii_case(name));
             ensure!(
-                taken.is_none(),
+                !ADDED.contains(&name.as_str()),
                 "the output has a file {name}, which sealing adds itself"
             );
             Ok(name.clone())
@@ -329,7 +328,7 @@ fn check_source(locked_ref: &str, details: &Details) -> Result<()> {
 
 /// The record of the selected output: in a list, under its path, or under
 /// `info` and its name as in versions 2 and 3.
-fn path_info(json: &[u8], store_path: &str) -> Result<Value> {
+fn path_info(json: &[u8], store_path: &str, version: u32) -> Result<Value> {
     let named = |record: &Value| record.get("path").and_then(Value::as_str) == Some(store_path);
     let short = store_path.strip_prefix(STORE).unwrap_or(store_path);
     let value: Value = serde_json::from_slice(json).context("the path info is not valid JSON")?;
@@ -341,10 +340,20 @@ fn path_info(json: &[u8], store_path: &str) -> Result<Value> {
             .or_else(|| named(&value).then_some(&value)),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
     };
-    found
+    let record = found
         .filter(|record| record.is_object())
-        .cloned()
-        .with_context(|| format!("the path info has no record of {store_path}"))
+        .with_context(|| format!("the path info has no record of {store_path}"))?;
+    [&value, record]
+        .iter()
+        .filter_map(|from| from.get("version"))
+        .try_for_each(|found| {
+            ensure!(
+                found.as_u64() == Some(version.into()),
+                "the path info has the JSON version {found}, not {version}"
+            );
+            Ok(())
+        })?;
+    Ok(record.clone())
 }
 
 /// A list of texts, or of signatures with a key name as in version 3.
@@ -368,7 +377,11 @@ fn strings(record: &Value, name: &str) -> Result<Vec<String>> {
 
 fn origin(request: &Request) -> Result<NixOutputOrigin> {
     let store_path = &request.store_path;
-    let info = path_info(&request.path_info, store_path)?;
+    let info = path_info(
+        &request.path_info,
+        store_path,
+        request.store_info_json_version,
+    )?;
     let outside: Vec<String> = strings(&info, "references")?
         .into_iter()
         .filter(|reference| {

@@ -63,6 +63,12 @@ symlinks in packages, so each one becomes a copy of the file or folder that it
 leads to. Folders without a file are left out. An output with many links to one
 large program, such as BusyBox, therefore becomes much larger.
 
+A copy also has another place than the original. A program that looks for its
+files beside the real file behind its link, for example with `readlink -f "$0"`,
+`$ORIGIN` or `@loader_path`, may not find them. Export the real file with
+`--bin` in that case, such as `--bin tool=app/tool`, and try the package before
+publishing it.
+
 The runtime projection contains a SHA-256 of the selected store path, never the
 exact `/nix/store/...` string. The exact diagnostic store path remains only in
 the external canonical adapter.
@@ -76,8 +82,13 @@ Sealing fails unless all of the following hold:
   Nix version, and store-info JSON version are supplied;
 - the realized output has no external Nix store references;
 - no file, also none that sealing adds, contains a concrete
-  `/nix/store/<hash>-...` string;
-- the output is a folder within zed's own limits for packages;
+  `/nix/store/<hash>-...` string as plain text. Compressed or UTF-16 text is not
+  searched;
+- the output is a folder within zed's own limits for packages. Files, folders and
+  bytes behind links count each time;
+- names have only ASCII characters, at most 255 bytes, and 512 in a whole path;
+- no two names differ only in upper and lower case, also not a file and a folder:
+  macOS can hold only one of them;
 - every symlink leads to a file or folder of the selected output, and not to a
   folder that it lies in;
 - all entries are regular files, directories, or such symlinks;
@@ -94,9 +105,13 @@ ship a launcher that calls Nix, or hide store dependencies in wrappers.
 
 ## What `verify` shows
 
-`verify` makes the archive's tar, the added files and `bridge.json` again from
-what it reads, and accepts only the same bytes. So an archive has one reading,
-in every program that unpacks it.
+`verify` makes the archive's tar and the added files again from what it reads,
+and accepts only the same bytes. It compares every field of `bridge.json`. The
+rules for names above apply too, so that no file takes the place of another when
+the archive is unpacked.
+
+It holds the unpacked files in memory: up to 2 GiB, or the limit in
+`ZED_PKG_MAX_UNPACKED_BYTES`.
 
 It does not show who made the package. Somebody who replaces a file and writes
 all records and hashes again gets a package that passes. Only the signature of

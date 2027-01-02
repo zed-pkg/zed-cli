@@ -201,7 +201,7 @@ fn unsafe_files_are_refused() -> Result<()> {
             fs::write(request.files.join(".ZPKG.toml"), "")?;
             Ok(request)
         },
-        "which sealing adds itself",
+        "macOS cannot hold both",
     )?;
     seal_refused(
         |request| {
@@ -355,16 +355,25 @@ fn every_form_of_the_path_info_is_read() -> Result<()> {
     }));
     for path_info in [
         record.clone(),
-        json!({ STORE_PATH: record }),
+        json!({ STORE_PATH: with(json!({ "version": 1 })) }),
         json!({ "version": 2, "info": { name: second } }),
         json!({ "version": 3, "info": { name: third } }),
     ] {
+        let version = path_info["version"].as_u64().unwrap_or(1);
         let root = tempfile::tempdir()?;
         let request = Request {
             path_info: serde_json::to_vec(&path_info)?,
+            store_info_json_version: version.try_into()?,
             ..request(root.path())?
         };
         seal(&request)?;
+        if path_info.get("version").is_some() {
+            let other = Request {
+                store_info_json_version: version.try_into().map(|own: u32| own % 3 + 1)?,
+                ..request.clone()
+            };
+            refused(seal(&other), "the path info has the JSON version")?;
+        }
         let adapter = read_json(request.out_dir.join("zed-nix-adapter.json"))?;
         assert_eq!(
             adapter["source"]["realized"]["signatures"],
@@ -372,6 +381,24 @@ fn every_form_of_the_path_info_is_read() -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Each folder leads to the next one twice, so the last has many names.
+#[test]
+fn links_cannot_multiply_without_end() -> Result<()> {
+    seal_refused(
+        |request| {
+            (0..40).try_for_each(|level| {
+                let folder = request.files.join(format!("level{level}"));
+                fs::create_dir(&folder)?;
+                symlink(format!("../level{}", level + 1), folder.join("a"))?;
+                symlink(format!("../level{}", level + 1), folder.join("b"))
+            })?;
+            fs::create_dir(request.files.join("level40"))?;
+            Ok(request)
+        },
+        "files and folders, with those behind links",
+    )
 }
 
 #[test]
@@ -452,5 +479,12 @@ fn the_command_reports_errors() -> Result<()> {
         .output()?;
     assert!(good.status.success());
     assert_eq!(serde_json::from_slice::<Bridge>(&good.stdout)?, bridge);
+    let limited = program()
+        .env("ZED_PKG_MAX_UNPACKED_BYTES", "1000")
+        .arg("verify")
+        .arg("--directory")
+        .arg(&request.out_dir)
+        .output()?;
+    assert!(String::from_utf8(limited.stderr)?.contains("unpacks to more than 1000 bytes"));
     Ok(())
 }
