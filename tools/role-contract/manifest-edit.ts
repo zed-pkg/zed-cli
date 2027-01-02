@@ -20,38 +20,42 @@ const decodeKey = (key: string): string => Object.keys(parse(`${key} = 0`, "a de
 const assignment = ([name, version]: readonly [string, string]): string => `${JSON.stringify(name)} = ${JSON.stringify(version)}`;
 
 const replaceVersion = (line: string, updates: ReadonlyMap<string, string>): readonly [string, string | null] => {
-  const { before = "", key = "", after = "" } = ASSIGNMENT.exec(line)?.groups ?? {};
+  const ending = /\r?\n$/.exec(line)?.[0] ?? "";
+  const { before = "", key = "", after = "" } = ASSIGNMENT.exec(line.slice(0, line.length - ending.length))?.groups ?? {};
   const name = key === "" ? "" : decodeKey(key);
   const version = updates.get(name);
-  return version === undefined ? [line, null] : [`${before}${JSON.stringify(version)}${after}`, name];
+  return version === undefined ? [line, null] : [`${before}${JSON.stringify(version)}${after}${ending}`, name];
 };
 
-const edit = (lines: readonly string[], updates: ReadonlyMap<string, string>): readonly string[] => {
-  const header = lines.findIndex((line) => DEPENDENCIES_HEADER.test(line));
+const isContent = (line: string): boolean => !/^\s*(?:#|$)/.test(line);
+
+/** Every line keeps its own end. New lines get the end of the first line. */
+const edit = (text: string, updates: ReadonlyMap<string, string>): string => {
+  const newline = /\r?\n/.exec(text)?.[0] ?? "\n";
+  const lines = text.split(/(?<=\n)/);
   const sorted = [...updates].toSorted(([left], [right]) => (left < right ? -1 : 1));
+  const header = lines.findIndex((line) => DEPENDENCIES_HEADER.test(line.trimEnd()));
+  const open = (part: string): string => (part === "" || part.endsWith("\n") ? part : `${part}${newline}`);
   if (header < 0) {
-    const content = lines.at(-1) === "" ? lines.slice(0, -1) : lines;
-    const gap = content.length === 0 || content.at(-1)?.trim() === "" ? [] : [""];
-    return [...content, ...gap, "[dependencies]", ...sorted.map(assignment), ""];
+    const gap = text === "" || lines.at(-1)?.trim() === "" ? "" : newline;
+    return [open(text), gap, "[dependencies]", newline, ...sorted.map((item) => `${assignment(item)}${newline}`)].join("");
   }
   const start = header + 1;
-  const next = lines.findIndex((line, index) => index >= start && TABLE_HEADER.test(line));
+  const next = lines.findIndex((line, index) => index >= start && TABLE_HEADER.test(line.trimEnd()));
   const end = next < 0 ? lines.length : next;
   const replaced = lines.slice(start, end).map((line) => replaceVersion(line, updates));
   const found = new Set(replaced.map(([, name]) => name));
-  const added = sorted.filter(([name]) => !found.has(name)).map(assignment);
-  // New lines follow the last one of the table, before the empty lines that end it.
-  const body = replaced.map(([line]) => line);
-  const last = body.findLastIndex((line) => line.trim() !== "") + 1;
-  const rest = body.slice(last);
-  const ending = rest.length === 0 && end === lines.length && added.length > 0 ? [""] : rest;
-  return [...lines.slice(0, start), ...body.slice(0, last), ...added, ...ending, ...lines.slice(end)];
+  const added = sorted.filter(([name]) => !found.has(name)).map((item) => `${assignment(item)}${newline}`);
+  // New lines follow the last dependency, before the comments and empty lines of the next table.
+  const last = start + replaced.findLastIndex(([line]) => isContent(line)) + 1;
+  const result = [...lines.slice(0, start), ...replaced.map(([line]) => line), ...lines.slice(end)];
+  const before = result.slice(0, last).join("");
+  return [added.length > 0 ? open(before) : before, ...added, ...result.slice(last)].join("");
 };
 
 /** The new text. It fails unless the result differs from the old document in exactly these values. */
 export const setDependencies = (text: string, updates: ReadonlyMap<string, string>): string => {
-  const newline = text.includes("\r\n") ? "\r\n" : "\n";
-  const result = edit(text.split(/\r?\n/), updates).join(newline);
+  const result = edit(text, updates);
   const before = parse(text, "the manifest");
   const dependencies = before.dependencies ?? {};
   assert.ok(isTable(dependencies), "[dependencies] must be a table");

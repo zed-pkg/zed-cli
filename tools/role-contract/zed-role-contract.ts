@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { argv } from "node:process";
 import { parseArgs } from "node:util";
@@ -131,12 +131,24 @@ const loadPackage = (manifest: string): Loaded => {
   };
 };
 
+/**
+ * Links below a folder are not followed: installed packages are links into the store that all
+ * projects share, and links can lead back to where they are. `readdirSync` with `recursive`
+ * follows them.
+ */
+const findManifests = (folder: string): readonly string[] =>
+  readdirSync(folder, { withFileTypes: true }).flatMap((item) => {
+    const path = join(folder, item.name);
+    if (item.isDirectory()) return findManifests(path);
+    return item.isFile() && item.name === MANIFEST ? [path] : [];
+  });
+
 const discover = (roots: readonly string[]): readonly string[] => {
   const found = roots.flatMap((root) => {
     const kind = statSync(root, { throwIfNoEntry: false });
     assert.ok(kind, `there is no ${root}`);
     if (!kind.isDirectory()) return basename(root) === MANIFEST ? [root] : [];
-    return readdirSync(root, { recursive: true, encoding: "utf8" }).filter((path) => basename(path) === MANIFEST).map((path) => join(root, path));
+    return findManifests(root);
   });
   return [...new Set(found.map((path) => realpathSync(path)))].toSorted(order);
 };
@@ -220,9 +232,9 @@ const planChanges = ({ packages, findings }: Cohort): readonly Change[] =>
     })
     .toSorted((left, right) => order(left.manifest, right.manifest) || order(left.dependency, right.dependency));
 
-/** Replace a file in one step and keep its permissions. */
-const replaceFile = (path: string, content: string | Uint8Array): void => {
-  const mode = statSync(path, { throwIfNoEntry: false })?.mode;
+/** Replace a file in one step. It keeps its permissions, or gets those of a file that is gone. */
+const replaceFile = (path: string, content: string | Uint8Array, missing?: number): void => {
+  const mode = statSync(path, { throwIfNoEntry: false })?.mode ?? missing;
   const temporary = `${path}.${process.pid}.tmp`;
   try {
     writeFileSync(temporary, content, { flag: "wx", flush: true });
@@ -243,10 +255,12 @@ const attempt = <T>(action: () => T): Attempt<T> => {
   }
 };
 
+const WORD = /(?:[^ \t\r\n"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/gs;
+
 /** Split a command like a POSIX shell, without running one: only quotes and backslashes count. */
 const splitCommand = (text: string): readonly string[] => {
-  const words = text.match(/(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/gs) ?? [];
-  const rest = text.replace(/(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/gs, "");
+  const words = text.match(WORD) ?? [];
+  const rest = text.replace(WORD, "");
   assert.ok(words.length > 0 && rest.trim() === "", "--lock-command must be a command with closed quotes");
   return words.map((word) =>
     word.replace(/\\(.)|"((?:[^"\\]|\\.)*)"|'([^']*)'/gs, (_all, escaped?: string, double?: string, single?: string) =>
@@ -255,13 +269,16 @@ const splitCommand = (text: string): readonly string[] => {
   );
 };
 
+/** The output goes to stderr, because stdout is for the report. */
 const runLockCommand = (command: string, folder: string): void => {
   const [program = "", ...rest] = splitCommand(command);
-  const result = spawnSync(program, rest, { cwd: folder, stdio: ["ignore", "inherit", "inherit"] });
+  const result = spawnSync(program, rest, { cwd: folder, stdio: ["ignore", process.stderr.fd, "inherit"] });
   assert.ok(!result.error, `the lock command did not start: ${result.error?.message}`);
   assert.ok(result.status === 0, `lock command failed with ${result.signal ?? `exit code ${result.status}`} in ${folder}`);
-  assert.ok(existsSync(join(folder, LOCK)), `lock command succeeded but did not create ${join(folder, LOCK)}`);
+  assert.ok(isFile(join(folder, LOCK)), `lock command succeeded but did not create ${join(folder, LOCK)}`);
 };
+
+const isFile = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 
 const sortKeys = (_key: string, value: unknown): unknown =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -275,25 +292,59 @@ const report = (output: string | undefined, { packages, findings }: Cohort, fix?
   else writeFileSync(output, `${text}\n`);
 };
 
-/** Write the new manifests and refresh the locks. On any failure all of these files are as before. */
-const apply = (options: Options, patched: ReadonlyMap<string, string>): Attempt<Cohort> => {
-  const files = [...patched.keys()].flatMap((manifest) => [manifest, join(dirname(manifest), LOCK)]);
-  const before = files.map((path) => [path, existsSync(path) ? readFileSync(path) : null] as const);
+type Saved = Readonly<{ path: string; content: Uint8Array; mode: number }> | Readonly<{ path: string; content: null }>;
+
+const save = (path: string): Saved => {
+  const found = lstatSync(path, { throwIfNoEntry: false });
+  if (!found) return { path, content: null };
+  assert.ok(found.isFile(), `${path} is not an ordinary file, so it could not be put back after a failure`);
+  return { path, content: readFileSync(path), mode: found.mode };
+};
+
+const restore = (saved: Saved): void => {
+  // The lock command may have made a folder or a link where there was a file or nothing.
+  if (saved.content === null || !isFile(saved.path)) rmSync(saved.path, { recursive: true, force: true });
+  if (saved.content !== null) replaceFile(saved.path, saved.content, saved.mode);
+};
+
+type Applied = Readonly<{ error: string | null; notRestored: readonly string[] }>;
+
+/** Write the new manifests and refresh the locks. On any failure put every file back that can be. */
+const apply = (options: Options, patched: ReadonlyMap<string, string>): Applied => {
+  const saved = [...patched.keys()].flatMap((manifest) => [manifest, join(dirname(manifest), LOCK)]).map(save);
+  // Ctrl-C also ends the lock command. Without a handler this program would end before it restores.
+  const ignore = (): void => {};
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  signals.forEach((signal) => process.on(signal, ignore));
   const result = attempt(() => {
     patched.forEach((text, manifest) => replaceFile(manifest, text));
     patched.forEach((_text, manifest) => runLockCommand(options.lockCommand, dirname(manifest)));
-    const after = loadCohort(options.roots);
-    const messages = after.findings.map(({ code, message }) => `${code}: ${message}`).join("; ");
+    const messages = loadCohort(options.roots).findings.map(({ code, message }) => `${code}: ${message}`).join("; ");
     assert.ok(messages === "", `post-fix role graph is not clean: ${messages}`);
-    return after;
   });
-  if (!result.ok) before.forEach(([path, content]) => (content === null ? rmSync(path, { force: true }) : replaceFile(path, content)));
-  return result;
+  const notRestored = result.ok
+    ? []
+    : saved.flatMap((item) => {
+        const restored = attempt(() => restore(item));
+        return restored.ok ? [] : [`${item.path}: ${restored.error}`];
+      });
+  signals.forEach((signal) => process.off(signal, ignore));
+  return { error: result.ok ? null : result.error, notRestored };
+};
+
+/** The text of a manifest with the new versions. An error names the file. */
+const patch = (manifest: string, changes: readonly Change[]): string => {
+  const updates = new Map(changes.map(({ dependency, expected }) => [dependency, expected]));
+  const result = attempt(() => setDependencies(readText(manifest), updates));
+  return result.ok ? result.value : assert.fail(`${manifest}: ${result.error}`);
 };
 
 const fix = (options: Options): number => {
-  const cohort = loadCohort(options.roots);
   const { output, dryRun, lockCommand } = options;
+  splitCommand(lockCommand);
+  // A report that cannot be written has to fail before anything changes.
+  if (output !== undefined) closeSync(openSync(output, "a"));
+  const cohort = loadCohort(options.roots);
   const unchanged = { dry_run: dryRun, changed_manifests: [], lock_commands: [] };
   if (cohort.findings.some(({ code }) => !EDITABLE.has(code))) {
     const message = "non-editable findings must be resolved before fix can mutate files";
@@ -306,12 +357,7 @@ const fix = (options: Options): number => {
     return 0;
   }
   const updates = Map.groupBy(changes, ({ manifest }) => manifest);
-  const patched = new Map(
-    [...updates].map(([manifest, items]) => [
-      manifest,
-      setDependencies(readText(manifest), new Map(items.map(({ dependency, expected }) => [dependency, expected]))),
-    ]),
-  );
+  const patched = new Map([...updates].map(([manifest, items]) => [manifest, patch(manifest, items)]));
   const details = {
     dry_run: dryRun,
     planned_changes: changes,
@@ -322,10 +368,15 @@ const fix = (options: Options): number => {
     report(output, cohort, { status: "planned", ...details });
     return 0;
   }
-  const result = apply(options, patched);
-  if (result.ok) report(output, result.value, { status: "applied", ...details });
-  else report(output, loadCohort(options.roots), { status: "rolled-back", ...details, error: result.error });
-  return result.ok ? 0 : 2;
+  const { error, notRestored } = apply(options, patched);
+  if (error === null) {
+    report(output, loadCohort(options.roots), { status: "applied", ...details });
+    return 0;
+  }
+  notRestored.forEach((message) => printErrorLine(`not put back: ${message}`));
+  const status = notRestored.length === 0 ? "rolled-back" : "rollback-failed";
+  report(output, loadCohort(options.roots), { status, ...details, error, not_restored: notRestored });
+  return 2;
 };
 
 const main = (): number => {

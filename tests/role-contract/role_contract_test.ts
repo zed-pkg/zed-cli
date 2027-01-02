@@ -1,7 +1,7 @@
 // Run with node --test tests/role-contract/role_contract_test.ts
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -15,7 +15,7 @@ type Result = Readonly<{ status: number | null; stderr: string; report: Report |
 type Report = Readonly<{
   ok: boolean;
   findings: readonly Readonly<{ code: string; message: string }>[];
-  fix?: Readonly<{ status: string; error?: string; planned_changes?: readonly unknown[] }>;
+  fix?: Readonly<{ status: string; error?: string; not_restored?: readonly string[]; planned_changes?: readonly unknown[] }>;
 }>;
 type Fields = Readonly<{ version?: string; dependencies?: Readonly<Record<string, string>>; lines?: readonly string[] }>;
 
@@ -147,6 +147,7 @@ inFolder("every file is put back when the lock command fails", (root) => {
   const failures: readonly (readonly [string, RegExp])[] = [
     ['fs.writeFileSync(".zpkg.lock", "new"); if (process.cwd().endsWith("lib")) process.exit(9)', /failed with exit code 9/],
     ["", /did not create/],
+    ['fs.rmSync(".zpkg.lock", { force: true }); fs.mkdirSync(".zpkg.lock")', /did not create/],
   ];
   failures.forEach(([source, error]) => {
     const result = run("fix", root, "--lock-command", lockCommand(root, source)[0]);
@@ -156,7 +157,75 @@ inFolder("every file is put back when the lock command fails", (root) => {
     assert.deepEqual(readdirSync(join(root, "demo-lib")), [".zpkg.toml"]);
   });
   assert.match(run("fix", root, "--lock-command", "no-such-program-here").report?.fix?.error ?? "", /did not start/);
-  assert.match(run("fix", root, "--lock-command", '"open').report?.fix?.error ?? "", /closed quotes/);
+  assert.match(run("fix", root, "--dry-run", "--lock-command", '"open').stderr, /closed quotes/);
+});
+
+inFolder("links below the folder are not followed", (root) => {
+  const scanned = join(root, "scanned");
+  write(scanned, "demo-interfaces");
+  const outside = write(root, "demo-clients", { dependencies: {} });
+  const before = readFileSync(outside, "utf8");
+  // Two links back to the folder would otherwise never end.
+  [["store", join(root, "demo-clients")], ["one", ".."], ["two", ".."]].forEach(([name = "", target = ""]) =>
+    symlinkSync(target, join(scanned, "demo-interfaces", name)),
+  );
+  mkdirSync(join(scanned, "linked"));
+  symlinkSync(outside, join(scanned, "linked", ".zpkg.toml"));
+  const result = run("fix", scanned, "--lock-command", lockCommand(root)[0]);
+  assert.deepEqual([result.status, result.report?.fix?.status], [0, "clean"]);
+  assert.equal(readFileSync(outside, "utf8"), before);
+});
+
+inFolder("nothing changes when a failure could not be undone or reported", (root) => {
+  write(root, "demo-interfaces");
+  const client = write(root, "demo-clients", { dependencies: {} });
+  const before = readFileSync(client, "utf8");
+  const [command, counter] = lockCommand(root);
+  assert.match(run("fix", root, "--lock-command", command, "--output", join(root, "no", "x.json")).stderr, /ENOENT/);
+  writeFileSync(join(root, "shared.lock"), "shared");
+  symlinkSync("../shared.lock", join(root, "demo-clients", ".zpkg.lock"));
+  assert.match(run("fix", root, "--lock-command", command).stderr, /\.zpkg\.lock is not an ordinary file/);
+  rmSync(join(root, "demo-clients", ".zpkg.lock"));
+  const inline = write(root, "demo-lib", { lines: ["[x]"] });
+  writeFileSync(inline, `dependencies = {}\n${readFileSync(inline, "utf8")}`);
+  assert.ok(run("fix", root, "--lock-command", command).stderr.startsWith(`${inline}: `));
+  assert.equal(readFileSync(client, "utf8"), before);
+  assert.ok(!existsSync(counter));
+});
+
+inFolder("one file that cannot be put back does not stop the others", (root) => {
+  write(root, "demo-interfaces");
+  const client = write(root, "demo-clients", { dependencies: {} });
+  const library = write(root, "demo-lib", { dependencies: {} });
+  const before = readFileSync(library, "utf8");
+  const source = 'if (process.cwd().endsWith("lib")) process.exit(1); fs.writeFileSync(".zpkg.lock", ""); fs.chmodSync(".", 0o555)';
+  const result = run("fix", root, "--lock-command", lockCommand(root, source)[0]);
+  chmodSync(join(root, "demo-clients"), 0o755);
+  assert.deepEqual([result.status, result.report?.fix?.status], [2, "rollback-failed"]);
+  assert.match(result.report?.fix?.error ?? "", /exit code 1/);
+  assert.equal(result.report?.fix?.not_restored?.length, 2);
+  assert.ok(result.stderr.includes(`not put back: ${client}`), result.stderr);
+  assert.equal(readFileSync(library, "utf8"), before);
+});
+
+test("an interrupted fix puts every file back", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "zed-roles-")));
+  try {
+    write(root, "demo-interfaces");
+    const client = write(root, "demo-clients", { dependencies: {} });
+    const before = readFileSync(client, "utf8");
+    const command = lockCommand(root, 'console.log("started"); setTimeout(() => {}, 60_000)')[0];
+    const child = spawn(process.execPath, [TOOL, "fix", root, "--lock-command", command], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    // The whole group gets the signal, as with Ctrl-C.
+    child.stderr.once("data", () => process.kill(-(child.pid ?? assert.fail()), "SIGINT"));
+    const output = child.stdout.toArray();
+    const status = await new Promise((resolve) => child.once("close", resolve));
+    const report: Report = JSON.parse(Buffer.concat(await output).toString());
+    assert.deepEqual([status, report.fix?.status], [2, "rolled-back"]);
+    assert.equal(readFileSync(client, "utf8"), before);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 inFolder("unclear commands are refused", (root) => {
@@ -174,7 +243,9 @@ test("only the asked values change in a manifest", () => {
     ["x = 1", 'x = 1\n\n[dependencies]\n"a/b" = "^2"\n'],
     ["[dependencies]", '[dependencies]\n"a/b" = "^2"\n'],
     ['[ dependencies ] # c\n"a\\u002Fb"="^1"#d\n', '[ dependencies ] # c\n"a\\u002Fb"="^2"#d\n'],
-    ['[dependencies]\n"c/d" = "1"\n\n# next\n[x]\ny = 1\n', '[dependencies]\n"c/d" = "1"\n\n# next\n"a/b" = "^2"\n[x]\ny = 1\n'],
+    ['[dependencies]\n"c/d" = "1"\n\n# next\n[x]\ny = 1\n', '[dependencies]\n"c/d" = "1"\n"a/b" = "^2"\n\n# next\n[x]\ny = 1\n'],
+    ['x = 1\r\ny = 2\n[dependencies]\n"a/b" = "1"\n"c/d" = "1"', 'x = 1\r\ny = 2\n[dependencies]\n"a/b" = "^2"\n"c/d" = "1"'],
+    ['[dependencies]\n"c/d" = "1"', '[dependencies]\n"c/d" = "1"\n"a/b" = "^2"\n'],
     ['[dependencies]\n"c/d" = "1"\n\n[[x]]\ny = 1\n', '[dependencies]\n"c/d" = "1"\n"a/b" = "^2"\n\n[[x]]\ny = 1\n'],
   ];
   cases.forEach(([before, after]) => assert.equal(setDependencies(before, updates), after));

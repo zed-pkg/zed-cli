@@ -66,6 +66,7 @@ const readRepository = (value: unknown): Repository => {
 
 const githubJson = async (path: string): Promise<unknown> => {
   const token = env.GITHUB_TOKEN || env.GH_TOKEN;
+  assert.ok(!token || /^[\x21-\x7e]+$/.test(token), "the GitHub token has characters that no token has");
   const response = await fetch(`https://api.github.com${path}`, {
     headers: {
       accept: "application/vnd.github+json",
@@ -90,12 +91,21 @@ const listOrganization = async (org: string, page = 1): Promise<readonly Reposit
 
 const isRustSource = (path: string): boolean => path.endsWith(".rs") && (path.startsWith("src/") || path.startsWith("tests/"));
 
-const readFile = async (repository: Repository, path: string): Promise<readonly [string, string]> => {
-  const encoded = path.split("/").map(encodeURIComponent).join("/");
-  const ref = encodeURIComponent(repository.default_branch);
-  const file = await githubJson(`/repos/${repository.full_name}/contents/${encoded}?ref=${ref}`);
+type Blob = Readonly<{ path: string; sha: string }>;
+
+/** A file to read: not a link, whose content would be the path that it leads to. */
+const readEntry = (entry: unknown): readonly Blob[] => {
+  if (!isRecord(entry) || entry.type !== "blob" || entry.mode === "120000") return [];
+  const { path, sha } = entry;
+  assert.ok(typeof path === "string" && typeof sha === "string", "unexpected file in a GitHub tree response");
+  return path === MANIFEST || path === LOCK || isRustSource(path) ? [{ path, sha }] : [];
+};
+
+const readFile = async (repository: Repository, { path, sha }: Blob): Promise<readonly [string, string]> => {
+  const file = await githubJson(`/repos/${repository.full_name}/git/blobs/${encodeURIComponent(sha)}`);
   const readable = isRecord(file) && file.encoding === "base64" && typeof file.content === "string";
-  return readable ? [path, Buffer.from(String(file.content), "base64").toString("utf8")] : assert.fail(`GitHub did not send ${path} of ${repository.full_name}`);
+  assert.ok(readable, `GitHub did not send ${path} of ${repository.full_name}`);
+  return [path, Buffer.from(String(file.content), "base64").toString("utf8")];
 };
 
 /** One after the other: GitHub limits requests at the same time. */
@@ -106,11 +116,8 @@ const withFiles = async (repository: Repository): Promise<Repository> => {
   const tree = await githubJson(`/repos/${repository.full_name}/git/trees/${encodeURIComponent(repository.default_branch)}?recursive=1`);
   assert.ok(isRecord(tree) && Array.isArray(tree.tree), `unexpected GitHub tree response for ${repository.full_name}`);
   assert.ok(tree.truncated !== true, `GitHub did not list every file of ${repository.full_name}`);
-  const paths = tree.tree
-    .filter((entry: unknown) => isRecord(entry) && entry.type === "blob")
-    .map(({ path }: { path: unknown }) => String(path))
-    .filter((path: string) => path === MANIFEST || path === LOCK || isRustSource(path));
-  return { ...repository, files: Object.fromEntries(await inOrder(paths.toSorted(order), (path) => readFile(repository, path))) };
+  const blobs = tree.tree.flatMap(readEntry);
+  return { ...repository, files: Object.fromEntries(await inOrder(blobs, (blob) => readFile(repository, blob))) };
 };
 
 const readManifest = ({ files }: Repository): TomlResult => {
@@ -225,7 +232,8 @@ const main = async (): Promise<number> => {
   });
   const { snapshot, org, deep, output, strict } = values;
   assert.ok((snapshot === undefined) !== (org.length === 0), "provide either --snapshot or one or more --org values");
-  const families = auditFamilies(snapshot === undefined ? await fromGithub(org, deep) : fromSnapshot(snapshot));
+  const repositories = snapshot === undefined ? await fromGithub([...new Set(org)], deep) : fromSnapshot(snapshot);
+  const families = auditFamilies([...new Map(repositories.map((item) => [`${item.org}/${item.name}`, item])).values()]);
   const conformant = families.filter((item) => item.conformant).length;
   const result = { schema_version: 1, family_count: families.length, conformant_count: conformant, families };
   const text = JSON.stringify(result, sortKeys, 2);
@@ -239,6 +247,7 @@ const main = async (): Promise<number> => {
 };
 
 process.exitCode = await main().catch((error: unknown) => {
-  printErrorLine(error instanceof Error ? error.message : String(error));
+  const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : "";
+  printErrorLine(`${error instanceof Error ? error.message : String(error)}${cause}`);
   return 2;
 });

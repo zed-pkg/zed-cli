@@ -24,7 +24,7 @@ node tools/role-contract/github-interface-fleet.ts \
 
 ## Live organization audit
 
-A live deep audit reads repository metadata, Zed manifests and locks, Cargo manifests, and Rust source files through the GitHub REST API:
+A live deep audit reads repository metadata, Zed manifests and locks, and Rust source files through the GitHub REST API:
 
 ```sh
 GITHUB_TOKEN=... node tools/role-contract/github-interface-fleet.ts \
@@ -46,11 +46,10 @@ The fleet scanner identifies remote cohorts. Clone the relevant producer and con
 ```sh
 node tools/role-contract/zed-role-contract.ts audit ./cohort --output role-audit.json
 node tools/role-contract/zed-role-contract.ts fix ./cohort --dry-run
-node tools/role-contract/zed-role-contract.ts fix ./cohort \
-  --lock-command 'zed install --locked'
+node tools/role-contract/zed-role-contract.ts fix ./cohort
 node tools/role-contract/zed-role-contract.ts check ./cohort
 ```
 
-The fixer snapshots every affected `.zpkg.toml` and `.zpkg.lock`. It restores them byte-for-byte if dependency resolution, compilation, post-fix audit, or idempotence fails.
+The fixer snapshots every affected `.zpkg.toml` and `.zpkg.lock`. It restores them byte-for-byte if the lock command or the audit after it fails. It does not compile anything.
 
 Source-level HTTP/RPC conversion remains repository-specific. The scanner deliberately reports a manifest-only dependency as nonconformant so automation cannot disguise duplicate hand-written DTOs as generated-interface adoption.
