@@ -95,6 +95,37 @@ intent survives the shell invocation. The explicit
 for throwaway or lock-only workflows. See `zed init` output for the annotated
 authoring template.
 
+## Package names
+
+A package is `@org.project.name`. In the manifest, each level is its own key:
+
+```toml
+[package]
+org = "acme"
+project = "net"
+name = "http"
+
+[dependencies]
+"@acme.net.tls" = "^1"
+```
+
+The owner of a domain can use it as the organization, with its ending first and
+without an `@`. The owner of `example.com` has `org = "com.example"`, and the
+package is `com.example.net.http`. The registry asks for proof of the domain.
+`@example.net.http` is a different package, and its owner may be somebody else.
+
+Older packages have two levels, `org/name`, and leave out `project`. They keep
+working. `@acme.net.http` and `acme/http` are two different packages, and one is
+never used in place of the other.
+
+A three-level package is linked at `zed_modules/acme/net.http`, and for Node at
+`node_modules/@acme/net.http`. For `com.example.net.http` the folders are
+`zed_modules/com.example/net.http` and `node_modules/@com.example/net.http`. Binary archives, OCI and Nix exports and dependency
+graphs have no place for a project yet, so they refuse a three-level package.
+
+A lockfile entry with `unverified = true` got its hash from GitHub while the
+registry was down. The mark goes away when a registry confirms the package.
+
 ## Versioning
 
 Packages declare a `version_scheme` (default `semver`):
@@ -147,6 +178,7 @@ the legacy version route by default or the additive target-qualified route with
 
 | Command | What it does |
 | --- | --- |
+| `zed attolang layers <inventory> --profile <profile>` | Plan [core, alloc, std or actor sources](docs/atto-layers.md) from a common-source inventory |
 | `zed attolang paths [--json]` | Export installed [Atto import roots](docs/attolang.md) from the local package index without invoking a compiler |
 | `zed validate [--manifest PATH] [--lock PATH] [--require-lock] [--json]` | Validate canonical package metadata offline and without mutation; direct lock coverage is checked, while v1 transitive completeness is explicitly not claimed |
 | `zed init [PROJECT]` | Create the optional project directory and write its `.zpkg.toml` template; `zed init project` infers the package name `project` |
@@ -180,6 +212,7 @@ the legacy version route by default or the additive target-qualified route with
 | `zed release versions [--target <name>]` | List the versions each native route's registry already serves |
 | `zed publish` | Verify clean tree + matching VCS tag at HEAD, pack, upload to the registry, then mirror the tarball to GitHub Releases and GHCR |
 | `zed r2g` (`zed test-local`) | Roundtrip-test your artifact through a private file registry by default, or through the configured Rust HTTP registry with explicit `--registry-mode server`; then install it into a mock consumer and run `publish.smoke_test`, optionally inside an OCI container (`--docker`) |
+| `zed exec [--ecosystem rust or go] <bin> [args]` | Run an installed command from zed-rust-bin or zed-go-bin in a trusted current directory. Duplicate names require a selector. No PATH fallback or shell. |
 | `zed run <bin> [args]` | Run an executable a dependency exposes via `[bin]`, with `zed_modules/.bin` on `PATH` (npx-style, no global pollution) |
 | `zed build [--force]` | Run (or warm the cache for) dependencies' `[build]` steps |
 | `zed yank <org>/<name>@<version> [--undo]` | Hide a version from fresh resolution (existing lockfiles keep working) |
@@ -189,6 +222,7 @@ the legacy version route by default or the additive target-qualified route with
 | `zed auth status` | Show the current account, authorities, and JWT expiries |
 | `zed auth refresh` | Rotate shared-auth and Supabase refresh tokens now |
 | `zed auth token` | Print the preferred current access JWT for scripting |
+| `zed auth web` | Get a registry token that you allow in the browser, with a passkey or an authenticator code |
 | `zed auth import-token` | Save a legacy opaque registry token to `credentials.toml` |
 | `zed org claim <slug>` | Claim a namespace |
 | `zed org audit <slug> [--limit N]` | Read the org's audit log — who changed published state, newest first (server registries only; needs an `owner` token) |
@@ -196,7 +230,7 @@ the legacy version route by default or the additive target-qualified route with
 | `zed gc [--older-than 90d] [--dry-run]` | LRU collection: drop store/build entries no live project references and unused past the cutoff, plus stale downloads |
 | `zed cache clean` | Drop cached downloads |
 | `zed mirror list\|check\|bootstrap\|sync` | Inspect, probe, recover, or materialize the configured package mirrors |
-| `zed key generate\|list\|show\|enroll` | Manage publisher signing keys and enroll their public identities |
+| `zed key generate\|list\|show\|enroll` | Make and show the keys that [sign your packages](docs/signing.md) |
 | `zed self-update [--check] [--force]` | Replace the binary with the latest GitHub release for your platform |
 | `zed completions bash\|zsh` | Generate shell completion from the same Clap model used by the executable |
 
@@ -303,6 +337,15 @@ pushes it to GHCR (`ghcr.io/{owner}/{repo}:{tag}`) so it appears on
 `https://github.com/orgs/{owner}/packages` as a container package. GitHub
 has no native Zed package type; OCI artifacts are the supported surface
 until one exists. Opt out with `[package.artifacts] github_packages = false`.
+
+### AttoLang projects
+
+A project with `.atto.pkg.toml`, `.atto.toml` (or `.atto.app.toml`), `.atto.cli.toml` or `.atto.daemon.toml` needs no `.zpkg.toml`. If there is one, only that counts.
+
+- `zed install` takes the `[dependencies]` of all these manifests. `"1.4.2"` means exactly that version, and only an app may write a range.
+- `zed pack` and `zed publish` need a full name such as `@org.project.package`, a `[package.repository]` and, for a library, at least one entry in `[namespaces]`.
+- `.atto.ignore` (or `.atto.ignore.txt`) lists files to leave out, in the syntax of `.gitignore`. Files that often hold secrets, such as `.env`, are always left out.
+- With one unlocked Atto manifest, use [`zed add atto:@acme.net.http@1.4.2` or `zed remove atto:@acme.net.http`](docs/atto-edits.md) to edit exact registry pins. Then run `zed install`. Generic commands do not edit Atto manifests.
 
 ### First install without `.zpkg.toml`
 
@@ -572,8 +615,11 @@ actual CLI never drift, so it is always authoritative:
 | `--registry` | `ZED_PKG_REGISTRY` | `https://registry.zpkg.net` |
 | `--r2-public-base` | `ZED_PKG_R2_PUBLIC_BASE` | `https://cdn.zpkg.net` (Cloudflare → R2; independent of the registry origin) |
 | `--r2-public-key` | `ZED_PKG_R2_PUBLIC_KEY` | optional hostname, `https://…`, or Cloudflare `pub-<id>` |
-| `--source-fallback` | `ZED_PKG_SOURCE_FALLBACK` | on; retry public R2 and GitHub when the HTTP registry is down (`file://` and loopback stay hermetic) |
+| `--source-fallback` | `ZED_PKG_SOURCE_FALLBACK` | on; while the HTTP registry is down, fetch locked packages from public R2 and GitHub and check them against the locked hash (`file://` and loopback stay hermetic) |
+| `--allow-unverified-github` | `ZED_PKG_ALLOW_UNVERIFIED_GITHUB` | off; while the registry is down, also accept packages that are not locked, with the version and hash GitHub reports |
+| `--allow-project-code` | `ZED_PKG_ALLOW_PROJECT_CODE` | ask once per project, and again when its hooks or conformance checker change; without a terminal, CI included, it must be passed; `false` never runs them |
 | (env only) | `ZED_PKG_SOURCE_FALLBACK_ALLOW_LOOPBACK` | off; test-org canaries that bind mocks to `127.0.0.1` must set this |
+| (env only) | `ZED_PKG_COPIES_URL` | the GitHub copies of zpkg.net packages, tried first in an outage; used only for zpkg.net unless set, and empty turns it off |
 | `--home` | `ZED_PKG_HOME` | `~/.zed-pkg` |
 | `--token` | `ZED_PKG_TOKEN` | saved credentials |
 | `--auth-url` | `ZED_PKG_AUTH_URL` | `<registry>/shared-auth` |
@@ -636,6 +682,22 @@ non-interactive use, pass `--password-stdin` or inject
 `~/.zed-pkg/auth/sessions.toml`; the directory is mode `0700` and the file is
 mode `0600` on Unix. `zed logout` attempts revocation at both authorities and
 always removes the local session.
+
+### A token that you allow in the browser
+
+`zed auth web` is the way to publish to zpkg.net from your account there. It
+shows a short code and opens the website. Compare the code, and allow it with a
+passkey or a code from your authenticator app. Then zed saves the token in
+`credentials.toml`. The token can only do what the page listed, ends after
+`--days`, and can be revoked on the website under "Tokens".
+
+A passkey always needs you at the device. For what runs without you, allow a
+small token once and put it into the secret store there:
+
+```sh
+zed auth web --scope upload --org acme --days 30 --name "acme CI" --print-token \
+  | gh secret set ZED_PKG_TOKEN --repo acme/http
+```
 
 ## Containers & OCI
 
@@ -848,3 +910,37 @@ cargo test
 ## License
 
 MIT
+
+### Locked native projects
+
+Use `zed install --ecosystem auto` in the directory containing one supported manifest and lock pair. For mixed projects select `npm`, `rust` or `go` explicitly. Bare `zed install` keeps the existing Zed behavior. These modes always use locked inputs and do not create or update lockfiles.
+
+| Mode | Inputs | Result |
+|---|---|---|
+| npm | package.json and package-lock.json v3 | Fresh node_modules without scripts, same as --npm |
+| rust | Cargo.toml and Cargo.lock v3/v4 | Fresh zed-vendor with verified crates.io sources |
+| go | go.mod and go.sum | Verified public leaf archives in .zed-go-cache |
+
+On Linux, `zed install --ecosystem rust --install-bin my-tool` builds a trusted workspace binary using offline Cargo. Build scripts and macros have the caller's permissions. For Go use `zed install --ecosystem go --go-offline --install-bin github.com/joho/godotenv/cmd/godotenv` after acquisition. Go uses the bundled helper via Python 3 and requires the Go toolchain for compilation. See [Rust](docs/zed-cargo-vendor.md) and [Go](docs/zed-go.md) for limitations.
+
+### Add a native dependency and build a command
+
+In a trusted, exclusively owned Linux project, use an explicit package prefix and version.
+
+- `zed add npm:ms@2.1.3` generates a v3 lock using Zed. It reformats package.json. Extending a lock requires preserving every existing pin and its metadata. Run `zed install --ecosystem npm` to materialize the graph.
+- `zed add rust:itoa@1.0.18` delegates resolution to Cargo for a standalone crate. Then `zed build rust:demo` builds a local binary target named demo using the locked installer.
+- `zed add go:github.com/joho/godotenv@v1.5.1` uses the Go toolchain to obtain checksums. Then `zed build go:github.com/joho/godotenv/cmd/godotenv` builds that public leaf command.
+
+Use `zed exec` to run the output. Builds require fresh output directories. Trust the toolchain, project and build code. Use simple standalone manifests without workspace, path, Git or replacement dependencies. Add stages changes before replacing files individually. A process interruption between writes may require restoring the pair from version control.
+
+### Reuse downloads across projects
+
+Set `ZED_NATIVE_CACHE` to an existing absolute directory owned by your account with mode 0700 and no symlinks in the path. Zed keeps npm, cargo and go archives separate and checks cached data before reuse. The setting is optional. On Linux, after filling the cache, these commands replay locked inputs in another checkout.
+
+```sh
+ZED_NPM_OFFLINE=1 zed install --ecosystem npm
+ZED_CRATE_OFFLINE=1 zed install --ecosystem rust
+zed install --ecosystem go --go-offline
+```
+
+Offline acquisition does not sandbox arbitrary build code. See the [npm](docs/npm-shared-cache.md), [Cargo](docs/cargo-shared-cache.md) and [Go](docs/zed-go-shared-cache.md) cache guides.

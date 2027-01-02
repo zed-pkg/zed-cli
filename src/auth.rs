@@ -142,7 +142,18 @@ impl AuthClient {
                  (or ZED_PKG_SUPABASE_URL and ZED_PKG_SUPABASE_KEY)"
             );
         }
-        let http = Client::builder()
+        // What goes to this machine must not pass through a proxy.
+        let local = [Some(&auth_url), supabase_url.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|url| reqwest::Url::parse(url).ok())
+            .any(|url| crate::registry::url_is_loopback(&url));
+        let builder = if local {
+            Client::builder().no_proxy()
+        } else {
+            Client::builder()
+        };
+        let http = builder
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(15))
             .user_agent(concat!("zed-cli/", env!("CARGO_PKG_VERSION")))
@@ -884,6 +895,11 @@ fn save_session(cfg: &Config, session: AuthSession) -> Result<()> {
 
 fn session_key(cfg: &Config) -> String {
     cfg.auth_url.trim_end_matches('/').to_string()
+}
+
+/// Whether a session of `zed login` comes before a saved registry token.
+pub(crate) fn has_session(cfg: &Config) -> bool {
+    load_store(&cfg.home).is_ok_and(|store| store.sessions.contains_key(&session_key(cfg)))
 }
 
 fn auth_dir(home: &Path) -> PathBuf {

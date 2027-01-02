@@ -30,7 +30,7 @@
       }
     },
     "dependencies": {
-      "description": "Dependencies keyed by `org/name`, valued by a semver requirement.",
+      "description": "Dependencies keyed by `@org.project.name` or `org/name`, valued by a semver requirement.",
       "type": "object",
       "additionalProperties": {
         "type": "string"
@@ -102,6 +102,13 @@
         "$ref": "#/$defs/TargetSection"
       }
     },
+    "tool-dependencies": {
+      "description": "Command-line tools this package needs **while it is being worked on** —\nlinters, formatters, codegen CLIs, test runners. They are declared here\nso the required version is pinned, reviewable, and reproducible, but\nthey are deliberately *not* materialized into the project tree and not\ninherited by consumers of this package.\n\nThis is the npm `devDependencies`-for-a-CLI case without npm's cost: a\ntool a hundred projects share is one central, version-keyed copy under\n`<ZED_PKG_HOME>/global/profiles/<org>/<name>/<version>`, not a hundred\ncopies under a hundred `node_modules`. See zed-docs 36. Canonical TOML\nkey is `[tool-dependencies]`; the snake_case spelling is accepted on\nread.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
     "workspace": {
       "description": "Monorepo workspace declaration (zed-docs issue #7); only meaningful in\na workspace root manifest. When present, `zed install` at this root\nresolves every member against one store and writes one `.zpkg.lock`;\nmember→member dependencies link by path instead of going through the\nregistry.",
       "anyOf": [
@@ -160,15 +167,29 @@
       }
     },
     "BuildSection": {
-      "description": "A post-extract build step. Because compiled output is OS/arch-specific,\nzed-pkg runs `command` via `sh -c` inside a sandboxed staging copy of the\nsource and caches the result in a build cache keyed by\n`(source sha256, target triple, command)` — separate from the universal,\nplatform-independent source store (zed-docs issue #5).",
+      "description": "A post-extract build step. Compiled output is OS/arch-specific. The\ndefault command retains the historical POSIX execution contract; Windows\nmay opt into an explicit native command and output list. The effective host\ncommand is part of the build-cache identity.",
       "type": "object",
       "properties": {
         "command": {
-          "description": "Command executed after extraction, e.g. `make` or `cargo build --release`.",
+          "description": "Default/Unix command executed after extraction.",
           "type": "string"
+        },
+        "command_windows": {
+          "description": "Optional native-Windows build command. Zed executes this through its\nPowerShell contract when running on Windows.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "outputs": {
           "description": "Paths (relative to the package root) to keep from the staging build.\nEmpty means keep everything.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outputs_windows": {
+          "description": "Optional Windows-specific output paths, for example Cargo `.exe` files.\nAn empty list falls back to `outputs` for backwards compatibility.",
           "type": "array",
           "items": {
             "type": "string"
@@ -177,6 +198,16 @@
       },
       "required": [
         "command"
+      ]
+    },
+    "CodebaseKind": {
+      "type": "string",
+      "enum": [
+        "contracts",
+        "lib",
+        "sdk",
+        "server",
+        "cli"
       ]
     },
     "Ecosystem": {
@@ -211,6 +242,11 @@
           "description": "No ecosystem constraint. Installs into any project; never gated.",
           "type": "string",
           "const": "universal"
+        },
+        {
+          "description": "Source modules imported by AttoLang's compiler, regardless of backend.",
+          "type": "string",
+          "const": "attolang"
         },
         {
           "description": "Elixir, Erlang and Gleam share Hex and the BEAM.",
@@ -328,6 +364,10 @@
         },
         "git": {
           "$ref": "#/$defs/GitInteropSection"
+        },
+        "source-composition": {
+          "description": "Canonical repository-source composition owned by .zpkg.toml. Native\nVCS metadata such as .gitmodules is a generated/import compatibility\nprojection, never a second dependency-graph authority.",
+          "$ref": "#/$defs/SourceCompositionSection"
         }
       }
     },
@@ -372,6 +412,11 @@
           "description": "Not language-specific: protocol schemas, docs, `.proto` files, an\numbrella package. Never subject to the install ecosystem guard.",
           "type": "string",
           "const": "universal"
+        },
+        {
+          "description": "AttoLang (formerly Oreslang) source packages; backend selection is independent.",
+          "type": "string",
+          "const": "attolang"
         },
         {
           "description": "Flutter is a framework rather than a language, but a Flutter client is a\nseparate package from a plain Dart one (different `pubspec.yaml`,\ndifferent deps), so it gets its own token.",
@@ -622,6 +667,13 @@
           "additionalProperties": {
             "$ref": "#/$defs/BuildSection"
           }
+        },
+        "path": {
+          "description": "Resolve a dependency from a developer-controlled local checkout instead\nof the registry. Values may be absolute or project-relative and may\ncontain $VAR / ${VAR} references. They are data, never shell code:\ncommand substitution and backticks are rejected during validation.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       }
     },
@@ -648,6 +700,17 @@
             "type": "string"
           }
         },
+        "kind": {
+          "description": "Coarse codebase role used by package tooling and fleet policy. Optional\nhere for legacy/generated compatibility; authored-package enforcement\nbelongs at the CLI boundary.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodebaseKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "language": {
           "description": "The language this package's code targets. A multi-language repository\npublishes one package per language, all at one version, and each names\nits own — `acme-clients-java`, `acme-clients-nodejs`. Defaults to\n`universal` (language-agnostic), which is never subject to the install\necosystem guard.",
           "$ref": "#/$defs/Language"
@@ -659,16 +722,24 @@
           ]
         },
         "name": {
-          "description": "Package name, unique within the org. Lowercase slug.",
+          "description": "Package name, unique within the project, or within the org of a\ntwo-level package. Lowercase slug.",
           "type": "string",
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
         },
         "org": {
-          "description": "Namespace the package is published under. Lowercase slug.",
+          "description": "Owner the package is published under: `foo` for the GitHub account foo,\n`org.foo` for the domain foo.org, `@com.gitlab.foo` for the GitLab\naccount foo. A two-level package allows only the first.",
           "type": "string",
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
+          "pattern": "^(?:[a-z0-9][a-z0-9_-]*|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+|@(?:com\\.gitlab|org\\.bitbucket|com\\.github)\\.[a-z0-9][a-z0-9_-]{0,63})$"
+        },
+        "project": {
+          "description": "Middle level of a three-level name, `@org.project.name`. Absent for an\nolder two-level `org/name` package, whose levels allow no underscore.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
         },
         "repository": {
           "$ref": "#/$defs/RepositorySection"
@@ -926,6 +997,13 @@
           ],
           "default": null
         },
+        "smoke_test_windows": {
+          "description": "Optional native-Windows smoke command. When present, Windows hosts run\nthis command through the native PowerShell execution contract instead\nof the POSIX `smoke_test`. Omitted manifests retain the legacy fallback.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "tag_format": {
           "description": "VCS tag template that must exist and point at the published commit.\n`{version}` is substituted with `package.version`.",
           "type": "string",
@@ -1002,6 +1080,106 @@
         }
       }
     },
+    "SourceCompositionEntry": {
+      "description": "One VCS-backed source declared by the Zed manifest.",
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "package": {
+          "description": "Canonical Zed package identity for workspace/package-backed sources.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Explicit project-relative checkout path. When omitted, the CLI derives\nit from the corresponding section root plus the source name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projection": {
+          "$ref": "#/$defs/SourceCompositionProjection",
+          "default": "checkout"
+        },
+        "recursive": {
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "Optional human-authored revision or branch intent. Exact immutable\nprovenance remains a lockfile concern.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/SourceCompositionRole"
+        },
+        "url": {
+          "type": "string"
+        },
+        "vcs": {
+          "$ref": "#/$defs/Vcs",
+          "default": "git"
+        }
+      },
+      "required": [
+        "url",
+        "role"
+      ]
+    },
+    "SourceCompositionProjection": {
+      "description": "How the source is projected into the working tree.",
+      "type": "string",
+      "enum": [
+        "checkout",
+        "git-submodule"
+      ]
+    },
+    "SourceCompositionRole": {
+      "description": "Why a repository source is present. Explicit classification prevents a Git\nsubmodule or other checkout from silently becoming a package dependency.",
+      "type": "string",
+      "enum": [
+        "workspace",
+        "inventory",
+        "embedded-source",
+        "experiment-reference",
+        "legacy"
+      ]
+    },
+    "SourceCompositionSection": {
+      "description": "Canonical source-composition declaration. This is authored Zed state;\n.gitmodules/.hg metadata are transport projections or migration inputs.",
+      "type": "object",
+      "properties": {
+        "checkout_dir": {
+          "description": "Default project-relative root for ordinary VCS checkouts. Omitted =\n.zed/vcs. Must not overlap the package materialization tree.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "git_submodule_dir": {
+          "description": "Default project-relative root for Git-submodule projections. Omitted =\nsubmodules. This is separate from checkout_dir and [install].dir.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sources": {
+          "description": "Stable source names mapped to their transport and ownership declaration.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceCompositionEntry"
+          }
+        }
+      }
+    },
     "TargetSection": {
       "description": "One ecosystem's slice of a polyglot package — and, on publish, its own\nindependently installable package.\n\nA repo like `fiducia-clients` carrying `clients/ts`, `clients/java`, and\n`clients/go` declares one target each. `zed publish` then emits **one\nartifact per target**, named `<name>-<target>` by default:\n\n```text\nfiducia/fiducia-clients-nodejs@1.1.2   <- clients/ts only\nfiducia/fiducia-clients-java@1.1.2     <- clients/java only\nfiducia/fiducia-clients-golang@1.1.2   <- clients/go only\n```\n\nOne source of truth and one version in the repo; N packages on the wire.\nA Java consumer downloads only Java bytes — the decisive advantage over\nshipping one fat artifact and slicing it at install time.",
       "type": "object",
@@ -1024,6 +1202,17 @@
         "hooks": {
           "description": "Target-specific lifecycle hooks, appended after package-level hooks in\neach phase when the target is selected.",
           "$ref": "#/$defs/InstallHooksSection"
+        },
+        "kind": {
+          "description": "Optional role override for this polyglot slice. When absent, consumers\ninherit `[package].kind`; use an override only when the target genuinely\nserves a different role from the source package.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodebaseKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "name": {
           "description": "Published package name for this target. Non-root targets default to\n`<package.name>-<target key>` (e.g. `fiducia-clients-java`) and may\noverride that convention here. A whole-repository target (`dir = \".\"`)\nalways publishes as the root `package.name`; omit `name` there or repeat\nthe canonical root name. A different root-target name is invalid.",

@@ -5,6 +5,7 @@
 //! transaction recovery. The implementation only reads project and local-store
 //! metadata and emits one JSON document on stdout.
 
+use crate::names::Named;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
@@ -311,10 +312,7 @@ fn inspect_project(root: &Path) -> Result<InspectReport> {
             .keys()
             .chain(manifest.build_dependencies.keys())
         {
-            let Some((org, name)) = dependency.split_once('/') else {
-                continue;
-            };
-            if lockfile.find(org, name).is_none() {
+            if lockfile.find_by_name(dependency).is_none() {
                 direct_missing.insert(dependency.clone());
             }
         }
@@ -362,23 +360,21 @@ fn inspect_project(root: &Path) -> Result<InspectReport> {
             lockfile
                 .packages
                 .iter()
-                .map(|package| {
-                    let materialized = materialization_path
-                        .join(&package.org)
-                        .join(&package.name)
-                        .exists();
+                .map(|package| -> Result<LockedPackageState> {
+                    let folder = package
+                        .folder_name()
+                        .map(|name| materialization_path.join(&package.org).join(&*name))?;
+                    let materialized = folder.exists();
                     if materialization_path.is_dir() && !materialized {
                         diagnostics.push(Diagnostic {
                             code: "PACKAGE_NOT_MATERIALIZED",
                             severity: Severity::Warning,
                             message: format!(
-                                "Locked package `{}/{}` is not materialized in the project.",
-                                package.org, package.name
+                                "Locked package `{}` is not materialized in the project.",
+                                package.key()
                             ),
                             detail: None,
-                            location: location(
-                                &materialization_path.join(&package.org).join(&package.name),
-                            ),
+                            location: location(&folder),
                             actions: vec![install_action(
                                 root,
                                 true,
@@ -387,19 +383,20 @@ fn inspect_project(root: &Path) -> Result<InspectReport> {
                             )],
                         });
                     }
-                    LockedPackageState {
+                    Ok(LockedPackageState {
                         org: package.org.clone(),
-                        name: package.name.clone(),
+                        name: package.wire_name().into_owned(),
                         version: package.version.clone(),
                         sha256: package.sha256.clone(),
                         store_present: store_root
                             .as_ref()
                             .map(|home| home.join(store_entry_rel(&package.sha256)).is_dir()),
                         materialized,
-                    }
+                    })
                 })
-                .collect::<Vec<_>>()
+                .collect::<Result<Vec<_>>>()
         })
+        .transpose()?
         .unwrap_or_default();
 
     let interop = InteropInspection {
@@ -428,7 +425,7 @@ fn inspect_project(root: &Path) -> Result<InspectReport> {
 
     let identity = manifest.as_ref().map(|manifest| PackageIdentity {
         org: manifest.package.org.clone(),
-        name: manifest.package.name.clone(),
+        name: manifest.package.wire_name().into_owned(),
         version: manifest.package.version.clone(),
     });
     let workspace_members = manifest.as_ref().map(workspace_members).unwrap_or_default();
@@ -693,7 +690,18 @@ fn read_bounded_json(path: &Path) -> Result<serde_json::Value> {
 }
 
 fn read_manifest(path: &Path, root: &Path, diagnostics: &mut Vec<Diagnostic>) -> Option<Manifest> {
-    match fs::read_to_string(path) {
+    let text = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match crate::atto_manifest::project_text(root) {
+                Ok(Some(text)) => Ok(text),
+                Ok(None) => Err(error),
+                // Reported as an invalid manifest, because this never parses.
+                Err(_) => Ok(String::new()),
+            }
+        }
+        text => text,
+    };
+    match text {
         Ok(text) => match Manifest::parse(&text) {
             Ok(manifest) => Some(manifest),
             Err(_) => {

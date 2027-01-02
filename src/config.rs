@@ -28,7 +28,7 @@ fn select_default_zed_home(user_home: &Path) -> PathBuf {
     }
 }
 
-fn default_zed_home() -> Result<PathBuf> {
+pub(crate) fn default_zed_home() -> Result<PathBuf> {
     let user_home =
         dirs::home_dir().context("could not determine home directory; set ZED_PKG_HOME")?;
     Ok(select_default_zed_home(&user_home))
@@ -72,7 +72,9 @@ impl Config {
                 .context("could not determine current directory")?
                 .join(configured_home)
         };
-        let registry = globals.registry.trim_end_matches('/').to_string();
+        let registry = crate::registry::canonical_registry_url(&globals.registry)
+            .trim_end_matches('/')
+            .to_string();
         let auth_url = globals
             .auth_url
             .clone()
@@ -116,10 +118,12 @@ impl Config {
                 FallbackPolicy::ArtifactsOnly
             },
         };
+        crate::project_code::configure(&cfg.home, globals.allow_project_code);
         crate::source_fallback::apply_cli_overrides(
             globals.r2_public_base.clone(),
             globals.r2_public_key.clone(),
             globals.source_fallback,
+            globals.allow_unverified_github,
         );
         Ok(cfg)
     }
@@ -285,9 +289,26 @@ impl Credentials {
     }
 
     pub fn token_for(&self, registry: &str) -> Option<String> {
-        self.registries
-            .get(registry.trim_end_matches('/'))
-            .map(|r| r.token.clone())
+        let saved = |key: &str| self.registries.get(key).map(|r| r.token.clone());
+        saved(registry.trim_end_matches('/')).or_else(|| {
+            // Tokens for the public registry used to be saved under this address.
+            crate::registry::is_public_registry(registry)
+                .then(|| saved(crate::registry::WEBSITE_URL))
+                .flatten()
+        })
+    }
+
+    /// The same credentials with this token for the registry.
+    #[must_use]
+    pub fn with_token(self, registry: &str, token: String) -> Self {
+        let key = registry.trim_end_matches('/').to_string();
+        Self {
+            registries: self
+                .registries
+                .into_iter()
+                .chain([(key, RegistryCredentials { token })])
+                .collect(),
+        }
     }
 
     pub fn set_token(&mut self, registry: &str, token: String) {
@@ -482,13 +503,45 @@ pub fn read_manifest(project: &Path) -> Result<Manifest> {
         Manifest::parse(&text)
             .with_context(|| format!("invalid in-memory manifest for {}", project.display()))?
     } else {
-        let path = project.join(MANIFEST_FILE);
-        let text = fs::read_to_string(&path)
-            .with_context(|| format!("no {MANIFEST_FILE} found in {}", project.display()))?;
-        Manifest::parse(&text).with_context(|| format!("invalid manifest {}", path.display()))?
+        let text = manifest_text(project)?;
+        Manifest::parse(&text)
+            .with_context(|| format!("invalid manifest in {}", project.display()))?
     };
     apply_resolved_requirements(&normalized, &mut manifest);
     Ok(manifest)
+}
+
+/// The text of `.zpkg.toml`, or of the folder's Atto manifests as one Zed
+/// manifest.
+pub(crate) fn manifest_text(project: &Path) -> Result<String> {
+    let path = project.join(MANIFEST_FILE);
+    match fs::read_to_string(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::atto_manifest::project_text(project)?
+                .with_context(|| format!("no {MANIFEST_FILE} found in {}", project.display()))
+        }
+        text => text.with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// The manifest as it is published. It differs from [`read_manifest`] for Atto
+/// projects only: there an install also takes what is used by path.
+pub(crate) fn read_publish_manifest(project: &Path) -> Result<Manifest> {
+    match crate::atto_manifest::publish_text(project)? {
+        Some(text) => Manifest::parse(&text)
+            .with_context(|| format!("invalid manifest in {}", project.display())),
+        None => read_manifest(project),
+    }
+}
+
+/// The manifest of a package that is used from its own folder, and not from the
+/// registry. Of several Atto packages in that folder, it is the library.
+pub(crate) fn read_dependency_manifest(directory: &Path) -> Result<Manifest> {
+    match crate::atto_manifest::library_text(directory)? {
+        Some(text) => Manifest::parse(&text)
+            .with_context(|| format!("invalid manifest in {}", directory.display())),
+        None => read_manifest(directory),
+    }
 }
 
 pub fn write_manifest(project: &Path, manifest: &Manifest) -> Result<()> {
@@ -673,6 +726,8 @@ url = "https://localhost/manifestless/consumer"
             r2_public_base: None,
             r2_public_key: None,
             source_fallback: true,
+            allow_unverified_github: false,
+            allow_project_code: None,
             local_path_map: None,
             local_link_policy: None,
             local_ephemeral: false,
@@ -715,7 +770,7 @@ url = "https://localhost/manifestless/consumer"
         creds.set_token("https://reg.example.com/", "tok-a".to_string());
         creds.save(home.path()).unwrap();
 
-        let loaded = Credentials::load(home.path()).unwrap();
+        let mut loaded = Credentials::load(home.path()).unwrap();
         assert_eq!(
             loaded.token_for("https://reg.example.com").as_deref(),
             Some("tok-a")
@@ -725,6 +780,20 @@ url = "https://localhost/manifestless/consumer"
             Some("tok-a")
         );
         assert_eq!(loaded.token_for("https://other.example.com"), None);
+
+        // Saved before the public registry had an address of its own.
+        assert_eq!(loaded.token_for("https://registry.zpkg.net"), None);
+        loaded.set_token("https://zpkg.net", "old".into());
+        assert_eq!(
+            loaded.token_for("https://registry.zpkg.net").as_deref(),
+            Some("old")
+        );
+        assert_eq!(loaded.token_for("https://other.example.com"), None);
+        loaded.set_token("https://registry.zpkg.net", "new".into());
+        assert_eq!(
+            loaded.token_for("https://registry.zpkg.net").as_deref(),
+            Some("new")
+        );
     }
 
     #[test]

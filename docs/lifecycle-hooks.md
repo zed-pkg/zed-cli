@@ -88,4 +88,13 @@ Every hook runs from the canonical project root with:
 
 A failing pre-hook prevents the operation. A post-hook runs only after a successful operation; if it fails, Zed returns an error even though the operation has completed. Recursive invocation of the same phase is skipped. Set `ZED_SKIP_LIFECYCLE=1` for an explicit emergency bypass.
 
-Project lifecycle hooks are trusted code from the checked-out root repository. CI should execute them only from reviewed commits and should not expose write-scoped secrets to untrusted pull requests. `ZED_SKIP_LIFECYCLE` bypasses only these root-project phases; it does not weaken dependency install-hook consent or native-dependency permission checks.
+## Consent
+
+Hooks and the `conformance/` checker are the project's own code, and a fresh clone is somebody else's project. Before running any of it, zed lists what would run and asks. One answer covers the project folder. Zed asks again when a hook, a `[lifecycle]` command or a file under `conformance/` changes. It does not track other scripts that a hook calls, so read those too.
+
+Answers are kept in `project-code-approvals.json` in the zed home, never in the project.
+
+- Without a terminal, which includes CI, zed stops and lists the code. Pass `--allow-project-code` (`ZED_PKG_ALLOW_PROJECT_CODE=true`) to allow it.
+- `--allow-project-code=false` never runs it.
+
+CI should execute them only from reviewed commits and should not expose write-scoped secrets to untrusted pull requests. `ZED_SKIP_LIFECYCLE` bypasses only these root-project phases; it does not weaken dependency install-hook consent or native-dependency permission checks.

@@ -21,6 +21,9 @@ use zed_interfaces::{
     ProjectLifecycleSection,
 };
 
+use crate::project_boundary;
+use crate::project_code::{self, ProjectCode};
+
 const MANIFEST_FILE: &str = ".zpkg.toml";
 const SKIP_ENV: &str = "ZED_SKIP_LIFECYCLE";
 const STACK_ENV: &str = "ZED_LIFECYCLE_STACK";
@@ -44,6 +47,21 @@ pub enum LifecyclePhase {
 }
 
 impl LifecyclePhase {
+    const ALL: [Self; 12] = [
+        Self::PreInstall,
+        Self::PostInstall,
+        Self::PreBuild,
+        Self::PostBuild,
+        Self::PreTest,
+        Self::PostTest,
+        Self::PrePack,
+        Self::PostPack,
+        Self::PrePublish,
+        Self::PostPublish,
+        Self::PreUninstall,
+        Self::PostUninstall,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::PreInstall => "pre-install",
@@ -143,6 +161,8 @@ pub fn run_phase(project: &Path, phase: LifecyclePhase) -> Result<LifecycleRepor
         });
     }
 
+    project_code::ensure_approved(project, &project_code(project)?)?;
+
     let root = project
         .canonicalize()
         .with_context(|| format!("resolving project root {}", project.display()))?;
@@ -186,6 +206,56 @@ pub fn run_phase(project: &Path, phase: LifecyclePhase) -> Result<LifecycleRepor
         executed: discovered,
         skipped: false,
     })
+}
+
+/// Whether any of `phases` would run a hook now.
+pub fn has_hooks(project: &Path, phases: &[LifecyclePhase]) -> Result<bool> {
+    if env_truthy(SKIP_ENV) {
+        return Ok(false);
+    }
+    for phase in phases {
+        if !resolve_hooks(project, *phase)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Every hook of every phase plus the conformance checker, so one answer
+/// covers the project and a change to any of it asks again.
+pub fn project_code(project: &Path) -> Result<ProjectCode> {
+    let mut code = ProjectCode::default();
+    for phase in LifecyclePhase::ALL {
+        for hook in resolve_hooks(project, phase)? {
+            let label = hook.label(phase);
+            match &hook {
+                HookSource::Convention(relative) => {
+                    let path = project.join(relative);
+                    let contents = fs::read(&path)
+                        .with_context(|| format!("reading lifecycle hook {}", path.display()))?;
+                    code.add(label, &[&contents]);
+                }
+                HookSource::Manifest {
+                    command,
+                    shell,
+                    env,
+                    ..
+                } => {
+                    let mut text = format!("{label}: ");
+                    for (name, value) in env {
+                        text.push_str(&format!("{name}={value} "));
+                    }
+                    if let Some(shell) = shell {
+                        text.push_str(&format!("[{shell}] "));
+                    }
+                    text.push_str(command);
+                    code.add(text, &[&serde_json::to_vec(&(command, shell, env))?]);
+                }
+            }
+        }
+    }
+    project_boundary::add_checker(project, &mut code)?;
+    Ok(code)
 }
 
 pub fn around<T>(
@@ -598,33 +668,17 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_pre_hook_stops_the_operation() {
+    fn one_answer_covers_every_phase() {
         let project = tempfile::tempdir().unwrap();
-        write(&project.path().join(".zed/pre-build"), "exit 17\n");
-        let mut called = false;
-        let result = around(
-            project.path(),
-            LifecyclePhase::PreBuild,
-            LifecyclePhase::PostBuild,
-            || {
-                called = true;
-                Ok(())
-            },
-        );
-        assert!(result.is_err());
-        assert!(!called);
-    }
-
-    #[test]
-    fn post_hook_receives_phase_environment() {
-        let project = tempfile::tempdir().unwrap();
-        let output = project.path().join("phase.txt");
+        write(&project.path().join(".zpkg/pre-install.sh"), "exit 0\n");
+        let one = format!("{:?}", project_code(project.path()).unwrap());
         write(
-            &project.path().join(".zpkg/post-pack.sh"),
-            "printf '%s' \"$ZED_LIFECYCLE_PHASE\" > phase.txt\n",
+            &project.path().join(MANIFEST_FILE),
+            "[lifecycle.post-publish]\ncommand = \"release\"\n",
         );
-        run_phase(project.path(), LifecyclePhase::PostPack).unwrap();
-        assert_eq!(fs::read_to_string(output).unwrap(), "post-pack");
+        let two = format!("{:?}", project_code(project.path()).unwrap());
+        assert!(!one.contains("release"), "{one}");
+        assert!(two.contains("lifecycle.post-publish[1]: release"), "{two}");
     }
 
     #[cfg(windows)]

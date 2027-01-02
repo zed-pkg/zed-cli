@@ -15,6 +15,8 @@
 //! replacing Zed directory-derived keys with the native package identities from
 //! each dependency's `pubspec.yaml`. The hook is a no-op for every other
 //! adapter and is shared by normal and manifestless frozen installs.
+//!
+//! `.atto.lock` names the digest of the final `.zpkg.lock`, so it comes last.
 
 use std::path::Path;
 
@@ -45,7 +47,7 @@ pub use implementation::{
     InstallOutcome, InstallPermissions, WorkspaceInfo, build_publish_meta, cache_clean, find, gc,
     login, org_audit, org_claim, split_key, store_prune, store_status, yank,
 };
-pub(crate) use implementation::{build_cmd, run};
+pub(crate) use implementation::{build_cmd, declared_folders, run};
 
 pub(crate) use implementation::{
     detect_adapter, detect_native_manifest_target, detect_structure_target, detect_target,
@@ -238,7 +240,11 @@ fn warn_publish_ignore_sources(project: &Path, manifest: &Manifest) -> Result<()
 }
 
 fn with_pack_guard<T>(project: &Path, action: impl FnOnce() -> Result<T>) -> Result<T> {
-    let manifest = config::read_manifest(project)?;
+    let manifest = config::read_publish_manifest(project)?;
+    let namespaces = crate::atto_manifest::public_namespaces(project)?;
+    if !namespaces.is_empty() {
+        println!("public namespaces: {}", namespaces.join(", "));
+    }
     warn_publish_ignore_sources(project, &manifest)?;
     let manifest = crate::pack_guard::harden_manifest(manifest);
     let manifest = crate::pack_inputs::harden_manifest(manifest);
@@ -377,6 +383,7 @@ pub(crate) fn install_with_permissions(
         crate::dart_wiring::rewrite_if_present(project)
             .context("finalizing Dart package-manager wiring")?;
         git_lock.finish(project).context(GitLockFinalizeError)?;
+        crate::atto_lock::refresh(project, frozen).context("writing .atto.lock")?;
         Ok(outcome)
     })
 }
@@ -413,7 +420,8 @@ pub(crate) fn install_frozen_lock_only_with_permissions(
 
 pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Result<()> {
     crate::project_lock::with_lock(project, "uninstall Zed dependency graph", || {
-        implementation::uninstall(project, cfg, specs)
+        implementation::uninstall(project, cfg, specs)?;
+        crate::atto_lock::remove_uninstalled(project)
     })
 }
 

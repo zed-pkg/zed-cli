@@ -19,7 +19,7 @@ use zed_interfaces::version::Requirement;
 
 const DESCRIPTOR_LIMIT_BYTES: u64 = 8 * 1024 * 1024;
 const REPORT_VERSION: u32 = 1;
-const INTERFACE_REVISION: &str = "0c2ffa7be791a44c8aa2a69ab4b1ea87aab4729c";
+const INTERFACE_REVISION: &str = "f76ec6dc607bb16d517a444538bd848909211a5a";
 const TRANSITIVE_LIMIT: &str = "not-verifiable-in-lockfile-v1-without-dependency-edges";
 const MANIFEST_SCHEMA: &str = include_str!("../schemas/zed-interfaces/manifest.json");
 const LOCKFILE_SCHEMA: &str = include_str!("../schemas/zed-interfaces/lockfile.json");
@@ -199,7 +199,7 @@ fn validate(
                     "incomplete lock state: direct {kind} `{package}` ({requested}) has no canonical or Git-submodule lock entry"
                 )
             })?;
-            if !Requirement::parse(requested).matches(&locked.version) {
+            if !crate::versions::satisfies(package, requested, &locked.version) {
                 bail!(
                     "direct {kind} `{package}` requires `{requested}`, but {} pins `{}`",
                     locked.authority,

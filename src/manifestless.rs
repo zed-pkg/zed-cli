@@ -25,6 +25,7 @@ use zed_interfaces::version::{self, VersionScheme};
 use crate::cli::{Adapter, InstallMode};
 use crate::config::{self, Config};
 use crate::local_registry::{self, LocalRegistryMode};
+use crate::names::Named;
 use crate::ops;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +131,10 @@ pub fn install_with_permissions(
 
     if selection.has_manifest {
         if !specs.is_empty() {
+            crate::atto_manifest::refuse_edit(
+                &selection.root,
+                "add the package to [dependencies] and run `zed install`",
+            )?;
             bail!(
                 "package operands on `zed install` are only supported when no {MANIFEST_FILE} exists; use `zed add <org>/<name>[@requirement]` to persist a dependency in this project"
             );
@@ -269,21 +274,15 @@ fn resolve_requested_specs(
                 local_registry::requirement_for_unversioned_only(cfg, key)?
             }
             None => {
-                let (org, name) = key
-                    .split_once('/')
-                    .expect("validated dependency key contains a slash");
+                let (org, name) = crate::names::parse(key)?;
                 let package = registry
                     .as_ref()
                     .expect("registry exists when an unversioned spec exists")
-                    .get_package(org, name)?;
+                    .get_package(org, &name)?;
                 let latest = package
                     .latest
                     .with_context(|| format!("{key} has no published versions"))?;
-                if version::parse_version(&latest).is_some() {
-                    format!("^{latest}")
-                } else {
-                    latest
-                }
+                crate::versions::requirement_for_latest(key, &latest)
             }
         };
         dependencies.insert(key.clone(), requirement);
@@ -292,29 +291,8 @@ fn resolve_requested_specs(
 }
 
 fn split_dependency_spec(spec: &str) -> Result<(String, Option<String>)> {
-    let trimmed = spec.trim();
-    if trimmed.is_empty() {
-        bail!("dependency spec cannot be empty");
-    }
-    let (key, requirement) = match trimmed.rsplit_once('@') {
-        Some((key, requirement)) if key.contains('/') => {
-            if requirement.trim().is_empty() {
-                bail!("empty requirement in package spec `{spec}`");
-            }
-            (key, Some(requirement.trim().to_string()))
-        }
-        _ => (trimmed, None),
-    };
-    let (org, name) = key
-        .split_once('/')
-        .filter(|(org, name)| !org.is_empty() && !name.is_empty())
-        .with_context(|| {
-            format!("invalid package spec `{spec}` (expected org/name[@requirement])")
-        })?;
-    if name.contains('/') {
-        bail!("invalid package spec `{spec}` (expected exactly org/name[@requirement])");
-    }
-    Ok((format!("{org}/{name}"), requirement))
+    let (key, requirement) = crate::names::parse_spec(spec)?;
+    Ok((key.to_string(), requirement.map(str::to_string)))
 }
 
 fn display_requirement(requirement: Option<&str>) -> &str {
@@ -336,12 +314,7 @@ fn dependencies_from_lock(project: &Path) -> Result<BTreeMap<String, String>> {
     Ok(lock
         .packages
         .iter()
-        .map(|package| {
-            (
-                format!("{}/{}", package.org, package.name),
-                package.version.clone(),
-            )
-        })
+        .map(|package| (package.key(), package.version.clone()))
         .collect())
 }
 
@@ -355,6 +328,7 @@ fn synthetic_manifest(project: &Path, dependencies: BTreeMap<String, String>) ->
     Manifest {
         package: PackageSection {
             org: "zed-manifestless".to_string(),
+            project: None,
             name: name.clone(),
             version: "0.0.0".to_string(),
             version_scheme: VersionScheme::Semver,
@@ -370,6 +344,7 @@ fn synthetic_manifest(project: &Path, dependencies: BTreeMap<String, String>) ->
             language: Default::default(),
             ecosystem: Default::default(),
             artifacts: Default::default(),
+            kind: None,
         },
         workspace: None,
         dependencies,
@@ -387,6 +362,7 @@ fn synthetic_manifest(project: &Path, dependencies: BTreeMap<String, String>) ->
         targets: Default::default(),
         signing: Default::default(),
         mirrors: Vec::new(),
+        tool_dependencies: BTreeMap::new(),
     }
 }
 
@@ -435,7 +411,7 @@ fn select_project(requested: &Path) -> ProjectSelection {
 fn manifest_ancestor(start: &Path) -> Option<PathBuf> {
     let mut current = Some(start);
     while let Some(dir) = current {
-        if dir.join(MANIFEST_FILE).is_file() {
+        if crate::atto_manifest::has_manifest(dir) {
             return Some(dir.to_path_buf());
         }
         current = dir.parent();

@@ -28,6 +28,7 @@ use zed_interfaces::registry::{PublishMeta, PublishResponse, VersionMetadata};
 
 use crate::config::{Config, read_manifest};
 use crate::interactive;
+use crate::names::Named;
 use crate::pack::{PackResult, sha256_file};
 
 const DEFAULT_MAX_BINARY_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;

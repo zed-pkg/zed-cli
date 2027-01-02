@@ -20,6 +20,7 @@ use crate::cli::{Adapter, InstallMode};
 use crate::config::Config;
 use crate::lifecycle::{self, LifecyclePhase};
 use crate::project_boundary::{self, BoundaryMode};
+use crate::project_code;
 
 #[path = "ops_entry.rs"]
 mod core;
@@ -30,8 +31,8 @@ pub use core::{
 };
 
 pub(crate) use core::{
-    GitLockFinalizeError, detect_adapter, detect_native_manifest_target, detect_structure_target,
-    detect_target,
+    GitLockFinalizeError, declared_folders, detect_adapter, detect_native_manifest_target,
+    detect_structure_target, detect_target,
 };
 
 #[cfg(test)]
@@ -45,10 +46,31 @@ fn around_with_boundaries<T>(
     post_mode: BoundaryMode,
     operation: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    project_boundary::check(project, pre_mode)?;
+    // Ask before anything runs or changes, not halfway through.
+    let boundary = project_boundary::check(project, BoundaryMode::Structural)?;
+    let runs_checker = boundary.enabled && [pre_mode, post_mode].contains(&BoundaryMode::Execute);
+    if runs_checker || lifecycle::has_hooks(project, &[pre, post])? {
+        approve(project)?;
+    }
+    checked_boundary(project, pre_mode)?;
     let value = lifecycle::around(project, pre, post, operation)?;
-    project_boundary::check(project, post_mode)?;
+    checked_boundary(project, post_mode)?;
     Ok(value)
+}
+
+fn approve(project: &Path) -> Result<()> {
+    project_code::ensure_approved(project, &lifecycle::project_code(project)?)
+}
+
+/// The operation itself may have changed the checker, so look again.
+fn checked_boundary(project: &Path, mode: BoundaryMode) -> Result<()> {
+    if mode == BoundaryMode::Execute
+        && project_boundary::check(project, BoundaryMode::Structural)?.enabled
+    {
+        approve(project)?;
+    }
+    project_boundary::check(project, mode)?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -94,7 +116,7 @@ pub fn run(project: &Path, command: &str, args: &[String]) -> Result<i32> {
         return Ok(code);
     }
     lifecycle::run_phase(project, LifecyclePhase::PostTest)?;
-    project_boundary::check(project, BoundaryMode::Execute)?;
+    checked_boundary(project, BoundaryMode::Execute)?;
     Ok(code)
 }
 

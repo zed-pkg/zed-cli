@@ -1,8 +1,11 @@
 //! Read-only bridge from Zed's installed package index to AttoLang imports.
 //!
-//! Project search paths for consumers supporting ATTO_PATHS or ORES_PATHS.
+//! Prints a value for ATTO_PATH, or for the legacy ORES_PATHS.
 //! Zed is the artifact/lock authority; this module only exports paths that
 //! Zed already materialized, without running a compiler or modifying state.
+
+mod admitted;
+pub mod layers;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -11,6 +14,10 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use zed_interfaces::other_registry::OTHER_REGISTRIES;
+use zed_interfaces::package_name::PackageName;
+
+use crate::config::Config;
 
 // This file is a local install index, not a bulk data transport. Bound the
 // read before parsing so malformed or tampered indexes cannot exhaust memory.
@@ -32,13 +39,16 @@ struct IndexedPackage {
 }
 
 /// Return deterministic, invocation-directory-relative import roots suitable
-/// for joining with the host OS path separator in ATTO_PATHS. Nothing is written or executed.
+/// for joining with the host OS path separator. ATTO_PATH takes absolute ones. Nothing is written or executed.
 ///
 /// Native AttoLang packages use .atto.pkg.toml; .ores.pkg.toml is accepted
 /// as an exclusive legacy marker. Ambiguous, nonregular and symlink markers
 /// fail closed before any path projection. Both AttoLang index spellings are
 /// accepted but neither can override the required native source marker.
-pub fn installed_paths(cwd: &Path) -> Result<Vec<String>> {
+///
+/// The index alone proves nothing: each folder must also be the locked
+/// artifact, or a local folder that the project or the user named.
+pub fn installed_paths(cfg: &Config, cwd: &Path) -> Result<Vec<String>> {
     let root = find_project_root(cwd)?;
     let index_path = root.join(".zed").join("paths.json");
     let meta = fs::symlink_metadata(&index_path)
@@ -76,34 +86,34 @@ pub fn installed_paths(cwd: &Path) -> Result<Vec<String>> {
         from_cwd.push("..");
     }
 
+    let mut admitted = None;
     let mut selected = BTreeSet::new();
     let mut seen_packages = BTreeSet::new();
     for package in index.packages {
-        let (org, name) = package
-            .package
-            .split_once('/')
-            .filter(|(org, name)| valid_segment(org) && valid_segment(name))
+        // A package of another registry is never an AttoLang package, whatever
+        // files it has.
+        if is_from_other_registry(&package.package) {
+            continue;
+        }
+        let slot = module_slot(&package.package)
             .with_context(|| format!("invalid indexed package name {:?}", package.package))?;
+        let shown = &package.package;
         if package.version.is_empty() {
-            bail!("indexed package {}/{} has an empty version", org, name);
+            bail!("indexed package {shown} has an empty version");
         }
         // There can be exactly one immutable resolved package per org/name
         // slot. Do not silently deduplicate a poisoned index: duplicate
         // identities can hide conflicting versions or mismatched metadata.
         if !seen_packages.insert(package.package.clone()) {
             bail!(
-                "duplicate indexed package {}/{}; refusing ambiguous import paths (run zed install --frozen)",
-                org,
-                name
+                "duplicate indexed package {shown}; refusing ambiguous import paths (run zed install --frozen)"
             );
         }
         let relative = checked_relative(&package.path)?;
-        let expected = modules.join(org).join(name);
+        let expected = modules.join(slot);
         if relative != expected {
             bail!(
-                "indexed package {}/{} has a path outside its module slot: {}",
-                org,
-                name,
+                "indexed package {shown} has a path outside its module slot: {}",
                 package.path
             );
         }
@@ -115,19 +125,22 @@ pub fn installed_paths(cwd: &Path) -> Result<Vec<String>> {
         }
         if !native_marker {
             bail!(
-                "AttoLang package {}/{} is missing .atto.pkg.toml or legacy .ores.pkg.toml; refusing import root",
-                org,
-                name
+                "AttoLang package {shown} is missing .atto.pkg.toml or legacy .ores.pkg.toml; refusing import root"
             );
         }
         if !absolute.is_dir() {
             bail!(
-                "AttoLang package {}/{} is not installed at {}; run zed install --frozen",
-                org,
-                name,
+                "AttoLang package {shown} is not installed at {}; run zed install --frozen",
                 absolute.display()
             );
         }
+        if admitted.is_none() {
+            admitted = Some(admitted::Admitted::read(cfg, &root)?);
+        }
+        if let Some(admitted) = &admitted {
+            admitted.check(shown, &package.version, &absolute)?;
+        }
+        crate::atto_manifest::check_name(&absolute, shown)?;
         let path = from_cwd.join(&relative);
         selected.insert(path.to_string_lossy().replace('\\', "/"));
     }
@@ -138,6 +151,21 @@ pub fn installed_paths(cwd: &Path) -> Result<Vec<String>> {
         );
     }
     Ok(selected.into_iter().collect())
+}
+
+/// Resolve one of the `installed_paths` without following the links in the
+/// modules folder, so the result names the project and not a store entry.
+pub fn absolute_path(cwd: &Path, relative: &str) -> PathBuf {
+    let mut folder = cwd.to_path_buf();
+    for part in Path::new(relative).components() {
+        match part {
+            Component::ParentDir => {
+                folder.pop();
+            }
+            part => folder.push(part),
+        }
+    }
+    folder
 }
 
 /// A native marker is compiler-owned source identity. Never allow a Zed index
@@ -188,6 +216,23 @@ fn find_project_root(cwd: &Path) -> Result<PathBuf> {
         "no AttoLang/Zed project root found above {}; expected .atto.pkg.toml, .ores.pkg.toml or .zpkg.toml",
         cwd.display()
     )
+}
+
+fn is_from_other_registry(name: &str) -> bool {
+    name.split_once('/')
+        .is_some_and(|(registry, _)| OTHER_REGISTRIES.contains(&registry))
+}
+
+/// The folder of a package below the modules folder: `acme/http` for the older
+/// two-level name `acme/http`, `acme/net.http` for `@acme.net.http`, and
+/// `com.acme/net.http` for `com.acme.net.http`.
+pub(crate) fn module_slot(name: &str) -> Option<PathBuf> {
+    if !name.contains('/') {
+        let name = PackageName::parse(name).ok()?;
+        return Some(Path::new(name.org()).join(format!("{}.{}", name.project(), name.package())));
+    }
+    let (org, name) = name.split_once('/')?;
+    (valid_segment(org) && valid_segment(name)).then(|| Path::new(org).join(name))
 }
 
 fn valid_segment(value: &str) -> bool {

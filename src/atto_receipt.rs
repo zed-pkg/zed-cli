@@ -4,6 +4,7 @@
 //! This authenticates the frozen plan before registry package materialization.
 //! Store integrity and lifecycle code remain separate trust boundaries.
 
+use anyhow::Result as Checked;
 use std::{
     fs,
     path::Path,
@@ -13,7 +14,7 @@ use std::{
 pub(super) const POLICY: Option<&str> = option_env!("ZED_ATTO_RECEIPT_DIR");
 // Re-read the exact archive selected by the verified plan, never an archive
 // discovered through the cache. Only the two-file C projection is supported.
-pub(super) fn tree(policy: &Path, key: &str, digest: &str, root: &Path) -> anyhow::Result<()> {
+pub(super) fn tree(policy: &Path, key: &str, digest: &str, root: &Path) -> Checked<()> {
     use anyhow::{Context, ensure};
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -128,7 +129,7 @@ fn accepted(output: &Output, nodes: usize) -> bool {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     #[test]
-    fn compares_cache_and_copy_against_pinned_archive() -> anyhow::Result<()> {
+    fn compares_cache_and_copy_against_pinned_archive() -> super::Checked<()> {
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir()?;

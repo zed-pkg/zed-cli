@@ -277,6 +277,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -841,6 +860,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ignore"
+version = "0.4.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "484be5657551d7868d67587df967fb4fcbe9d266a761cc855aaa148fda0b3cc7"
+dependencies = [
+ "crossbeam-deque",
+ "globset",
+ "log",
+ "memchr",
+ "regex-automata",
+ "same-file",
+ "walkdir",
+ "winapi-util",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1019,7 +1054,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 [[package]]
 name = "ores-clis-core"
 version = "0.1.1"
-source = "git+https://github.com/ORESoftware/ores-clis-core.git?rev=611312407dfe2e0c40d5e21fa660f22b52d60c8c#611312407dfe2e0c40d5e21fa660f22b52d60c8c"
+source = "git+https://github.com/ORESoftware/ores-clis-core.git?rev=160f0161a58f63db0df72b0c0ab328cc27a301c7#160f0161a58f63db0df72b0c0ab328cc27a301c7"
 dependencies = [
  "ctrlc",
  "flate2",
@@ -1423,7 +1458,7 @@ checksum = "609c5606d9d357b26e4ee1a7a01beac396628d0fa01ebbade2a09cefb88e65af"
 dependencies = [
  "fastrand",
  "tempfile",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2308,7 +2343,7 @@ dependencies = [
 
 [[package]]
 name = "zed-cli"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -2321,11 +2356,13 @@ dependencies = [
  "fs2",
  "globset",
  "hex",
+ "ignore",
  "ores-clis-core",
  "rand_core 0.6.4",
  "reqwest",
  "rpassword",
  "rustix",
+ "self-replace",
  "semver",
  "serde",
  "serde_json",
@@ -2344,8 +2381,8 @@ dependencies = [
 
 [[package]]
 name = "zed-client"
-version = "0.1.0"
-source = "git+https://github.com/zed-pkg/zed-clients.git?rev=6a046b0a5e262c0c6a23851b810d7fe7eda251c4#6a046b0a5e262c0c6a23851b810d7fe7eda251c4"
+version = "0.1.1"
+source = "git+https://github.com/zed-pkg/zed-clients.git?rev=e39c0bfb330d06c10c2221a02a10de7d91034c69#e39c0bfb330d06c10c2221a02a10de7d91034c69"
 dependencies = [
  "hex",
  "percent-encoding",
@@ -2360,8 +2397,8 @@ dependencies = [
 
 [[package]]
 name = "zed-interfaces"
-version = "0.1.0"
-source = "git+https://github.com/zed-pkg/zed-interfaces.git?rev=0c2ffa7be791a44c8aa2a69ab4b1ea87aab4729c#0c2ffa7be791a44c8aa2a69ab4b1ea87aab4729c"
+version = "0.1.1"
+source = "git+https://github.com/zed-pkg/zed-interfaces.git?rev=f76ec6dc607bb16d517a444538bd848909211a5a#f76ec6dc607bb16d517a444538bd848909211a5a"
 dependencies = [
  "bs58",
  "hex",
@@ -2377,8 +2414,10 @@ dependencies = [
 [[package]]
 name = "zed-lib"
 version = "0.1.0"
-source = "git+https://github.com/zed-pkg/zed-lib-core.git?rev=4509f19e1d3242226f28f842f550085864582380#4509f19e1d3242226f28f842f550085864582380"
+source = "git+https://github.com/zed-pkg/zed-lib-core.git?rev=e2e977cb237bc554e049ae812ae6020ca7fa8485#e2e977cb237bc554e049ae812ae6020ca7fa8485"
 dependencies = [
+ "serde_json",
+ "sha2",
  "thiserror 2.0.20",
  "zed-interfaces",
 ]

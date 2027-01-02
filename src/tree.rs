@@ -19,6 +19,8 @@
 //! is data; [`render`] and [`explain`] are total functions over it; only
 //! [`snapshot_from_disk`] touches the filesystem.
 
+use crate::names::Named;
+use crate::native_artifact_source::is_other_registry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,22 +53,17 @@ impl PackageKey {
         // The version half of a spec is accepted and ignored: people type
         // `zed why acme/widget@1.2.0` out of habit from `npm explain`, and
         // refusing that is pedantry when the lock already fixes the version.
-        let without_version = spec.split_once('@').map_or(spec, |(head, _)| head);
-        let (org, name) = without_version
-            .split_once('/')
-            .ok_or_else(|| anyhow!("`{spec}` is not a package: expected `org/name`"))?;
-        if org.is_empty() || name.is_empty() {
-            bail!("`{spec}` is not a package: expected `org/name`");
-        }
+        let (key, _) = crate::names::parse_spec(spec)?;
+        let (org, name) = crate::names::parse(key)?;
         Ok(Self {
             org: org.to_owned(),
-            name: name.to_owned(),
+            name: name.into_owned(),
         })
     }
 
     #[must_use]
     pub fn coordinate(&self) -> String {
-        format!("{}/{}", self.org, self.name)
+        crate::names::join(&self.org, &self.name)
     }
 }
 
@@ -177,8 +174,7 @@ fn edges_from_manifest(manifest: &Manifest, include_build: bool) -> BTreeMap<Str
 /// The only impure function here. Everything it produces is plain data, so
 /// every view below is testable without a filesystem.
 pub fn snapshot_from_disk(project: &Path, include_build: bool) -> Result<DependencySnapshot> {
-    let manifest_path = project.join(MANIFEST_FILE);
-    let manifest_text = fs::read_to_string(&manifest_path)
+    let manifest_text = crate::config::manifest_text(project)
         .with_context(|| format!("`zed tree` needs {MANIFEST_FILE} in {}", project.display()))?;
     let manifest =
         Manifest::parse(&manifest_text).with_context(|| format!("invalid {MANIFEST_FILE}"))?;
@@ -210,9 +206,11 @@ pub fn snapshot_from_disk(project: &Path, include_build: bool) -> Result<Depende
     for package in &locked {
         let key = PackageKey {
             org: package.org.clone(),
-            name: package.name.clone(),
+            name: package.wire_name().into_owned(),
         };
-        let package_dir = modules_root.join(&package.org).join(&package.name);
+        let package_dir = modules_root
+            .join(&package.org)
+            .join(&*package.folder_name()?);
         let package_manifest = fs::read_to_string(package_dir.join(MANIFEST_FILE))
             .ok()
             .and_then(|text| Manifest::parse(&text).ok());
@@ -223,6 +221,10 @@ pub fn snapshot_from_disk(project: &Path, include_build: bool) -> Result<Depende
                 key,
                 version: Some(package.version.clone()),
                 edges: match &package_manifest {
+                    // zed installs these alone, whatever they contain.
+                    _ if materialized && is_other_registry(&package.org) => {
+                        Edges::Known(BTreeMap::new())
+                    }
                     Some(manifest) => Edges::Known(edges_from_manifest(manifest, include_build)),
                     None => Edges::Unknown,
                 },
@@ -232,10 +234,7 @@ pub fn snapshot_from_disk(project: &Path, include_build: bool) -> Result<Depende
     }
 
     Ok(DependencySnapshot {
-        root_label: format!(
-            "{}/{} {}",
-            manifest.package.org, manifest.package.name, manifest.package.version
-        ),
+        root_label: format!("{} {}", manifest.package.key(), manifest.package.version),
         root_edges: edges_from_manifest(&manifest, include_build),
         nodes,
     })

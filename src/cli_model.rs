@@ -27,6 +27,20 @@ pub fn command() -> Command {
 /// and completion generation.
 pub fn parse() -> Cli {
     let matches = command().get_matches();
+    // An inherited setting must never opt a project into arbitrary build code.
+    if let Some(args) = matches.subcommand_matches("install")
+        && args.contains_id("install_bin")
+        && ["install_bin", "ecosystem"]
+            .iter()
+            .any(|id| args.value_source(id) != Some(clap::parser::ValueSource::CommandLine))
+    {
+        command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "builds require explicit --ecosystem and --install-bin arguments",
+            )
+            .exit();
+    }
     Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
 }
 

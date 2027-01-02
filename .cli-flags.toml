@@ -209,6 +209,19 @@ type = "bool"
 default = "true"
 help = "Retry public R2 and GitHub when an HTTP registry is unreachable. Loopback and file:// registries stay hermetic."
 
+[flags.allow_unverified_github]
+env = "ZED_PKG_ALLOW_UNVERIFIED_GITHUB"
+aliases = ["allow-unverified-github"]
+type = "bool"
+default = "false"
+help = "While the registry is down, also accept unlocked packages with the version and hash GitHub reports."
+
+[flags.allow_project_code]
+env = "ZED_PKG_ALLOW_PROJECT_CODE"
+aliases = ["allow-project-code"]
+type = "bool"
+help = "Run the project's own hooks and conformance checker without asking; false never runs them."
+
 [flags.allow_ecosystem_mismatch]
 env = "ZED_PKG_ALLOW_ECOSYSTEM_MISMATCH"
 aliases = ["allow-ecosystem-mismatch"]
@@ -350,6 +363,40 @@ type = "bool"
 default = "false"
 help = "Read one password line from stdin."
 
+[flags.auth_scope]
+env = "ZED_PKG_AUTH_SCOPE"
+aliases = ["scope"]
+type = "string"
+default = "upload,yank"
+help = "What a token allowed in the browser may do."
+
+[flags.auth_days]
+env = "ZED_PKG_AUTH_DAYS"
+aliases = ["days"]
+type = "integer"
+default = "30"
+help = "Days until a token allowed in the browser ends."
+
+[flags.auth_site]
+env = "ZED_PKG_AUTH_SITE"
+aliases = ["site"]
+type = "string"
+help = "Website of the registry, for zed auth web."
+
+[flags.auth_no_browser]
+env = "ZED_PKG_AUTH_NO_BROWSER"
+aliases = ["no-browser"]
+type = "bool"
+default = "false"
+help = "Print the address and open no browser."
+
+[flags.auth_print_token]
+env = "ZED_PKG_AUTH_PRINT_TOKEN"
+aliases = ["print-token"]
+type = "bool"
+default = "false"
+help = "Print the token and save nothing."
+
 [flags.env_config]
 env = "ZED_PKG_ENV_CONFIG"
 aliases = ["config"]
@@ -412,6 +459,25 @@ help = "Remove a dependency."
 [commands.install]
 aliases = ["i"]
 help = "Install dependencies."
+
+[commands.install.flags.ecosystem]
+env = "ZED_PKG_INSTALL_ECOSYSTEM"
+aliases = ["ecosystem"]
+type = "string"
+help = "Use a locked npm, rust or go manifest, or select auto."
+
+[commands.install.flags.install_bin]
+env = "ZED_PKG_INSTALL_BIN"
+aliases = ["install-bin"]
+type = "string"
+help = "Build one trusted Rust or Go executable."
+
+[commands.install.flags.go_offline]
+env = "ZED_PKG_GO_OFFLINE"
+aliases = ["go-offline"]
+type = "bool"
+default = "false"
+help = "Use only verified cached Go archives."
 
 [commands.install.flags.npm]
 env = "ZED_PKG_NPM"
@@ -675,6 +741,16 @@ help = "Generate Bash or Zsh completion from the typed CLI model."
 [commands.build]
 help = "Run dependency build hooks."
 
+[commands.exec]
+help = "Execute an installed Rust or Go command in a trusted project."
+allow_unknown = true
+
+[commands.exec.flags.exec_ecosystem]
+env = "ZED_PKG_EXEC_ECOSYSTEM"
+aliases = ["ecosystem"]
+type = "string"
+help = "Disambiguate executable names with rust or go."
+
 [commands.run]
 help = "Run a dependency executable."
 allow_unknown = true
@@ -898,6 +974,12 @@ type = "bool"
 default = "false"
 help = "Legacy updater option; must remain gated by the hardened updater, not enabled by the flags contract."
 
+[commands.self-update.flags.rollback]
+env = "ZED_PKG_UPDATE_ROLLBACK"
+type = "bool"
+default = "false"
+help = "Put back the version of zed that the last update replaced."
+
 [commands.self-update.flags.force]
 env = "ZED_PKG_UPDATE_FORCE"
 aliases = ["force"]
@@ -940,6 +1022,9 @@ help = "Rotate authentication tokens."
 
 [commands.auth.commands.token]
 help = "Print the current access token."
+
+[commands.auth.commands.web]
+help = "Get a token that you allow in the browser."
 
 [commands.auth.commands.import-token]
 help = "Save a legacy opaque registry token."
@@ -1120,4 +1205,13 @@ env = "ZED_PKG_ATTOLANG_JSON"
 aliases = ["json"]
 type = "bool"
 default = "false"
-help = "Emit machine-readable ATTO_PATHS projection."
+help = "Emit machine-readable ATTO_PATH projection."
+
+[commands.attolang.commands.layers]
+help = "Plan Atto built-in library sources from the v1 inventory."
+
+[commands.attolang.commands.layers.flags.profile]
+env = "ZED_PKG_ATTOLANG_PROFILE"
+aliases = ["profile"]
+type = "string"
+help = "Select core, alloc, std, actor, alloc+actor or std+actor."

@@ -1,43 +1,9 @@
 use zed_interfaces::registry::{PackageMetadata, VersionMetadata};
 use zed_interfaces::vcs::Vcs;
 
+use super::tests::{manifest_text, test_config};
 use super::*;
 use crate::pack::pack;
-
-fn test_config(registry: &Path, home: &Path) -> Config {
-    Config {
-        registry: format!("file://{}", registry.display()),
-        home: home.to_path_buf(),
-        token: None,
-        auth_url: "http://127.0.0.1/unused".to_owned(),
-        supabase_url: None,
-        supabase_key: None,
-        interactive: false,
-        mirrors: Vec::new(),
-        fallback: crate::mirrored_registry::FallbackPolicy::Disabled,
-    }
-}
-
-fn manifest_text(org: &str, name: &str, version: &str, dependencies: &[(&str, &str)]) -> String {
-    let mut text = format!(
-        r#"[package]
-org = "{org}"
-name = "{name}"
-version = "{version}"
-
-[package.repository]
-vcs = "git"
-url = "https://example.invalid/{org}/{name}"
-"#,
-    );
-    if !dependencies.is_empty() {
-        text.push_str("\n[dependencies]\n");
-        for (key, requirement) in dependencies {
-            text.push_str(&format!("\"{key}\" = \"{requirement}\"\n"));
-        }
-    }
-    text
-}
 
 fn fixture_suffix(version: &str) -> String {
     version
@@ -67,7 +33,10 @@ fn publish_version(
     fs::write(source.join(MANIFEST_FILE), &manifest_text).unwrap();
     fs::write(
         source.join("payload.txt"),
-        format!("{org}/{name}@{version}\n"),
+        format!(
+            "{package}@{version}\n",
+            package = crate::names::join(org, name)
+        ),
     )
     .unwrap();
     let manifest = Manifest::parse(&manifest_text).unwrap();
@@ -90,6 +59,7 @@ fn publish_version(
     fs::create_dir_all(package_dir.join("versions")).unwrap();
     let version_metadata = VersionMetadata {
         org: org.to_owned(),
+        project: None,
         name: name.to_owned(),
         version: version.to_owned(),
         sha256: packed.sha256.clone(),
@@ -102,6 +72,8 @@ fn publish_version(
         yanked: false,
         mirrors: Vec::new(),
         signatures: Vec::new(),
+        registry_received_at: None,
+        owner_id: None,
     };
     fs::write(
         package_dir.join("versions").join(format!("{version}.json")),
@@ -115,6 +87,7 @@ fn publish_version(
         .and_then(|text| serde_json::from_str::<PackageMetadata>(&text).ok())
         .unwrap_or_else(|| PackageMetadata {
             org: org.to_owned(),
+            project: None,
             name: name.to_owned(),
             description: Some(format!("fixture {name}")),
             vcs: Vcs::Git,
@@ -331,9 +304,8 @@ fn divergent_version_cycle_fails_fast_with_version_qualified_paths() {
         "{message}"
     );
     assert!(
-        message.contains(
-            "`=2.0.0` via consumer/app@0.1.0 -> test/a@1.0.0 -> test/b@1.0.0 -> test/a"
-        ),
+        message
+            .contains("`=2.0.0` via consumer/app@0.1.0 -> test/a@1.0.0 -> test/b@1.0.0 -> test/a"),
         "{message}"
     );
     assert!(

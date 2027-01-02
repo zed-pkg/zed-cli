@@ -19,6 +19,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: zed
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -48,6 +49,7 @@ jobs:
           rustc "${flags[@]}" formal/experiments/verify_zed_v0.rs -o "$work/policy/verify-zed-both"
           "$work/policy/verify-zed-both" "$work/policy" "$work/policy/proof.apb" 7 wasm32-shared-class-loan-v1
       - name: Restore verified graph and reject changed indirect inputs
+        working-directory: zed
         shell: bash
         run: |
           set -euo pipefail

@@ -1,3 +1,4 @@
+use crate::names::Named;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -402,6 +403,12 @@ pub fn pack_format(
     out_dir: Option<&Path>,
     format: ArtifactFormat,
 ) -> Result<PackResult> {
+    let output = out_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| project.join(PACK_OUT_DIR));
+    if let Some(staged) = crate::atto_pack::stage(project, &output)? {
+        return pack_format_with_ignore_rules(staged.path(), manifest, Some(&output), format, &[]);
+    }
     let ignore_rules = crate::publish_ignore::read_rules(project)?;
     pack_format_with_ignore_rules(project, manifest, out_dir, format, &ignore_rules)
 }
@@ -413,6 +420,7 @@ fn pack_format_with_ignore_rules(
     format: ArtifactFormat,
     ignore_rules: &[String],
 ) -> Result<PackResult> {
+    crate::atto_manifest::check_name(project, &manifest.full_name())?;
     let excludes = glob_set(&crate::publish_ignore::effective_artifact_excludes(
         manifest,
         ignore_rules,
@@ -427,7 +435,7 @@ fn pack_format_with_ignore_rules(
     let file_name = format!(
         "{}-{}-{}.{}",
         manifest.package.org,
-        manifest.package.name,
+        manifest.package.wire_name(),
         manifest.package.version,
         format.extension()
     );

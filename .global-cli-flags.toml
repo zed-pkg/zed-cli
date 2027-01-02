@@ -94,6 +94,19 @@ type = "bool"
 default = "true"
 help = "Retry approved public fallback sources when the registry is unreachable."
 
+[flags.allow_unverified_github]
+env = "ZED_PKG_ALLOW_UNVERIFIED_GITHUB"
+aliases = ["allow-unverified-github"]
+type = "bool"
+default = "false"
+help = "While the registry is down, also accept unlocked packages with the version and hash GitHub reports."
+
+[flags.allow_project_code]
+env = "ZED_PKG_ALLOW_PROJECT_CODE"
+aliases = ["allow-project-code"]
+type = "bool"
+help = "Run the project's own hooks and conformance checker without asking; false never runs them."
+
 [flags.global_bin_dir]
 env = "ZED_PKG_GLOBAL_BIN_DIR"
 aliases = ["global-bin-dir"]

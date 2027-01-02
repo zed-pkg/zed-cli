@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - src/attolang.rs
+      - src/attolang/admitted.rs
       - src/main.rs
       - src/cli.rs
       - .cli-flags.toml

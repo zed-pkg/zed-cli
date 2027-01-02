@@ -42,6 +42,7 @@ fn prepared_artifact(
         key: "test/selected".to_string(),
         version: VersionMetadata {
             org: "test".to_string(),
+            project: None,
             name: "selected".to_string(),
             version: "1.0.0".to_string(),
             sha256: packed.sha256,
@@ -54,6 +55,8 @@ fn prepared_artifact(
             yanked: false,
             mirrors: Vec::new(),
             signatures: Vec::new(),
+            registry_received_at: None,
+            owner_id: None,
         },
     };
 

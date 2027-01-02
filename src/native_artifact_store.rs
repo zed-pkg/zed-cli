@@ -15,10 +15,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
+use zed_interfaces::other_registry::decode_other_registry_name;
 use zed_interfaces::paths::STORE_PKG_DIR;
 use zed_interfaces::registry::VersionMetadata;
 use zed_lock::{LockClass, LockManager, LockRequest};
 
+use crate::names::Named;
 use crate::native_artifact_source::NativeArtifactSource;
 use crate::store::{Store, require_sha256};
 
@@ -36,6 +38,15 @@ pub enum NativeArtifactLayout {
     ArchiveRoot,
 }
 
+/// What to do with the folder that an archive keeps its files in.
+enum ArchiveRoot {
+    Keep,
+    /// Leave out the top folder if it is the only one.
+    StripSingle,
+    /// Leave out exactly this folder, which every file must be in.
+    Strip(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeArtifactResult {
     pub package_dir: PathBuf,
@@ -49,7 +60,7 @@ pub(crate) fn add_native_artifact(
     archive: &Path,
     expected_sha256: &str,
 ) -> Result<NativeArtifactResult> {
-    add_native_archive_artifact(store, archive, expected_sha256, true)
+    add_native_archive_artifact(store, archive, expected_sha256, ArchiveRoot::StripSingle)
 }
 
 /// Materialize an artifact only after the caller has classified its exact
@@ -70,22 +81,49 @@ pub(crate) fn add_audited_native_artifact(
             add_native_file_artifact(store, archive, metadata, "jar")?
         }
         NativeArtifactSource::NuGet => {
-            add_native_archive_artifact(store, archive, &metadata.sha256, false)?.package_dir
+            add_native_archive_artifact(store, archive, &metadata.sha256, ArchiveRoot::Keep)?
+                .package_dir
         }
         NativeArtifactSource::PyPi => {
-            let strip_single_root = metadata.download_url.ends_with(".tar.gz");
-            add_native_archive_artifact(store, archive, &metadata.sha256, strip_single_root)?
-                .package_dir
+            let root = if metadata.download_url.ends_with(".tar.gz") {
+                ArchiveRoot::StripSingle
+            } else {
+                ArchiveRoot::Keep
+            };
+            add_native_archive_artifact(store, archive, &metadata.sha256, root)?.package_dir
         }
         NativeArtifactSource::Npm
         | NativeArtifactSource::CratesIo
-        | NativeArtifactSource::GoProxy
         | NativeArtifactSource::Hackage
         | NativeArtifactSource::Cpan
         | NativeArtifactSource::Cran
         | NativeArtifactSource::Jsr
         | NativeArtifactSource::PackagistGithub => {
-            add_native_archive_artifact(store, archive, &metadata.sha256, true)?.package_dir
+            add_native_archive_artifact(store, archive, &metadata.sha256, ArchiveRoot::StripSingle)?
+                .package_dir
+        }
+        NativeArtifactSource::GoProxy => {
+            // Go puts every file below `<module>@<version>/`, and the module
+            // name has slashes of its own.
+            let module = decode_other_registry_name(&metadata.wire_name())
+                .unwrap_or_else(|| metadata.wire_name().to_string());
+            let root = ArchiveRoot::Strip(format!("{module}@{}", metadata.version));
+            add_native_archive_artifact(store, archive, &metadata.sha256, root)?.package_dir
+        }
+        NativeArtifactSource::TerraformModule => {
+            // The address ends in the full commit id, and GitHub writes the
+            // commit it packed into the archive.
+            let wanted = metadata.download_url.rsplit('/').next().unwrap_or("");
+            let packed = archived_commit(archive)?;
+            if packed.as_deref() != Some(wanted) {
+                bail!(
+                    "the archive at {} was made from commit {}, not the one in its address",
+                    metadata.download_url,
+                    packed.as_deref().unwrap_or("(none given)")
+                );
+            }
+            add_native_archive_artifact(store, archive, &metadata.sha256, ArchiveRoot::StripSingle)?
+                .package_dir
         }
     };
     Ok(package_dir)
@@ -95,7 +133,7 @@ fn add_native_archive_artifact(
     store: &Store,
     archive: &Path,
     expected_sha256: &str,
-    strip_single_root: bool,
+    root: ArchiveRoot,
 ) -> Result<NativeArtifactResult> {
     require_sha256(expected_sha256)?;
     verify_sha256(archive, expected_sha256)?;
@@ -139,7 +177,7 @@ fn add_native_archive_artifact(
     fs::create_dir(&raw)?;
 
     let stats = extract_native_archive(archive, &raw)?;
-    let layout = normalize_root(&raw, staging.path(), strip_single_root)?;
+    let layout = normalize_root(&raw, staging.path(), &root)?;
     let package_dir = staging.path().join(STORE_PKG_DIR);
     if !package_dir.is_dir() {
         bail!("native artifact normalization did not produce `{STORE_PKG_DIR}/`");
@@ -209,8 +247,14 @@ fn add_native_file_artifact(
     let package_dir = staging.path().join(STORE_PKG_DIR);
     fs::create_dir(&package_dir)?;
 
-    let filename = format!("{}-{}.{}", metadata.name, metadata.version, extension);
-    if filename.contains('/') || filename.contains('\\') {
+    // The name the registry gives the file, such as `commons-lang3-3.14.0.jar`.
+    // Build tools read the version from it.
+    let filename = metadata.download_url.rsplit('/').next().unwrap_or("");
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "._+-".contains(c);
+    if filename.starts_with('.')
+        || !filename.chars().all(is_plain)
+        || !filename.ends_with(&format!(".{extension}"))
+    {
         bail!("native file artifact produced an unsafe filename");
     }
     fs::copy(archive, package_dir.join(filename))?;
@@ -286,6 +330,33 @@ fn extract_native_archive(archive: &Path, destination: &Path) -> Result<Extracti
     )
 }
 
+/// The commit in a `git archive` tarball, if the archive names one.
+fn archived_commit(archive: &Path) -> Result<Option<String>> {
+    let mut tar = tar::Archive::new(GzDecoder::new(fs::File::open(archive)?));
+    match tar.entries()?.next() {
+        Some(first) => git_archive_commit(&mut first?),
+        None => Ok(None),
+    }
+}
+
+/// Reads the global header that `git archive` puts first. It holds the commit
+/// id as a comment and nothing else. Any other content could change how the
+/// entries after it are read, so it does not count.
+fn git_archive_commit<R: Read>(entry: &mut tar::Entry<'_, R>) -> Result<Option<String>> {
+    if !entry.header().entry_type().is_pax_global_extensions() {
+        return Ok(None);
+    }
+    let mut record = Vec::new();
+    entry.by_ref().take(64).read_to_end(&mut record)?;
+    // "52 comment=" and a newline around a 40-character id.
+    let commit = record
+        .strip_prefix(b"52 comment=")
+        .and_then(|rest| rest.strip_suffix(b"\n"))
+        .filter(|id| id.len() == 40)
+        .filter(|id| id.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')));
+    Ok(commit.map(|id| String::from_utf8_lossy(id).into_owned()))
+}
+
 fn extract_tar_gz(file: fs::File, destination: &Path) -> Result<ExtractionStats> {
     let decoder = GzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
@@ -302,6 +373,9 @@ fn extract_tar_gz(file: fs::File, destination: &Path) -> Result<ExtractionStats>
         }
 
         let entry_type = item.header().entry_type();
+        if entries == 1 && git_archive_commit(&mut item)?.is_some() {
+            continue;
+        }
         if !(entry_type.is_file() || entry_type.is_dir()) {
             bail!("native tar contains a link or special filesystem entry");
         }
@@ -397,11 +471,12 @@ fn extract_zip<R: Read + Seek>(reader: R, destination: &Path) -> Result<Extracti
     })
 }
 
-fn normalize_root(
-    raw: &Path,
-    staging: &Path,
-    strip_single_root: bool,
-) -> Result<NativeArtifactLayout> {
+fn normalize_root(raw: &Path, staging: &Path, root: &ArchiveRoot) -> Result<NativeArtifactLayout> {
+    if let ArchiveRoot::Strip(root) = root {
+        strip_known_root(raw, root)?;
+        fs::rename(raw, staging.join(STORE_PKG_DIR))?;
+        return Ok(NativeArtifactLayout::SingleRoot);
+    }
     let mut top_level = fs::read_dir(raw)?
         .map(|entry| entry.map(|value| value.path()))
         .collect::<std::io::Result<Vec<_>>>()?;
@@ -423,7 +498,7 @@ fn normalize_root(
     let package = staging.join(STORE_PKG_DIR);
     fs::create_dir(&package)?;
 
-    if strip_single_root && top_level.len() == 1 && top_level[0].is_dir() {
+    if matches!(root, ArchiveRoot::StripSingle) && top_level.len() == 1 && top_level[0].is_dir() {
         move_directory_contents(&top_level[0], &package)?;
         return Ok(NativeArtifactLayout::SingleRoot);
     }
@@ -435,6 +510,28 @@ fn normalize_root(
         fs::rename(&path, package.join(name))?;
     }
     Ok(NativeArtifactLayout::ArchiveRoot)
+}
+
+/// Moves what is below `root` up to `raw`. Anything beside that folder means
+/// the archive isn't the package it should be.
+fn strip_known_root(raw: &Path, root: &str) -> Result<()> {
+    let root = safe_relative_path(Path::new(root))?;
+    let mut folder = raw.to_path_buf();
+    for part in root.components() {
+        let names = fs::read_dir(&folder)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        if names != [part.as_os_str()] {
+            bail!("the archive has files outside `{}`", root.display());
+        }
+        folder.push(part);
+    }
+    // Moved out first: the package may hold a folder named like the root.
+    let inner = raw.with_file_name("inner");
+    fs::rename(&folder, &inner)?;
+    fs::remove_dir_all(raw)?;
+    fs::rename(&inner, raw)?;
+    Ok(())
 }
 
 fn move_directory_contents(source: &Path, destination: &Path) -> Result<()> {
@@ -509,6 +606,8 @@ fn touch_last_used(store: &Store, sha256: &str) {
 mod tests {
     use std::io::Write;
 
+    use zed_interfaces::other_registry::encode_other_registry_name;
+
     use super::*;
 
     fn digest(path: &Path) -> String {
@@ -563,6 +662,90 @@ mod tests {
         );
         assert!(result.package_dir.join("package.json").is_file());
         assert_eq!(store.entry_dir(&sha).file_name().unwrap(), sha.as_str());
+    }
+
+    /// A tarball as `git archive` and GitHub write it.
+    fn write_git_archive(path: &Path, global: &[u8]) {
+        let file = fs::File::create(path).unwrap();
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut tar = tar::Builder::new(encoder);
+        let mut header = tar::Header::new_ustar();
+        header.set_entry_type(tar::EntryType::XGlobalHeader);
+        header.set_size(global.len() as u64);
+        tar.append_data(&mut header, "pax_global_header", global)
+            .unwrap();
+        let mut dir = tar::Header::new_ustar();
+        dir.set_entry_type(tar::EntryType::Directory);
+        dir.set_mode(0o775);
+        dir.set_size(0);
+        tar.append_data(&mut dir, "module-abc/", std::io::empty())
+            .unwrap();
+        let mut main = tar::Header::new_ustar();
+        main.set_mode(0o664);
+        main.set_size(2);
+        tar.append_data(&mut main, "module-abc/main.tf", &b"ok"[..])
+            .unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
+    }
+
+    fn terraform_metadata(archive: &Path, commit: &str) -> VersionMetadata {
+        serde_json::from_value(serde_json::json!({
+            "org": "terraform",
+            "name": "acme--module--aws",
+            "version": "1.0.0",
+            "sha256": digest(archive),
+            "size": 1,
+            "format": "tar.gz",
+            "vcs_tag": "v1.0.0",
+            "vcs_commit": commit,
+            "published_at": "2026-12-31T00:00:00Z",
+            "download_url":
+                format!("https://codeload.github.com/acme/module/tar.gz/{commit}"),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_terraform_module_installs_only_from_the_commit_in_its_address() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("module.tgz");
+        let commit = "b".repeat(40);
+        write_git_archive(&archive, format!("52 comment={commit}\n").as_bytes());
+        let store = Store::new(&temp.path().join("home"));
+        let install = |commit: &str| {
+            let metadata = terraform_metadata(&archive, commit);
+            let source = crate::native_artifact_source::audited_native_source(&metadata).unwrap();
+            add_audited_native_artifact(&store, &archive, &metadata, source)
+        };
+
+        let package = install(&commit).unwrap();
+        assert_eq!(fs::read_to_string(package.join("main.tf")).unwrap(), "ok");
+        assert!(!package.join("pax_global_header").exists());
+
+        // Also once the same bytes are in the store.
+        let error = install(&"c".repeat(40)).unwrap_err().to_string();
+        assert!(error.contains("not the one in its address"), "{error}");
+    }
+
+    #[test]
+    fn a_global_header_with_anything_but_a_commit_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let commit = format!("52 comment={}\n", "b".repeat(40));
+        for (index, global) in [
+            format!("{commit}18 path=../escape\n"),
+            "18 path=../escape\n".to_string(),
+            format!("52 comment={}\n", "B".repeat(40)),
+            String::new(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let archive = temp.path().join(format!("{index}.tgz"));
+            write_git_archive(&archive, global.as_bytes());
+            let store = Store::new(&temp.path().join("home"));
+            let error = add_native_artifact(&store, &archive, &digest(&archive)).unwrap_err();
+            assert!(error.to_string().contains("special filesystem entry"));
+        }
     }
 
     #[test]
@@ -694,7 +877,8 @@ mod tests {
     fn metadata(url: &str, name: &str, version: &str, sha256: String) -> VersionMetadata {
         VersionMetadata {
             org: "native".to_string(),
-            name: name.to_string(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             version: version.to_string(),
             sha256,
             size: 1,
@@ -706,6 +890,8 @@ mod tests {
             yanked: false,
             mirrors: Vec::new(),
             signatures: Vec::new(),
+            registry_received_at: None,
+            owner_id: None,
         }
     }
 
@@ -750,6 +936,30 @@ mod tests {
     }
 
     #[test]
+    fn a_go_module_loses_exactly_its_own_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("module.zip");
+        let add = |files: &[(&str, &[u8])]| {
+            write_zip(&archive, files);
+            let meta = metadata(
+                "https://proxy.golang.org/example.com/!acme/demo/@v/v1.0.0.zip",
+                &encode_other_registry_name("example.com/Acme/demo").unwrap(),
+                "v1.0.0",
+                digest(&archive),
+            );
+            let store = Store::new(&temp.path().join("home"));
+            add_audited_native_artifact(&store, &archive, &meta, NativeArtifactSource::GoProxy)
+        };
+        // The module's only folder stays, whatever its name.
+        let inner = "example.com/Acme/demo@v1.0.0/example.com/demo.go";
+        let package = add(&[(inner, b"package demo")]).unwrap();
+        assert!(package.join("example.com/demo.go").is_file());
+
+        assert!(add(&[(inner, b"a"), ("example.com/other.go", b"b")]).is_err());
+        assert!(add(&[("example.com/Acme/demo@v1.0.1/demo.go", b"c")]).is_err());
+    }
+
+    #[test]
     fn audited_maven_keeps_jar_as_file() {
         let temp = tempfile::tempdir().unwrap();
         let archive = temp.path().join("demo.jar");
@@ -763,7 +973,7 @@ mod tests {
         let sha = digest(&archive);
         let meta = metadata(
             "https://repo1.maven.org/maven2/com/acme/demo/1.0.0/demo-1.0.0.jar",
-            "demo",
+            &encode_other_registry_name("com.acme:demo").unwrap(),
             "1.0.0",
             sha,
         );
