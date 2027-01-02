@@ -55,10 +55,12 @@ enum Route {
 
 /// Route modular startup commands before the repository's established parser.
 pub fn dispatch(args: Vec<OsString>) -> Option<Result<i32>> {
-    if matches!(
-        args.get(1).and_then(|value| value.to_str()),
-        Some("self-update" | "update")
-    ) {
+    let command = args.get(1).and_then(|value| value.to_str());
+    let zed_only = command == Some(crate::companion_program::UPDATE_ZED_ONLY);
+    if zed_only || matches!(command, Some("self-update" | "update")) {
+        if !zed_only && let Some(result) = crate::companion_program::update_both(&args) {
+            return Some(result);
+        }
         if let Some(result) =
             crate::previous_binary::before_update(&args, env!("CARGO_PKG_VERSION"))
         {
