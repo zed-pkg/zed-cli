@@ -329,9 +329,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         && tools.is_empty()
         && !cli.globals.interactive
         && !cli.globals.git_submodules
-        && zed_cli::native_install::plain(&cwd, *frozen)?
+        && zed_cli::native_install::is_plain_npm(&cwd)
     {
-        return Ok(());
+        native_options(&cli)?;
+        return zed_cli::npm_ci::install_project(*frozen);
     }
     if let Cmd::Attolang { cmd } = &cli.cmd {
         match cmd {

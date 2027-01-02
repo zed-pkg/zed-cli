@@ -585,6 +585,11 @@ fn resolve_target(project: &Path, manifest: &Manifest, flag: Option<&str>) -> Op
     if let Some(configured) = manifest.requested_target() {
         return Some(configured.to_string());
     }
+    // An Atto manifest owns the package graph. A companion package.json
+    // or Cargo.toml must not select a different language subtree.
+    if crate::atto_manifest::authority(project).is_some() {
+        return None;
+    }
     detect_target(project)
 }
 
@@ -2029,7 +2034,10 @@ fn install_locked(
         .adapter
         .as_deref()
         .map(named_adapter)
-        .transpose()?;
+        .transpose()?
+        // Atto projects already project their graph through .atto.lock.
+        // Do not install Atto packages into a companion tool's directories.
+        .or_else(|| crate::atto_manifest::authority(project).map(|_| Adapter::None));
     // CLI selection wins, then the consumer manifest, then project markers.
     // If all three leave us at `none`, each dependency may still request its
     // own adapter. Per-target publish manifests use that last path so a
