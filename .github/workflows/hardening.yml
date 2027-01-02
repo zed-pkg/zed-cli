@@ -28,10 +28,14 @@ jobs:
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
       - name: Run policy unit tests
-        run: python3 -m unittest -v tests/workflow_policy_test.py
+        run: node --test tests/workflow_policy_test.ts
       - name: Audit every workflow
-        run: python3 scripts/audit-github-actions.py
+        run: node scripts/audit-github-actions.ts
 
   locked-rust-contract:
     name: Locked Rust metadata, tests, and lint
