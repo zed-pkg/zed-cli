@@ -31,3 +31,11 @@ Both modes use the [Atto dependency syntax](https://github.com/atto-lang/atto-sp
 Only new exact pins and removal of double-quoted keys with exact string pins are supported. Use a standard [dependencies] header. Removing a line also removes its trailing comment. The editor checks the parsed document before replacement. Avoid concurrent edits. Generic commands continue to refuse implicit edits.
 
 Built-in core, alloc and std imports never require package entries. A qualified third-party name ending in one of these words has no authority over the built-in library.
+
+## Run a shared lock end to end
+
+Build the ordinary Zed CLI and both Atto JVM compilers. Pass the absolute classpaths of Java and Graal to the smoke test. Each classpath must include the compiler's own `target/classes` and Maven dependencies.
+
+    bash scripts/check-atto-shared-lock.sh target/debug/zed "$JAVA_CP" "$GRAAL_CP"
+
+The test uses a temporary file registry and a fresh Zed home. It publishes a library, edits a sibling package, performs a frozen reinstall, checks both locks byte for byte and runs the same guest on each compiler. It then changes the installed source and requires both compilers to report `E_PACKAGE_DIGEST`.
