@@ -1,3 +1,8 @@
+#[path = "atto_receipt.rs"]
+mod atto_receipt;
+
+pub(super) const RECEIPT_REQUIRED: bool = atto_receipt::POLICY.is_some();
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::BufRead;
@@ -1725,7 +1730,72 @@ fn install_with_frozen_policy(
         target,
         validate_manifest_requirements,
         allow_ecosystem_mismatch,
+        None,
     )
+}
+
+pub(crate) fn edit_atto(
+    project: &Path,
+    cfg: &Config,
+    kind: &str,
+    spec: &str,
+    add: bool,
+) -> Result<()> {
+    if RECEIPT_REQUIRED {
+        bail!("Atto receipt profile requires --frozen");
+    }
+    for name in [MANIFEST_FILE, ".gitmodules"] {
+        let path = project.join(name);
+        if path.try_exists()? || path.is_symlink() {
+            bail!("Atto edits require an Atto-only project without {name}");
+        }
+    }
+    if find_workspace(project).is_some() || !crate::local_overrides::read(project)?.is_empty() {
+        bail!("Atto edits require a registry graph without workspace or local path overrides");
+    }
+    crate::atto_lock::check_edit(project)?;
+    apply_atto_edit(
+        project,
+        cfg,
+        kind,
+        spec,
+        add,
+        ProjectTransaction::begin(project)?,
+    )
+}
+
+fn apply_atto_edit(
+    project: &Path,
+    cfg: &Config,
+    kind: &str,
+    spec: &str,
+    add: bool,
+    mut transaction: ProjectTransaction,
+) -> Result<()> {
+    crate::atto_manifest::edit_member(project, kind, spec, add, &mut transaction)?;
+    let permissions = InstallPermissions {
+        local_registry: LocalRegistryMode::Off,
+        ..InstallPermissions::default()
+    };
+    let prepared = crate::install_graph::prepare(project, cfg, permissions.local_registry)?;
+    let store = Store::new(&cfg.home);
+    let _guard = store.install_lock()?;
+    crate::config::with_resolved_requirements(project, prepared.exact_requirements(), || {
+        install_locked(
+            project,
+            cfg,
+            &store,
+            false,
+            InstallMode::Copy,
+            Adapter::None,
+            &permissions,
+            None,
+            true,
+            false,
+            Some(transaction),
+        )
+        .map(|_| ())
+    })
 }
 
 /// A frozen install checks that every manifest requirement is pinned by the
@@ -1927,8 +1997,20 @@ fn install_locked(
     target: Option<&str>,
     validate_manifest_requirements: bool,
     allow_ecosystem_mismatch: bool,
+    edit: Option<ProjectTransaction>,
 ) -> Result<InstallOutcome> {
+    if atto_receipt::POLICY.is_some()
+        && (!frozen
+            || permissions.allow_build
+            || permissions.allow_native_deps
+            || permissions.allow_install_hooks)
+    {
+        bail!("Atto receipt profile requires --frozen without build, native or hook permissions");
+    }
     let mode = effective_install_mode(mode);
+    if atto_receipt::POLICY.is_some() && !matches!(mode, InstallMode::Copy) {
+        bail!("Atto receipt profile requires --install-mode copy");
+    }
     let manifest = read_manifest(project)?;
     let raw_local_overrides = crate::local_overrides::read(project)?;
     if frozen && !raw_local_overrides.is_empty() {
@@ -1995,6 +2077,15 @@ fn install_locked(
             &workspace_links,
             validate_manifest_requirements,
         )?;
+        if let Some(directory) = atto_receipt::POLICY {
+            atto_receipt::admit(
+                Path::new(directory),
+                &text,
+                lock.packages.len(),
+                !workspace_links.is_empty(),
+            )
+            .map_err(|reason| anyhow::anyhow!(reason))?;
+        }
         for locked in &lock.packages {
             if !locked.has_valid_name() {
                 bail!(
@@ -2003,7 +2094,9 @@ fn install_locked(
                 );
             }
             require_sha256(&locked.sha256)?;
-            let vm = if store.has(&locked.sha256) || store.cached_artifact(&locked.sha256).is_file()
+            let vm = if RECEIPT_REQUIRED
+                || store.has(&locked.sha256)
+                || store.cached_artifact(&locked.sha256).is_file()
             {
                 // The lock already carries every immutable field needed
                 // to authenticate locally cached bytes. Avoid turning an
@@ -2023,6 +2116,14 @@ fn install_locked(
                 vm
             };
             validate_version_metadata(&vm)?;
+            if atto_receipt::POLICY.is_some()
+                && (vm.org != locked.org
+                    || vm.project != locked.project
+                    || vm.name != locked.name
+                    || vm.version != locked.version)
+            {
+                bail!("Atto registry identity differs from frozen lock");
+            }
             resolved.insert(locked.full_name(), vm);
         }
     } else {
@@ -2243,8 +2344,15 @@ fn install_locked(
         manifest.effective_native_dependencies(root_target)?,
     ));
 
+    let projection = atto_receipt::POLICY
+        .map(|policy| tempfile::tempdir().map(|temp| (policy, temp)))
+        .transpose()?;
     for (key, vm) in &resolved {
-        let dir = ensure_artifact(reg.as_ref(), store, vm)?;
+        let dir = if let Some((policy, temp)) = &projection {
+            atto_receipt::stage(Path::new(policy), key, &vm.sha256, temp.path(), store)?
+        } else {
+            ensure_artifact(reg.as_ref(), store, vm)?
+        };
         let package_manifest = read_artifact_manifest(&dir, vm)?;
         let (native_dependencies, hooks) =
             package_install_metadata(package_manifest.as_ref(), resolved_target.as_deref())?;
@@ -2335,7 +2443,16 @@ fn install_locked(
             modules.display()
         ),
     )?;
-    let mut transaction = ProjectTransaction::begin(project)?;
+    let editing = edit.is_some();
+    let mut transaction = match edit {
+        Some(transaction) => transaction,
+        None => ProjectTransaction::begin(project)?,
+    };
+    transaction.backup(&project.join(".zed/paths.json"))?;
+    if editing {
+        transaction.backup(&project.join(crate::atto_lock::FILE))?;
+        transaction.backup(&project.join(".zed/atto"))?;
+    }
     eprintln!(
         "transaction {}: staging install rollback data",
         transaction.id()
@@ -2442,6 +2559,9 @@ fn install_locked(
         crate::atto_manifest::check_name(&link_src, &key)?;
         let dest = modules.join(&vm.org).join(&*vm.folder_name()?);
         link_or_copy(&link_src, &dest, mode)?;
+        if let Some(policy) = atto_receipt::POLICY {
+            atto_receipt::tree(Path::new(policy), &key, &vm.sha256, &dest)?;
+        }
         if let Some(pm) = &pkg_manifest {
             for (bin_name, rel_target) in &pm.bin {
                 bins.insert(bin_name.clone(), dest.join(rel_target));
@@ -2701,6 +2821,9 @@ fn install_locked(
     };
     interactive::confirm(cfg.interactive, &transaction_summary)?;
     write_resolved_lockfile(&lock_path, frozen, &resolved, &cfg.registry, &signing_keys)?;
+    if editing {
+        crate::atto_lock::finish_edit(project)?;
+    }
     store.record_project(project, shas)?;
     transaction.commit()?;
 
@@ -3142,6 +3265,7 @@ fn install_build_dependencies(
         None,
         true,
         true,
+        None,
     )?;
     Ok(Some(deps_dir.join(MODULES_DIR)))
 }

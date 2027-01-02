@@ -56,7 +56,8 @@ pub(crate) fn refresh(project: &Path, frozen: bool) -> Result<Option<String>> {
         return Ok(None);
     }
     let unreadable = request.is_err();
-    let written = request.and_then(|request| write(project, &request.unwrap_or_default(), frozen));
+    let written =
+        request.and_then(|request| write(project, &request.unwrap_or_default(), frozen, false));
     let error = match written {
         Ok(wrote) => return Ok(wrote),
         Err(error) => error,
@@ -83,10 +84,91 @@ pub(crate) fn refresh(project: &Path, frozen: bool) -> Result<Option<String>> {
     Err(error)
 }
 
-fn write(project: &Path, request: &LockRequest, frozen: bool) -> Result<Option<String>> {
+/// Refuse to edit on top of stale, partial or unverifiable compiler inputs.
+pub(crate) fn check_edit(project: &Path) -> Result<()> {
+    let request = atto_manifest::lock_request(project)?.context("missing Atto manifest")?;
+    let manager = project.join(LOCKFILE_FILE);
+    let prior = project.join(FILE);
+    let zed = project.join(ZED_FOLDER);
+    let vendor = zed.join(VENDOR_FOLDER);
+    for path in [&zed, &vendor] {
+        ensure!(
+            !path.try_exists()? || is_real_folder(path)?,
+            "{} must be a real folder",
+            path.display()
+        );
+        ensure!(!path.is_symlink(), "{} must not be a link", path.display());
+    }
+    for path in [&manager, &prior] {
+        if let Some(metadata) = path.symlink_metadata().map(Some).or_else(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        })? {
+            ensure!(
+                metadata.is_file() && metadata.len() <= MAX_LOCK_BYTES as u64,
+                "invalid {}",
+                path.display()
+            );
+        }
+    }
+    let Some(previous) = read_regular(&prior)? else {
+        ensure!(!vendor.try_exists()?, "untracked Atto vendor tree");
+        if let Some(text) = read_regular(&manager)? {
+            ensure!(
+                request.wanted.is_empty() && Lockfile::parse(&text)?.packages.is_empty(),
+                "incomplete Atto lock pair, run zed install first"
+            );
+        }
+        return Ok(());
+    };
+    let (_staging, entries, expected) = prepare(project, &request)?;
+    ensure!(
+        expected == previous,
+        "stale Atto lock pair, run zed install first"
+    );
+    for entry in entries {
+        let slot = vendor_path(&entry.name)?;
+        let directory =
+            slot.split('/')
+                .try_fold(vendor.clone(), |parent, part| -> Result<PathBuf> {
+                    let child = parent.join(part);
+                    ensure!(
+                        is_real_folder(&child)?,
+                        "missing or linked Atto vendor folder"
+                    );
+                    Ok(child)
+                })?;
+        ensure!(
+            tree_digest(&directory)? == entry.tree_sha256,
+            "changed Atto vendor files for {}",
+            entry.name
+        );
+    }
+    Ok(())
+}
+
+/// The transaction owns the old vendor directory and lock. Render even the
+/// empty graph so removing the last dependency leaves a verifiable lock pair.
+pub(crate) fn finish_edit(project: &Path) -> Result<()> {
+    let request = atto_manifest::lock_request(project)?.context("missing Atto manifest")?;
+    if let Some(wrote) = write(project, &request, false, true)? {
+        println!("{wrote}");
+    }
+    Ok(())
+}
+
+fn write(
+    project: &Path,
+    request: &LockRequest,
+    frozen: bool,
+    keep_empty: bool,
+) -> Result<Option<String>> {
     let lock_path = project.join(FILE);
     let previous = read_regular(&lock_path)?;
-    if previous.is_none() && request.wanted.is_empty() {
+    if !keep_empty && previous.is_none() && request.wanted.is_empty() {
         return remove_copies(project).map(|()| None);
     }
     let (staged, entries, text) = prepare(project, request)?;

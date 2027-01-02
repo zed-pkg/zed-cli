@@ -334,6 +334,21 @@ fn say(lines: impl IntoIterator<Item = String>) {
     lines.into_iter().for_each(|line| println!("{line}"));
 }
 
+/// Change one Atto dependency and install the result, with the foreign packages
+/// that the new graph needs. The caller holds the project lock.
+pub(crate) fn edit_atto(
+    project: &Path,
+    cfg: &Config,
+    kind: &str,
+    spec: &str,
+    add: bool,
+) -> Result<()> {
+    implementation::edit_atto(project, cfg, kind, spec, add)?;
+    say(crate::foreign::refresh(project, &cfg.home, false)
+        .context("the Atto packages were changed, but not the foreign ones; run `zed install`")?);
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn install_with_permissions(
     project: &Path,
@@ -353,13 +368,18 @@ pub(crate) fn install_with_permissions(
     crate::project_lock::with_lock(project, operation, || {
         crate::git_submodules::preflight_gitmodules_metadata(project)?;
         let git_lock = crate::git_submodules::prepare_install(project, frozen)?;
+        if implementation::RECEIPT_REQUIRED && !frozen {
+            anyhow::bail!("Atto receipt profile requires --frozen");
+        }
         let outcome = if frozen {
-            crate::install_graph::prefetch_with_mode(
-                project,
-                cfg,
-                true,
-                permissions.local_registry,
-            )?;
+            if !implementation::RECEIPT_REQUIRED {
+                crate::install_graph::prefetch_with_mode(
+                    project,
+                    cfg,
+                    true,
+                    permissions.local_registry,
+                )?;
+            }
             implementation::install_with_permissions(
                 project,
                 cfg,
@@ -407,6 +427,9 @@ pub(crate) fn install_frozen_lock_only_with_permissions(
     crate::project_lock::with_lock(project, "restore manifestless frozen Zed graph", || {
         crate::git_submodules::preflight_gitmodules_metadata(project)?;
         let git_lock = crate::git_submodules::prepare_install(project, true)?;
+        if implementation::RECEIPT_REQUIRED {
+            anyhow::bail!("Atto receipt profile requires a project manifest");
+        }
         crate::install_graph::prefetch_with_mode(project, cfg, true, permissions.local_registry)?;
         let outcome = implementation::install_frozen_lock_only_with_permissions(
             project,

@@ -216,6 +216,12 @@ fn packages_bring_what_they_need_by_path_and_from_the_registry() {
     assert!(world.installed("ms"));
     world.ok("app", &["install", "--frozen"]);
     assert!(world.installed("ms"));
+
+    world.ok("app", &["remove", "atto:app:@acme.net.http"]);
+    assert!(!world.installed("ms"));
+    world.ok("app", &["add", "atto:app:@acme.net.http@1.0.0"]);
+    assert!(world.installed("ms"));
+    world.ok("app", &["install", "--frozen"]);
 }
 
 #[test]

@@ -354,7 +354,7 @@ A project with `.atto.pkg.toml`, `.atto.toml` (or `.atto.app.toml`), `.atto.cli.
 - An app (`.atto.toml` or `.atto.app.toml`) cannot be published. A library, command or daemon can, and each of its dependencies needs an exact version: no range, and no path without a version. This also holds for an Atto manifest that goes into the package next to a `.zpkg.toml`. The registry checks it again.
 - `.atto.ignore` (or `.atto.ignore.txt`) lists files to leave out, in the syntax of `.gitignore`. Files that often hold secrets, such as `.env`, are always left out.
 - `.atto.foreign.toml` lists packages of npm, PyPI, crates.io, Go and Maven, and files from GitHub, CDNs or Artifactory, for [actors in other languages](docs/atto-foreign.md).
-- With one unlocked Atto manifest, use [`zed add atto:@acme.net.http@1.4.2` or `zed remove atto:@acme.net.http`](docs/atto-edits.md) to edit exact registry pins. Then run `zed install`. Generic commands do not edit Atto manifests.
+- With one unlocked Atto manifest, use [`zed add atto:@acme.net.http@1.4.2` or `zed remove atto:@acme.net.http`](docs/atto-edits.md) to edit exact registry pins. Then run `zed install`. For a locked or shared folder, select the owner with `zed add atto:cli:@acme.net.http@1.4.2`. This resolves and installs the graph and updates both locks under one project transaction. Generic commands do not edit Atto manifests.
 
 ### First install without `.zpkg.toml`
 

@@ -273,7 +273,15 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             !cli.globals.interactive && !cli.globals.git_submodules,
             "Atto edits require no interactive or Git mode"
         );
-        return zed_cli::native_add::edit_atto(package, matches!(&cli.cmd, Cmd::Add { .. }));
+        let add = matches!(&cli.cmd, Cmd::Add { .. });
+        if let Some((kind, pin)) = package.split_once(':') {
+            let cfg = Config::from_globals(&cli.globals)?;
+            zed_cli::transaction::configure(&cfg.home)?;
+            return zed_cli::ops::edit_atto(&cwd, &cfg, kind, pin, add);
+        }
+        return zed_cli::project_lock::with_lock(&cwd, "edit unlocked Atto manifest", || {
+            zed_cli::native_add::edit_atto(package, add)
+        });
     }
 
     if let Cmd::Add { spec } = &cli.cmd
