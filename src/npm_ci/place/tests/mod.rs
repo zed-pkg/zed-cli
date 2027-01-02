@@ -216,3 +216,18 @@ fn requirements_outside_the_registry_are_refused() {
         .is_err()
     );
 }
+
+#[test]
+fn workspace_commands_survive_lock_replay() {
+    let scoped = json!({"name":"@scope/tool", "version":"1.0.0", "bin":"./cli.js"});
+    let named = json!({"name":"demo", "bin":{"run-demo":"./run.js", "unusable":"../outside"}});
+    assert_eq!(
+        folder_entry("packages/tool", &scoped)["bin"],
+        json!({"tool":"cli.js"})
+    );
+    assert_eq!(
+        folder_entry("packages/demo", &named)["bin"],
+        json!({"run-demo":"run.js"})
+    );
+    assert!(folder_entry("", &json!({})).get("bin").is_none());
+}

@@ -77,10 +77,25 @@ fn folder_entry(folder: &str, manifest: &Value) -> Value {
         "devDependencies",
     ];
     let omit_name = !folder.is_empty() && manifest.get("name").is_some_and(|name| name == base);
-    Value::Object(kept(
+    let fields = if omit_name { &fields[1..] } else { &fields };
+    let entry = kept(manifest, fields);
+    Value::Object(with_commands(
+        entry,
         manifest,
-        if omit_name { &fields[1..] } else { &fields },
+        member_name(folder, manifest),
     ))
+}
+
+// npm ci reads the commands from the lock even for a linked workspace.
+fn with_commands(mut entry: Map<String, Value>, item: &Value, name: &str) -> Map<String, Value> {
+    let bin: Map<String, Value> = bins::of(item, name)
+        .into_iter()
+        .map(|bin| (bin.name, json!(bin.file)))
+        .collect();
+    if !bin.is_empty() {
+        entry.insert("bin".into(), Value::Object(bin));
+    }
+    entry
 }
 
 /// Copy these fields and those that say what a package needs. An optional
@@ -129,13 +144,7 @@ fn locked_entry(name: &str, alias: bool, item: &Value) -> Result<Value> {
     if item["hasInstallScript"] == true {
         entry.insert("hasInstallScript".into(), json!(true));
     }
-    let bin: Map<String, Value> = bins::of(item, name)
-        .into_iter()
-        .map(|bin| (bin.name, json!(bin.file)))
-        .collect();
-    if !bin.is_empty() {
-        entry.insert("bin".into(), Value::Object(bin));
-    }
+    let entry = with_commands(entry, item, name);
     let entry = Value::Object(entry);
     source(name, item["version"].as_str().unwrap_or_default(), &entry)?;
     Ok(entry)
