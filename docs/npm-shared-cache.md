@@ -14,4 +14,4 @@ The base must already exist at an absolute path with no symlink components or pa
 
 Each tarball is keyed by the lock's SHA-512 digest and verified on read. A damaged entry fails even online. Remove that entry after investigating it to permit a fresh download. Projects must trust their own locks. Use different cache directories for different trust domains. This does not share node_modules, registry credentials or registry metadata.
 
-Run `python3 scripts/check-npm-shared-cache.py target/debug/zed` with Node and network access for the initial pinned public package fetch.
+Run `node scripts/check-npm-shared-cache.ts target/debug/zed` with Node 24 and network access for the initial pinned public package fetch.

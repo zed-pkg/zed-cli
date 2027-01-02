@@ -56,9 +56,10 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
         with:
           workspaces: zed-cli
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          python-version: "3.12"
+          node-version: "24"
+          package-manager-cache: false
 
       - name: Build the zed CLI
         run: cargo build --locked --bin zed
@@ -68,14 +69,14 @@ jobs:
       # whether its native manifest agrees with `.zpkg.toml` on the version.
       # Two manifests describe one release; this is what stops them drifting.
       - name: Native manifest parity (fixture)
-        run: python3 zed-cli/scripts/check-native-parity.py zed-cli/tests/fixtures/polyglot
+        run: node zed-cli/scripts/check-native-parity.ts zed-cli/tests/fixtures/polyglot
 
       - name: Parity check catches version drift
         run: |
           set -euo pipefail
           cp -R zed-cli/tests/fixtures/polyglot "$RUNNER_TEMP/drift"
           sed -i 's/"version": "0.2.0"/"version": "9.9.9"/' "$RUNNER_TEMP/drift/node/package.json"
-          if python3 zed-cli/scripts/check-native-parity.py "$RUNNER_TEMP/drift"; then
+          if node zed-cli/scripts/check-native-parity.ts "$RUNNER_TEMP/drift"; then
             echo "::error::parity check passed a repo whose package.json drifted to 9.9.9"
             exit 1
           fi
@@ -319,8 +320,9 @@ jobs:
           persist-credentials: false
           repository: zed-pkg/zed-clients
           path: zed-clients
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          python-version: "3.12"
+          node-version: "24"
+          package-manager-cache: false
       - name: Native manifest parity (zed-clients)
-        run: python3 zed-cli/scripts/check-native-parity.py zed-clients
+        run: node zed-cli/scripts/check-native-parity.ts zed-clients
