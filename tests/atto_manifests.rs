@@ -1305,3 +1305,111 @@ fn dependency_edits_preserve_link_mode_and_validate_the_entire_lock() {
     assert!(!w.zed("app", &["install", "--frozen"]).status.success());
     assert_eq!(fs::read_to_string(&lock).unwrap(), altered);
 }
+
+#[test]
+fn atto_override_decides_transitive_conflicts_and_records_all_original_edges() {
+    use sha2::{Digest, Sha256};
+    let w = World::new();
+    library(&w, "http", "1.0.0", "");
+    library(&w, "http", "2.0.0", "");
+    library(&w, "web", "1.0.0", "\"@acme.net.http\" = \"1.0.0\"\n");
+    library(&w, "rest", "1.0.0", "\"@acme.net.http\" = \"2.0.0\"\n");
+    let deps = "[dependencies]\n\"@acme.net.web\"=\"1.0.0\"\n\"@acme.net.rest\"=\"1.0.0\"\n";
+    let decide = |pin: &str| {
+        w.write(
+            "app/.atto.toml",
+            &atto("@acme.bar.app", &format!("{deps}{pin}")),
+        );
+    };
+    decide("");
+    assert!(!w.zed("app", &["install"]).status.success());
+    decide("[overrides]\n\"@acme.net.http\"=\"2.0.0\"\n");
+    let log = w.ok("app", &["install"]);
+    assert!(log.contains("Atto override @acme.net.http@2.0.0"), "{log}");
+    let read = |name: &str| fs::read_to_string(w.0.path().join("app").join(name)).unwrap();
+    let manager = read(".zpkg.lock");
+    let lock = read(".atto.lock");
+    assert!(manager.contains("[[atto_override]]"));
+    assert!(manager.contains("@acme.net.web =1.0.0"), "{manager}");
+    assert!(manager.contains("@acme.net.rest =2.0.0"), "{manager}");
+    assert!(lock.contains("name = \"@acme.net.http\"\nversion = \"2.0.0\""));
+    assert!(lock.contains("deps = \"@acme.net.http@1.0.0\""));
+    assert!(lock.contains("deps = \"@acme.net.http@2.0.0\""));
+    assert!(lock.contains(&hex::encode(Sha256::digest(manager.as_bytes()))));
+    w.ok("app", &["install", "--frozen"]);
+    assert_eq!(read(".zpkg.lock"), manager);
+    assert_eq!(read(".atto.lock"), lock);
+    let altered = manager.replace("@acme.net.web =1.0.0", "@acme.net.web =1.0.1");
+    w.write("app/.zpkg.lock", &altered);
+    let out = w.zed("app", &["install", "--frozen"]);
+    assert!(!out.status.success());
+    assert!(
+        said(&out).contains("original requirements changed"),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(read(".zpkg.lock"), altered);
+    assert_eq!(read(".atto.lock"), lock);
+    w.write("app/.zpkg.lock", &manager);
+    decide("");
+    assert!(!w.zed("app", &["install", "--frozen"]).status.success());
+    assert_eq!(read(".zpkg.lock"), manager);
+    assert_eq!(read(".atto.lock"), lock);
+}
+
+#[test]
+fn an_override_belongs_to_the_whole_folder_and_must_be_exact_and_reachable() {
+    let w = World::new();
+    library(&w, "http", "1.0.0", "");
+    library(&w, "http", "2.0.0", "");
+    w.write(
+        "app/.atto.pkg.toml",
+        &atto(
+            "@acme.bar.lib",
+            "[dependencies]\n\"@acme.net.http\"=\"1.0.0\"\n",
+        ),
+    );
+    let pin = |name: &str, version: &str| {
+        w.write(
+            "app/.atto.cli.toml",
+            &atto(
+                "@acme.bar.cli",
+                &format!("[source]\nroots=[\"cmd\"]\n[overrides]\n\"{name}\"=\"{version}\"\n"),
+            ),
+        );
+    };
+    for (name, version) in [
+        ("@acme.net.http", "^1.0.0"),
+        ("@acme.net.none", "1.0.0"),
+        ("@acme.bar.lib", "1.0.0"),
+        ("@acme.bar.cli", "1.0.0"),
+    ] {
+        pin(name, version);
+        assert!(!w.zed("app", &["install"]).status.success());
+        assert!(!w.0.path().join("app/.zpkg.lock").exists());
+    }
+    pin("@acme.net.http", "2.0.0");
+    w.ok("app", &["install"]);
+    w.ok("app", &["install", "--frozen"]);
+    let read = |name: &str| fs::read_to_string(w.0.path().join("app").join(name)).unwrap();
+    let manager = read(".zpkg.lock");
+    let lock = read(".atto.lock");
+    assert!(manager.contains("@acme.bar.lib =1.0.0"));
+    assert!(lock.contains("name = \"@acme.net.http\"\nversion = \"2.0.0\""));
+    w.write(
+        "app/.atto.daemon.toml",
+        &atto(
+            "@acme.bar.daemon",
+            "[source]\nroots=[\"service\"]\n[overrides]\n\"@acme.net.http\"=\"1.0.0\"\n",
+        ),
+    );
+    let out = w.zed("app", &["install"]);
+    assert!(!out.status.success());
+    assert!(
+        said(&out).contains("conflicting overrides"),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(read(".zpkg.lock"), manager);
+    assert_eq!(read(".atto.lock"), lock);
+}

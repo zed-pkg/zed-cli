@@ -51,3 +51,14 @@ The default is a portable copy in `.zed/atto`. On Unix, use an installed graph t
 The first command checks the lock pair and each store digest before updating `.atto.lock`. It creates links under `$ATTO_HOME/deps`, or `~/.atto/deps` by default. Set the same absolute `ATTO_HOME` for Zed and the compiler. A frozen install can restore a missing link without changing the locks. The last command returns to project-local copies. Neither projection command resolves versions. A graph with no external dependencies has no source entries and defaults to copies on its next edit.
 
 This implementation covers Zed registry packages with ordinary three-component names and one source mode per lock. It uses the existing Zed store and its permissions. Protect that store and your Atto home from other writers.
+
+## Resolve a version conflict
+
+When two dependencies require different versions of one registry package, an app, CLI or daemon can select a single exact version for the whole folder.
+
+    [overrides]
+    "@acme.net.http" = "2.0.0"
+
+The resolver applies this decision to direct and indirect requests. Zed reports each original requirement and records it under `[[atto_override]]` in `.zpkg.lock`. The compiler lock keeps the original dependency edges and the selected package version. Frozen installation checks the recorded requests against the installed manifests.
+
+Library manifests cannot declare overrides. Conflicting decisions, ranges as override values, attempts to replace local roots and unused names fail. Review API compatibility before selecting a version outside a package's declared requirements.
