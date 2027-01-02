@@ -5,6 +5,7 @@ pub mod asdf_environment;
 mod atto_lock;
 mod atto_manifest;
 mod atto_pack;
+mod atto_publish;
 pub mod attolang;
 pub mod auth;
 pub mod binary_archive;

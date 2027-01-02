@@ -19,7 +19,7 @@ use zed_interfaces::package_name::PackageName;
 use zed_interfaces::paths::MANIFEST_FILE;
 
 pub(crate) const LIBRARY_FILE: &str = ".atto.pkg.toml";
-const APP_FILES: [&str; 2] = [".atto.toml", ".atto.app.toml"];
+pub(crate) const APP_FILES: [&str; 2] = [".atto.toml", ".atto.app.toml"];
 const CLI_FILE: &str = ".atto.cli.toml";
 const DAEMON_FILE: &str = ".atto.daemon.toml";
 /// The library names the folder when there are several packages in it.
@@ -33,7 +33,21 @@ const FILES: [&str; 5] = [
 /// The org of a project whose name is not `@org.project.package`. It can use
 /// packages, and cannot be published.
 const LOCAL_ORG: &str = "local";
-const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+
+/// What `[package].kind` says in this manifest, if it is there.
+pub(crate) fn kind_of(file: &str) -> Option<&'static str> {
+    if APP_FILES.contains(&file) {
+        return Some("app");
+    }
+    [
+        (LIBRARY_FILE, "library"),
+        (CLI_FILE, "cli"),
+        (DAEMON_FILE, "daemon"),
+    ]
+    .into_iter()
+    .find_map(|(path, kind)| (file == path).then_some(kind))
+}
 
 /// Whether this folder has a manifest that Zed reads, `.zpkg.toml` or Atto's.
 pub(crate) fn has_manifest(dir: &Path) -> bool {
@@ -181,14 +195,49 @@ pub(crate) fn refuse_edit(dir: &Path, instead: &str) -> Result<()> {
 /// The Zed manifest of a folder that has only Atto manifests: the dependencies
 /// of all its packages. None when there are no such manifests.
 pub(crate) fn project_text(dir: &Path) -> Result<Option<String>> {
+    packages_text(dir, &read_packages(dir)?)
+}
+
+/// The first Atto manifest next to this file.
+pub(crate) fn present(path: &Path) -> Option<&'static str> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    FILES.into_iter().find(|file| dir.join(file).is_file())
+}
+
+/// What `zed validate` checks when it is given this manifest.
+pub(crate) struct Checked {
+    /// The manifests that were read, for messages.
+    pub(crate) files: String,
+    /// All of them as one Zed manifest.
+    pub(crate) text: String,
+}
+
+/// Check all Atto manifests of a folder, because they share one lock. `path` is
+/// one of them, or a `.zpkg.toml` that is not there. None for anything else.
+pub(crate) fn validate(path: &Path) -> Result<Option<Checked>> {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let exists = fs::symlink_metadata(path).is_ok();
+    let named = name.is_some_and(|name| FILES.contains(&name)) && exists;
+    if !named && (name != Some(MANIFEST_FILE) || exists) {
+        return Ok(None);
+    }
+    let dir = path.parent().unwrap_or(Path::new("."));
     let packages = read_packages(dir)?;
+    let files: Vec<&str> = packages.iter().map(|package| package.file).collect();
+    Ok(packages_text(dir, &packages)?.map(|text| Checked {
+        files: files.join(", "),
+        text,
+    }))
+}
+
+fn packages_text(dir: &Path, packages: &[Package]) -> Result<Option<String>> {
     let Some(first) = packages.first() else {
         return Ok(None);
     };
     let mut requirements: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for package in &packages {
+    for package in packages {
         for (name, dependency) in &package.dependencies {
-            if is_sibling(package, name, dependency, &packages)? {
+            if is_sibling(package, name, dependency, packages)? {
                 continue;
             }
             let wanted = dependency.requirement();
@@ -209,7 +258,7 @@ pub(crate) fn project_text(dir: &Path) -> Result<Option<String>> {
             (name, wanted)
         })
         .collect();
-    let paths = local_paths(dir, &packages)?;
+    let paths = local_paths(dir, packages)?;
     first.to_zed(dependencies, paths).map(Some)
 }
 
@@ -245,6 +294,7 @@ pub(crate) fn publish_text(dir: &Path) -> Result<Option<String>> {
         );
     }
     let file = package.file;
+    crate::atto_publish::refuse_app(file)?;
     if let Name::Local(_) = package.name {
         bail!("{file}: a published package needs a full name, such as \"@org.project.package\"");
     }
@@ -600,6 +650,12 @@ fn parse(file: &'static str, text: &str) -> Result<Package> {
         Some(_) => bail!("[package].{key} must be a string"),
     };
     let name = parse_name(&string("name")?.context("[package].name is missing")?)?;
+    if let (Some(own), Some(kind)) = (string("kind")?, kind_of(file)) {
+        ensure!(
+            own == kind,
+            "[package].kind is `{own}`, but {file} describes the kind `{kind}`"
+        );
+    }
     let version = string("version")?;
     if let Some(version) = &version {
         ensure!(
@@ -688,7 +744,7 @@ fn parse_name(text: &str) -> Result<Name> {
     Ok(Name::Local(slug.chars().take(64).collect()))
 }
 
-fn split_full(text: &str) -> Result<PackageName> {
+pub(crate) fn split_full(text: &str) -> Result<PackageName> {
     PackageName::parse(text).with_context(|| format!("`{text}` is not a package name"))
 }
 
@@ -743,7 +799,7 @@ fn parse_dependency(key: &str, value: Value, ranges_allowed: bool) -> Result<Dep
 }
 
 /// `MAJOR.MINOR.PATCH` and nothing else.
-fn is_exact(text: &str) -> bool {
+pub(crate) fn is_exact(text: &str) -> bool {
     semver::Version::parse(text)
         .is_ok_and(|version| version.pre.is_empty() && version.build.is_empty())
 }
