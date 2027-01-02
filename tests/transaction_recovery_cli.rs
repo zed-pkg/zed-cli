@@ -48,6 +48,16 @@ fn zed(project: &Path, home: &Path, arguments: &[&str]) -> Output {
 
 /// Copy a project that has staged files and an old-style record in it.
 fn check(relative: &str, existed: bool, prepare: impl Fn(&Path, &Path)) {
+    let temp = copy_project(relative, existed, prepare);
+    let clone = temp.path().join("clone");
+    let outside = temp.path().join("outside");
+    check_copy(&clone, &outside, temp.path());
+}
+fn copy_project(
+    relative: &str,
+    existed: bool,
+    prepare: impl Fn(&Path, &Path),
+) -> tempfile::TempDir {
     let temp = tempfile::tempdir().unwrap();
     let outside = temp.path().join("outside");
     fs::create_dir(&outside).unwrap();
@@ -74,8 +84,10 @@ fn check(relative: &str, existed: bool, prepare: impl Fn(&Path, &Path)) {
     git(&origin, &["commit", "-qm", "project"]);
     git(temp.path(), &["clone", "-q", "origin", "clone"]);
 
-    let clone = temp.path().join("clone");
-    let home = temp.path().join("home");
+    temp
+}
+fn check_copy(clone: &Path, outside: &Path, root: &Path) {
+    let home = root.join("home");
     fs::create_dir(&home).unwrap();
     for arguments in [
         &["install"][..],
@@ -83,7 +95,7 @@ fn check(relative: &str, existed: bool, prepare: impl Fn(&Path, &Path)) {
         &["add", "acme/widget"][..],
         &["uninstall"][..],
     ] {
-        let output = zed(&clone, &home, arguments);
+        let output = zed(clone, &home, arguments);
         let message = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "{arguments:?}");
         assert!(

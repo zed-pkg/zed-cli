@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -26,19 +26,22 @@ const BACKUPS_DIR: &str = "backups";
 /// Below the zed home: one folder per project, one file per transaction.
 const RECORDS_DIR: &str = "transactions";
 
-static HOME: Mutex<Option<PathBuf>> = Mutex::new(None);
+static HOME: OnceLock<PathBuf> = OnceLock::new();
 
-/// Set the zed home that keeps the records of this process.
-pub fn configure(home: &Path) {
-    if let Ok(mut configured) = HOME.lock() {
-        *configured = Some(home.to_path_buf());
-    }
+/// A CLI process owns a single trusted journal root. A later command cannot
+/// redirect an active transaction to another home.
+pub fn configure(home: &Path) -> Result<()> {
+    ensure!(
+        HOME.get_or_init(|| home.to_path_buf()) == home,
+        "cannot change transaction home"
+    );
+    Ok(())
 }
 
 #[cfg(not(test))]
 fn home() -> Result<PathBuf> {
-    if let Some(home) = HOME.lock().ok().and_then(|home| home.clone()) {
-        return Ok(home);
+    if let Some(home) = HOME.get() {
+        return Ok(home.clone());
     }
     match std::env::var_os("ZED_PKG_HOME").filter(|home| !home.is_empty()) {
         Some(home) => Ok(PathBuf::from(home)),
@@ -49,9 +52,13 @@ fn home() -> Result<PathBuf> {
 /// Unit tests share a process and configure many homes, so they get their own.
 #[cfg(test)]
 fn home() -> Result<PathBuf> {
-    static TEST_HOME: std::sync::LazyLock<tempfile::TempDir> =
-        std::sync::LazyLock::new(|| tempfile::tempdir().unwrap());
-    Ok(TEST_HOME.path().to_path_buf())
+    static TEST_HOME: OnceLock<std::io::Result<tempfile::TempDir>> = OnceLock::new();
+    Ok(TEST_HOME
+        .get_or_init(tempfile::tempdir)
+        .as_ref()
+        .map_err(|e| std::io::Error::new(e.kind(), e.to_string()))?
+        .path()
+        .to_path_buf())
 }
 
 /// Where the records of one project are, whatever path it was opened by.
@@ -158,7 +165,15 @@ impl ProjectTransaction {
             );
         }
 
-        let current_metadata = fs::symlink_metadata(path).ok();
+        self.stage(path, relative)
+    }
+
+    fn stage(&mut self, path: &Path, relative: PathBuf) -> Result<()> {
+        let current_metadata = match fs::symlink_metadata(path) {
+            Ok(meta) => Some(meta),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
         let existed = current_metadata.is_some();
         let preserve_source = relative == Path::new(LOCKFILE_FILE)
             && current_metadata
@@ -260,25 +275,25 @@ pub fn recover_pending(project: &Path) -> Result<usize> {
     let staging = project.join(STAGING_DIR);
     ensure_only_known(&staging, &records)?;
 
-    let mut recovered = 0usize;
-    for (id, metadata) in &records {
-        let root = staging.join(id.to_string());
-        // Without its staged files there is nothing to put back, and the
-        // project may be a new one at the same path.
-        if is_folder(&root)? {
-            if metadata.state == State::Active {
+    let recovered = records
+        .iter()
+        .try_fold(0usize, |count, (id, metadata)| -> Result<usize> {
+            let root = staging.join(id.to_string());
+            // Without its staged files there is nothing to put back, and the
+            // project may be a new one at the same path.
+            let active = is_folder(&root)? && metadata.state == State::Active;
+            if active {
                 restore(project, &root, metadata)?;
-                recovered += 1;
                 eprintln!(
                     "recovered interrupted zed transaction {id} in {}",
                     project.display()
                 );
-            } else {
+            } else if metadata.state == State::Committed && is_folder(&root)? {
                 fs::remove_dir_all(&root)?;
             }
-        }
-        forget(&folder.join(format!("{id}.json")));
-    }
+            forget(&folder.join(format!("{id}.json")));
+            Ok(count + usize::from(active))
+        })?;
     remove_empty_staging_parent(project);
     Ok(recovered)
 }
@@ -410,9 +425,8 @@ fn ensure_inside(project: &Path, relative: &Path) -> Result<()> {
         "refusing to transact over `{}`",
         relative.display()
     );
-    let mut parent = project.to_path_buf();
-    for component in relative.parent().into_iter().flat_map(Path::components) {
-        parent.push(component);
+    for ancestor in relative.ancestors().skip(1) {
+        let parent = project.join(ancestor);
         match fs::symlink_metadata(&parent) {
             Ok(metadata) => ensure!(
                 !metadata.is_symlink(),
@@ -420,7 +434,7 @@ fn ensure_inside(project: &Path, relative: &Path) -> Result<()> {
                 parent.display(),
                 relative.display()
             ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
                 return Err(error).with_context(|| format!("reading {}", parent.display()));
             }
@@ -445,13 +459,16 @@ fn forget(record: &Path) {
 }
 
 fn create_private_folder(folder: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder
-        .create(folder)
-        .with_context(|| format!("creating {}", folder.display()))
+    use std::os::unix::fs::DirBuilderExt;
+    #[cfg(unix)]
+    let created = fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder);
+    #[cfg(not(unix))]
+    let created = fs::create_dir_all(folder);
+    created.with_context(|| format!("creating {}", folder.display()))
 }
 
 fn project_relative(project: &Path, path: &Path) -> Result<PathBuf> {
@@ -511,245 +528,4 @@ fn remove_empty_staging_parent(project: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rollback_restores_replaced_and_removes_new_paths() {
-        let temp = tempfile::tempdir().unwrap();
-        let old = temp.path().join("tree/old.txt");
-        fs::create_dir_all(old.parent().unwrap()).unwrap();
-        fs::write(&old, "old").unwrap();
-        let new = temp.path().join("new.txt");
-        {
-            let mut transaction = ProjectTransaction::begin(temp.path()).unwrap();
-            transaction.backup(&temp.path().join("tree")).unwrap();
-            transaction.backup(&new).unwrap();
-            fs::create_dir_all(temp.path().join("tree")).unwrap();
-            fs::write(temp.path().join("tree/new.txt"), "new").unwrap();
-            fs::write(&new, "new").unwrap();
-        }
-        assert_eq!(fs::read_to_string(&old).unwrap(), "old");
-        assert!(!new.exists());
-        assert!(!temp.path().join(STAGING_DIR).exists());
-    }
-
-    #[test]
-    fn interrupted_uuid_transaction_is_recovered_on_next_begin() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("state");
-        fs::write(&path, "before").unwrap();
-        let mut transaction = ProjectTransaction::begin(temp.path()).unwrap();
-        let id = transaction.id();
-        assert_eq!(id.get_version(), Some(uuid::Version::Random));
-        transaction.backup(&path).unwrap();
-        fs::write(&path, "partial").unwrap();
-        // Simulate a hard exit: suppress Drop while leaving durable staging.
-        std::mem::forget(transaction);
-
-        assert_eq!(recover_pending(temp.path()).unwrap(), 1);
-        assert_eq!(fs::read_to_string(path).unwrap(), "before");
-    }
-
-    #[test]
-    fn commit_keeps_new_value_and_cleans_staging() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("state");
-        fs::write(&path, "before").unwrap();
-        let mut transaction = ProjectTransaction::begin(temp.path()).unwrap();
-        transaction.backup(&path).unwrap();
-        fs::write(&path, "after").unwrap();
-        transaction.commit().unwrap();
-        assert_eq!(fs::read_to_string(path).unwrap(), "after");
-        assert!(!temp.path().join(STAGING_DIR).exists());
-    }
-
-    #[test]
-    fn lockfile_checkpoint_stays_visible_and_exact_after_commit() {
-        let temp = tempfile::tempdir().unwrap();
-        let lock = temp.path().join(LOCKFILE_FILE);
-        let original = b"# retained provenance\nversion = 1\n";
-        fs::write(&lock, original).unwrap();
-
-        let mut transaction = ProjectTransaction::begin(temp.path()).unwrap();
-        transaction.backup(&lock).unwrap();
-        assert_eq!(fs::read(&lock).unwrap(), original);
-        transaction.commit().unwrap();
-
-        assert_eq!(fs::read(&lock).unwrap(), original);
-        assert!(!temp.path().join(STAGING_DIR).exists());
-    }
-
-    #[test]
-    fn lockfile_checkpoint_restores_exact_bytes_after_failed_rewrite() {
-        let temp = tempfile::tempdir().unwrap();
-        let lock = temp.path().join(LOCKFILE_FILE);
-        let original = b"# retained provenance\nversion = 1\n";
-        fs::write(&lock, original).unwrap();
-
-        {
-            let mut transaction = ProjectTransaction::begin(temp.path()).unwrap();
-            transaction.backup(&lock).unwrap();
-            fs::write(&lock, b"version = 999\n").unwrap();
-        }
-
-        assert_eq!(fs::read(&lock).unwrap(), original);
-        assert!(!temp.path().join(STAGING_DIR).exists());
-    }
-
-    /// Leave a transaction as a killed process would, after it staged `path`.
-    fn interrupt(project: &Path, path: &Path) -> PathBuf {
-        let mut transaction = ProjectTransaction::begin(project).unwrap();
-        transaction.backup(path).unwrap();
-        let root = transaction.root.clone();
-        std::mem::forget(transaction);
-        root
-    }
-
-    #[test]
-    fn staged_files_without_a_record_are_left_alone() {
-        let temp = tempfile::tempdir().unwrap();
-        let first = temp.path().join("first");
-        fs::create_dir(&first).unwrap();
-        fs::write(first.join("state"), "before").unwrap();
-        interrupt(&first, &first.join("state"));
-
-        // The same files in another folder are not this computer's work.
-        let second = temp.path().join("second");
-        fs::rename(&first, &second).unwrap();
-        fs::write(second.join("state"), "current").unwrap();
-        for attempt in [
-            recover_pending(&second).map(|_| ()),
-            ProjectTransaction::begin(&second).map(|_| ()),
-        ] {
-            let error = attempt.unwrap_err().to_string();
-            assert!(error.contains("did not put there"), "{error}");
-        }
-        assert_eq!(fs::read(second.join("state")).unwrap(), b"current");
-        assert_eq!(
-            fs::read_dir(second.join(STAGING_DIR)).unwrap().count(),
-            1,
-            "the staged files must still be there"
-        );
-    }
-
-    #[test]
-    fn a_new_project_at_the_same_path_is_not_changed() {
-        let temp = tempfile::tempdir().unwrap();
-        let project = temp.path().join("project");
-        fs::create_dir(&project).unwrap();
-        interrupt(&project, &project.join("generated"));
-        fs::remove_dir_all(&project).unwrap();
-        fs::create_dir(&project).unwrap();
-        fs::write(project.join("generated"), "part of the new project").unwrap();
-
-        assert_eq!(recover_pending(&project).unwrap(), 0);
-        assert!(project.join("generated").exists());
-        assert!(!records_of(&project).unwrap().exists());
-    }
-
-    #[test]
-    fn records_are_removed_when_a_transaction_ends() {
-        let temp = tempfile::tempdir().unwrap();
-        let folder = records_of(temp.path()).unwrap();
-        let transaction = ProjectTransaction::begin(temp.path()).unwrap();
-        assert_eq!(records(&folder).unwrap().len(), 1);
-        transaction.commit().unwrap();
-        assert!(!folder.exists());
-        drop(ProjectTransaction::begin(temp.path()).unwrap());
-        assert!(!folder.exists());
-    }
-
-    #[test]
-    fn git_and_staging_paths_are_refused() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut transaction = ProjectTransaction::begin(temp.path()).unwrap();
-        for path in [
-            ".git/config",
-            ".git",
-            ".GIT/config",
-            "vendor/client/.git/config",
-            ".git./config",
-            "git~1/config",
-            ".zpkg-staging/other",
-            "",
-        ] {
-            assert!(
-                transaction.backup(&temp.path().join(path)).is_err(),
-                "{path}"
-            );
-        }
-        transaction
-            .backup(&temp.path().join(".gitmodules"))
-            .unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn nothing_is_changed_through_a_link() {
-        use std::os::unix::fs::symlink;
-        let temp = tempfile::tempdir().unwrap();
-        let outside = temp.path().join("outside");
-        fs::create_dir(&outside).unwrap();
-        fs::write(outside.join("file"), "outside").unwrap();
-        let project = temp.path().join("project");
-        fs::create_dir_all(project.join("folder")).unwrap();
-        symlink(&outside, project.join("link")).unwrap();
-
-        // While staging.
-        let mut transaction = ProjectTransaction::begin(&project).unwrap();
-        assert!(transaction.backup(&project.join("link/file")).is_err());
-        drop(transaction);
-
-        // While restoring: a folder became a link in the meantime.
-        interrupt(&project, &project.join("folder/file"));
-        fs::remove_dir(project.join("folder")).unwrap();
-        symlink(&outside, project.join("folder")).unwrap();
-        assert!(recover_pending(&project).is_err());
-        assert_eq!(fs::read(outside.join("file")).unwrap(), b"outside");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_link_in_place_of_staged_files_is_refused() {
-        use std::os::unix::fs::symlink;
-        let temp = tempfile::tempdir().unwrap();
-        let elsewhere = temp.path().join("elsewhere");
-        fs::create_dir(&elsewhere).unwrap();
-        for replaced in 0..4 {
-            let project = temp.path().join(format!("project-{replaced}"));
-            fs::create_dir(&project).unwrap();
-            fs::write(project.join("state"), "before").unwrap();
-            let root = interrupt(&project, &project.join("state"));
-            fs::write(project.join("state"), "current").unwrap();
-            let backups = root.join(BACKUPS_DIR);
-            let backup = fs::read_dir(&backups).unwrap().next().unwrap().unwrap();
-            let place = [
-                project.join(STAGING_DIR),
-                root.clone(),
-                backups.clone(),
-                backup.path(),
-            ][replaced]
-                .clone();
-            remove_path(&place).unwrap();
-            symlink(&elsewhere, &place).unwrap();
-
-            assert!(recover_pending(&project).is_err(), "{}", place.display());
-            assert_eq!(fs::read(project.join("state")).unwrap(), b"current");
-        }
-        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_staged_link_is_restored_as_a_link() {
-        use std::os::unix::fs::symlink;
-        let temp = tempfile::tempdir().unwrap();
-        let link = temp.path().join("package");
-        symlink("store", &link).unwrap();
-        interrupt(temp.path(), &link);
-        assert!(fs::symlink_metadata(&link).is_err());
-        assert_eq!(recover_pending(temp.path()).unwrap(), 1);
-        assert_eq!(fs::read_link(&link).unwrap(), Path::new("store"));
-    }
-}
+mod tests;

@@ -348,6 +348,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 #[inline(never)]
 fn run_configured(cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
     let cfg = Config::from_globals(&cli.globals)?;
+    zed_cli::transaction::configure(&cfg.home)?;
     let git_submodules = cli.globals.git_submodules;
     if cwd
         .join(zed_cli::transaction::STAGING_DIR)

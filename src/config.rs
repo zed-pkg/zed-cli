@@ -119,7 +119,6 @@ impl Config {
             },
         };
         crate::project_code::configure(&cfg.home, globals.allow_project_code);
-        crate::transaction::configure(&cfg.home);
         crate::source_fallback::apply_cli_overrides(
             globals.r2_public_base.clone(),
             globals.r2_public_key.clone(),
