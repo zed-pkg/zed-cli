@@ -65,6 +65,7 @@ pub(super) fn read(directory: &File) -> Result<Inputs> {
         "workspace sums too large"
     );
     Ok(Inputs {
+        excluded: Default::default(),
         name: members.keys().next().context("invalid go.work")?.clone(),
         go: workspace.go,
         direct,

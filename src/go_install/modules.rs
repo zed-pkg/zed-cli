@@ -40,6 +40,7 @@ pub(super) fn restore(
         let main = MainModules {
             name: &inputs.name,
             members: &inputs.members,
+            excluded: &inputs.excluded,
         };
         let selected = select_versions(&main, &inputs.requirements, |path, pin| {
             load_manifest(source, &proxy, inputs, path, pin)

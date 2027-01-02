@@ -14,6 +14,7 @@ const MAX_EDGES: usize = 1024;
 /// Modules that the graph must not refer to: the ones being built.
 pub(super) struct MainModules<'a> {
     pub(super) name: &'a str,
+    pub(super) excluded: &'a BTreeSet<Requirement>,
     pub(super) members: &'a BTreeSet<String>,
 }
 
@@ -47,11 +48,18 @@ impl Graph {
         main: &MainModules<'_>,
         mut load: impl FnMut(&str, &Pin) -> Result<BTreeMap<String, Pin>>,
     ) -> Result<BTreeMap<String, Pin>> {
+        let mut omitted = BTreeSet::new();
         while let Some((path, pin)) = self.queue.pop_front() {
             ensure!(
                 path != main.name && !main.members.contains(&path),
                 "dependency on main module unsupported"
             );
+            // A main-module exclusion removes this precise edge before any
+            // fetch. Never synthesize an alternative from arbitrary go.sum rows.
+            if main.excluded.contains(&(path.clone(), pin.clone())) {
+                omitted.insert(path);
+                continue;
+            }
             if !self.visited.insert((path.clone(), pin.clone())) {
                 continue;
             }
@@ -69,6 +77,10 @@ impl Graph {
             ensure!(self.edges <= MAX_EDGES, "too many module edges");
             self.queue.extend(required);
         }
+        ensure!(
+            omitted.iter().all(|path| self.selected.contains_key(path)),
+            "excluded dependency has no remaining requirement"
+        );
         Ok(self.selected)
     }
 }
