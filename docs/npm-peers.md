@@ -10,4 +10,4 @@ Zed preserves peer declarations when generating v3 locks. Both generation and fr
 
 Supported requirements are complete stable versions, caret and tilde ranges with complete stable lower bounds. Missing, incompatible, transitive-only or shadowed providers fail. A nested copy is rejected even if it has a compatible version. Automatic selection is off by default. Root peer declarations, peer metadata including optional peers, peer-only lock markers, self peers and overlapping dependency and peer declarations are unsupported.
 
-Run `cargo test --locked --lib npm_ci` and `python3 scripts/check-npm-graph.py target/debug/zed-npm-ci` after building the binary. The latter uses local tarballs and runs a Node consumer.
+Run `cargo test --locked --lib npm_ci` and `node scripts/check-npm-graph.ts target/debug/zed-npm-ci` after building the binary. The latter uses local tarballs and runs a Node consumer.

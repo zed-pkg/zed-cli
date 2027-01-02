@@ -5,9 +5,10 @@ on:
       - src/main.rs
       - src/cli.rs
       - src/npm_ci/**
-      - scripts/check-npm-graph.py
+      - scripts/check-npm-graph.ts
       - src/bin/zed-npm-ci.rs
-      - scripts/check-npm-ci.py
+      - scripts/check-npm-ci.ts
+      - scripts/lib/**
       - .github/workflows/npm-leaves.yml
       - Cargo.toml
       - Cargo.lock
@@ -25,9 +26,13 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
       - run: cargo build --locked --bin zed-npm-ci --bin zed
-      - run: python3 scripts/check-npm-graph.py target/debug/zed-npm-ci
-      - run: python3 scripts/check-npm-ci.py target/debug/zed-npm-ci
+      - run: node scripts/check-npm-graph.ts target/debug/zed-npm-ci
+      - run: node scripts/check-npm-ci.ts target/debug/zed-npm-ci
       - name: Download a pinned public tarball and run Node without npm
         run: |
           set -euo pipefail

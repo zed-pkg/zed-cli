@@ -1,0 +1,48 @@
+# Temporary: runs each Python check beside its TypeScript port. Removed together with the Python.
+name: Compare Python and TypeScript checks
+on:
+  push:
+    branches: [chore/python-checks-to-typescript]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: cargo build --locked --bin zed --bin zed-cargo-vendor --bin zed-npm-ci
+      - name: Run old and new on a working binary and on three broken ones
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/compare"; mkdir -p "$out"
+          wrap() { printf '#!/bin/sh\n%s\n' "$2" > "$1"; chmod 755 "$1"; }
+          compare() {
+            script=$1; real="$PWD/target/debug/$2"; dir="$out/$script"; mkdir "$dir"
+            wrap "$dir/always-zero" "'$real' \"\$@\"; exit 0"
+            wrap "$dir/silent" "exec '$real' \"\$@\" 2>/dev/null"
+            wrap "$dir/reworded" "e=\$(/usr/bin/mktemp); '$real' \"\$@\" 2>\"\$e\"; c=\$?; /usr/bin/sed 's/$3/REWORDED/' \"\$e\" >&2; exit \$c"
+            for case in working always-zero silent reworded; do
+              binary="$dir/$case"; [ "$case" = working ] && binary="$real"
+              python3 "scripts/$script.py" "$binary" >"$dir/$case.old" 2>"$dir/$case.old.err"; old=$?
+              node "scripts/$script.ts" "$binary" >"$dir/$case.new" 2>"$dir/$case.new.err"; new=$?
+              cmp -s "$dir/$case.old" "$dir/$case.new" && same=identical || same=DIFFERENT
+              echo "RESULT | $script | $case | exit $old/$new | $(grep -c PASS "$dir/$case.new") PASS lines, stdout $same | $(tail -1 "$dir/$case.old.err" | cut -c1-110) | $(grep -m1 Error "$dir/$case.new.err" | cut -c1-130)"
+            done > "$out/$script.txt"
+          }
+          compare check-npm-graph zed-npm-ci 'overlapping root requirements' &
+          compare check-npm-ci zed-npm-ci 'nothing' &
+          compare check-npm-shared-cache zed 'unsafe cache directory' &
+          compare check-cargo-vendor zed-cargo-vendor 'invalid archive path' &
+          wait
+          cat "$out"/*.txt
+          ! grep -q DIFFERENT "$out"/*.txt
