@@ -24,11 +24,15 @@ fn detect(root: &Path) -> Result<&'static str> {
         for file in [
             ".zpkg.toml",
             ".zpkg.lock",
-            ".atto.pkg.toml",
             ".ores.pkg.toml",
-            ".atto.toml",
+            ".atto.lock",
+            ".atto.foreign.toml",
+            ".atto.foreign.lock",
             "go.work",
-        ] {
+        ]
+        .into_iter()
+        .chain(crate::atto_manifest::FILES)
+        {
             ensure!(
                 !present(ancestor, file)?,
                 "ambiguous project ({file}), choose an explicit ecosystem"

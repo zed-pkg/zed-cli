@@ -1450,3 +1450,55 @@ fn shared_ownership_is_checked_before_any_lock_or_edit() {
         assert!(!root.join(".atto.lock").exists());
     }
 }
+
+#[test]
+fn plain_install_keeps_atto_authority_beside_package_json() {
+    let world = World::new();
+    library(&world, "http", "1.4.2", "");
+    for (index, marker) in [
+        ".atto.pkg.toml",
+        ".atto.toml",
+        ".atto.app.toml",
+        ".atto.cli.toml",
+        ".atto.daemon.toml",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = format!("mixed{index}");
+        let root = world.0.path().join(&dir);
+        let need = "[dependencies]\n\"@acme.net.http\" = \"1.4.2\"\n";
+        world.write(&format!("{dir}/{marker}"), &atto("@acme.demo.app", need));
+        world.write(
+            &format!("{dir}/package.json"),
+            r#"{"name":"frontend","version":"1.0.0"}"#,
+        );
+        world.write(&format!("{dir}/web/package.json"), r#"{"name":"web"}"#);
+        let child = format!("{dir}/web");
+        let ambiguous = world.zed(&child, &["install", "--ecosystem", "auto"]);
+        assert!(!ambiguous.status.success());
+        assert!(said(&ambiguous).contains(marker), "{}", said(&ambiguous));
+        assert!(!root.join("web/node_modules").exists());
+
+        world.ok(&dir, &["install"]);
+        assert!(world.installed(&dir, "net.http"), "{marker}");
+        let lock = fs::read(root.join(".atto.lock")).unwrap();
+        let manager = fs::read(root.join(".zpkg.lock")).unwrap();
+        world.ok(&dir, &["install", "--frozen"]);
+        assert_eq!(fs::read(root.join(".atto.lock")).unwrap(), lock);
+        assert_eq!(fs::read(root.join(".zpkg.lock")).unwrap(), manager);
+        assert!(!root.join("node_modules").exists(), "{marker}");
+        assert!(!root.join("package-lock.json").exists(), "{marker}");
+
+        world.write(
+            &format!("{dir}/package-lock.json"),
+            r#"{"lockfileVersion":3,"packages":{"":{"name":"frontend","version":"1.0.0"}}}"#,
+        );
+        if cfg!(unix) {
+            world.ok(&dir, &["install", "--ecosystem", "npm", "--frozen"]);
+            assert!(root.join("node_modules").is_dir());
+        }
+        assert_eq!(fs::read(root.join(".atto.lock")).unwrap(), lock);
+        assert_eq!(fs::read(root.join(".zpkg.lock")).unwrap(), manager);
+    }
+}
