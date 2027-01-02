@@ -1,0 +1,87 @@
+{
+  "about": "Versions signed with the key that `seed` makes. zed-infra and zed-cli have the same copy, so that both agree on the signed bytes.",
+  "seed": "0707070707070707070707070707070707070707070707070707070707070707",
+  "cases": [
+    {
+      "what": "three levels, with a commit",
+      "org": "acme",
+      "project": "net",
+      "name": "http",
+      "version": "1.4.0",
+      "meta": {
+        "sha256": "abababababababababababababababababababababababababababababababab",
+        "size": 1234,
+        "format": "tar.gz",
+        "vcs_tag": "v1.4.0",
+        "vcs_commit": "cccccccccccccccccccccccccccccccccccccccc",
+        "published_at": "2026-12-29T10:00:00Z"
+      },
+      "key": {
+        "key_id": "acme-2026",
+        "algorithm": "ed25519",
+        "public_key_multibase": "zGmaDrppBC7P5ARKV8g3djiwP89vz1jLK23V2GBjuAEGB",
+        "state": "active"
+      },
+      "signed": "{\"org\":\"acme\",\"project\":\"net\",\"name\":\"http\",\"version\":\"1.4.0\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1234,\"format\":\"tar.gz\",\"vcs_tag\":\"v1.4.0\",\"vcs_commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"published_at\":\"2026-12-29T10:00:00Z\"}",
+      "signature": {
+        "key_id": "acme-2026",
+        "algorithm": "ed25519",
+        "signature_multibase": "z4b6syjMMJ21jMVERaKK9WJn8PnB3X9386hc9FSvy7oTq7fmZc1kyUt85BLeJWwQiVozAQBmr9f3mp8Q5w8onzR2v"
+      }
+    },
+    {
+      "what": "two levels, no commit, a zip",
+      "org": "acme",
+      "name": "http",
+      "version": "2.0.0-rc.1",
+      "meta": {
+        "sha256": "abababababababababababababababababababababababababababababababab",
+        "size": 9,
+        "format": "zip",
+        "vcs_tag": "v2.0.0-rc.1",
+        "vcs_commit": null,
+        "published_at": "2026-12-29T10:00:00Z"
+      },
+      "key": {
+        "key_id": "acme-2026",
+        "algorithm": "ed25519",
+        "public_key_multibase": "zGmaDrppBC7P5ARKV8g3djiwP89vz1jLK23V2GBjuAEGB",
+        "state": "active"
+      },
+      "signed": "{\"org\":\"acme\",\"name\":\"http\",\"version\":\"2.0.0-rc.1\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":9,\"format\":\"zip\",\"vcs_tag\":\"v2.0.0-rc.1\",\"vcs_commit\":\"\",\"published_at\":\"2026-12-29T10:00:00Z\"}",
+      "signature": {
+        "key_id": "acme-2026",
+        "algorithm": "ed25519",
+        "signature_multibase": "zLGjSeeCtFZncFSH8wXPxuY1kf6cz5CEW5oYiMXDQz6VApKdfr157NV3VFBm5vY5JbtXN4k8u53LcvahXhFcJS5B"
+      }
+    },
+    {
+      "what": "owned by a domain, with letters that JSON escapes",
+      "org": "com.acme",
+      "project": "net",
+      "name": "http",
+      "version": "1.0.0",
+      "meta": {
+        "sha256": "abababababababababababababababababababababababababababababababab",
+        "size": 1,
+        "format": "tar.gz",
+        "vcs_tag": "tag \"ä\"\\ \u0001\n/<",
+        "vcs_commit": "",
+        "published_at": "2026-12-29T10:00:00Z",
+        "mirrors": []
+      },
+      "key": {
+        "key_id": "acme-2026",
+        "algorithm": "ed25519",
+        "public_key_multibase": "zGmaDrppBC7P5ARKV8g3djiwP89vz1jLK23V2GBjuAEGB",
+        "state": "active"
+      },
+      "signed": "{\"org\":\"com.acme\",\"project\":\"net\",\"name\":\"http\",\"version\":\"1.0.0\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1,\"format\":\"tar.gz\",\"vcs_tag\":\"tag \\\"ä\\\"\\\\ \\u0001\\n/<\",\"vcs_commit\":\"\",\"published_at\":\"2026-12-29T10:00:00Z\"}",
+      "signature": {
+        "key_id": "acme-2026",
+        "algorithm": "ed25519",
+        "signature_multibase": "zrH9QZ1DpSm6gVLcDTrLLQd6NoVZK3EBxnFBfTrrgWpBRenux3eiXBpjjuziw2csfx9SntbiCMwsfyPNjdri3ayn"
+      }
+    }
+  ]
+}

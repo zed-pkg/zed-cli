@@ -16,13 +16,13 @@ use zed_interfaces::lockfile::Lockfile;
 use zed_interfaces::mirror::{
     MIRROR_BOOTSTRAP_PATH, MirrorDescriptorV1, MirrorKindV1, default_public_mirrors,
 };
-use zed_interfaces::paths::{LOCKFILE_FILE, MANIFEST_FILE};
+use zed_interfaces::paths::LOCKFILE_FILE;
 use zed_interfaces::signing::PublisherKeySetV1;
 
 use crate::cli::{KeyCmd, MirrorCmd};
 use crate::config::Config;
 use crate::mirror::{MirrorClient, merge_mirrors, registry_mirror};
-use crate::publisher_keys::KeyStore;
+use crate::publisher_keys::{KeyStore, SIGNING_KEY_ENV};
 use crate::registry::{HttpRegistry, max_artifact_bytes};
 
 pub fn run_mirror(cwd: &Path, cfg: &Config, cmd: MirrorCmd) -> Result<()> {
@@ -42,19 +42,18 @@ pub fn run_key(cfg: &Config, cmd: KeyCmd) -> Result<()> {
             println!("created signing key `{}/{}`", org, key_id);
             println!("private key: {}", path.display());
             println!();
-            println!("Enroll the public half so consumers can verify what mirrors serve.");
-            println!("Add to .zpkg.toml:");
+            println!("public key:  {}", stored.public_key_multibase);
             println!();
-            println!("  [[signing.key]]");
-            println!("  key_id = \"{key_id}\"");
-            println!("  algorithm = \"ed25519\"");
-            println!(
-                "  public_key_multibase = \"{}\"",
-                stored.public_key_multibase
-            );
-            println!("  state = \"active\"");
+            if crate::registry::is_public_registry(&cfg.registry) {
+                println!("An owner of {org} adds it at {}:", keys_page(&org));
+                println!("enter the name `{key_id}` and the public key above.");
+            } else {
+                println!("Then: zed key enroll --org {org} --key-id {key_id}");
+            }
             println!();
-            println!("Then: zed key enroll --org {org} --key-id {key_id}");
+            println!("From then on every new version of {org} must be signed, and `zed publish`");
+            println!("does it. Keep a copy of the private key in a safe place. In CI, put the");
+            println!("whole file into the secret {SIGNING_KEY_ENV}.");
             Ok(())
         }
         KeyCmd::List { org } => {
@@ -409,8 +408,20 @@ fn sync(cwd: &Path, cfg: &Config, output: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Where an owner changes keys. No token can, because a stolen one could then
+/// sign as well.
+fn keys_page(org: &str) -> String {
+    format!("https://app.zpkg.net/keys?org={org}")
+}
+
 fn enroll(cfg: &Config, store: &KeyStore, org: &str, key_id: &str) -> Result<()> {
     let stored = store.load(org, key_id)?;
+    if crate::registry::is_public_registry(&cfg.registry) {
+        println!("An owner of {org} adds this key at {}:", keys_page(org));
+        println!("name:       {key_id}");
+        println!("public key: {}", stored.public_key_multibase);
+        return Ok(());
+    }
     let token = cfg
         .resolve_token()?
         .context("enrolling a signing key needs an org `owner` token; run `zed login`")?;
@@ -448,7 +459,6 @@ fn enroll(cfg: &Config, store: &KeyStore, org: &str, key_id: &str) -> Result<()>
     println!("enrolled `{org}/{key_id}`");
     println!();
     println!("Consumers pin this key the first time they resolve one of your packages.");
-    println!("Declare it in {MANIFEST_FILE} too, so it travels with the source.");
     Ok(())
 }
 

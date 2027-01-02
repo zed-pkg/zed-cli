@@ -936,6 +936,10 @@ impl Registry for FallbackRegistry {
         }
     }
 
+    fn signing_keys(&self, org: &str) -> Result<Vec<zed_interfaces::signing::PublisherKeyV1>> {
+        self.inner.signing_keys(org)
+    }
+
     fn get_locked_version(&self, locked: &LockedPackage) -> Result<VersionMetadata> {
         match self.inner.get_locked_version(locked) {
             Err(error) if is_outage(&error) => {

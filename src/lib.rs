@@ -159,6 +159,7 @@ pub mod publisher_keys;
 pub mod r2g;
 pub mod registry;
 pub mod release;
+mod signature_check;
 pub mod source_fallback;
 pub mod store;
 pub mod task_cli;
