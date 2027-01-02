@@ -70,3 +70,11 @@ A library, CLI, app and daemon can share a folder and a lock. Each program needs
 Run `zed validate` before installation. To compare the CLI and both compiler readers on the [15 shared specification cases](https://github.com/atto-lang/atto-spec/blob/6b4dae81f8e736251bcd98c85d5127ed1c8413db/conformance/several-packages-v1.json), use Python 3.10 or later and both compiler classpaths.
 
     python3 scripts/check-atto-owners.py target/debug/zed "$JAVA_CP" "$GRAAL_CP"
+
+## Run the frozen graph through Graal Native Image
+
+Build the Graal CLI with the `native-aot` Maven profile in `atto-source.graal` and verify its component version. Run the following on Linux from the Zed checkout.
+
+    bash scripts/check-atto-shared-lock.sh target/debug/zed --graal-native /path/to/target/ores-aot
+
+The test requires an AOT build and invokes the native CLI for each guest run. It checks vendor copies, repair of a missing dependency link, a changed root override and rejection of modified vendor source. An AOT runtime can still interpret guest code. This run measures package loading and execution in the native runtime, independently of the two JVM classpaths.

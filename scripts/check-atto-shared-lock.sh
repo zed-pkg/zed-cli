@@ -1,15 +1,26 @@
 #!/usr/bin/env bash
-# Run with an ordinary Zed binary and two independent Atto JVM classpaths.
+# Check two independent Atto JVM classpaths, or the Graal Native Image CLI.
 # Each classpath starts with that compiler's target/classes directory.
 set -euo pipefail
 if [[ $# != 3 ]]; then
     echo 'usage: bash scripts/check-atto-shared-lock.sh ZED JAVA_CLASSPATH GRAAL_CLASSPATH' >&2
+    echo '   or: bash scripts/check-atto-shared-lock.sh ZED --graal-native ORES_AOT' >&2
     exit 2
 fi
 zed=$(realpath "$1")
-java_cp=$2
-graal_cp=$3
-[[ -x "$zed" && "$java_cp" != "$graal_cp" ]]
+[[ -x "$zed" ]]
+if [[ $2 == --graal-native ]]; then
+    native_cp=$(realpath "$3")
+    [[ -x "$native_cp" ]]
+    "$native_cp" --build-info | grep -F '"build_mode":"aot"'
+    sha256sum "$native_cp"
+    targets=(native)
+else
+    java_cp=$2
+    graal_cp=$3
+    [[ "$java_cp" != "$graal_cp" ]]
+    targets=(java graal)
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work"/{registry,home,lib/src,consumer/{src,cmd}}
@@ -114,9 +125,16 @@ class Run {
 }
 JAVA
 run_guest() {
-    java -cp "$1" "$work/Run.java" "${2:-42}"
+    if [[ $target == native ]]; then
+        local got
+        got=$("$1" --mode=aot --no-prompt --allow-read --allow-env=ATTO_HOME --allow-import cmd/main.atto) || return $?
+        printf 'native guest output %s\n' "$got"
+        [[ "$got" == "${2:-42}" ]]
+    else
+        java -cp "$1" "$work/Run.java" "${2:-42}"
+    fi
 }
-for target in java graal; do
+for target in "${targets[@]}"; do
     cp_var="${target}_cp"
     echo "running $target against the frozen Zed graph"
     run_guest "${!cp_var}"
@@ -131,7 +149,7 @@ rm "$link"
 "$zed" install --frozen --install-mode copy
 test -L "$link"
 cmp .atto.lock "$work/dependency.lock"
-for target in java graal; do
+for target in "${targets[@]}"; do
     cp_var="${target}_cp"
     echo "running $target against the dependency link"
     run_guest "${!cp_var}"
@@ -146,13 +164,13 @@ TOML
 "$zed" install --install-mode copy
 grep -F '@acme.demo.lib =1.4.2' .zpkg.lock
 "$zed" install --frozen --install-mode copy
-for target in java graal; do
+for target in "${targets[@]}"; do
     cp_var="${target}_cp"
     echo "running $target against the shared override"
     run_guest "${!cp_var}" 51
 done
 echo '// changed' >> .zed/atto/acme/net/numbers/src/lib.atto
-for target in java graal; do
+for target in "${targets[@]}"; do
     cp_var="${target}_cp"
     if run_guest "${!cp_var}" 51 > "$work/rejected" 2>&1; then
         echo "$target accepted modified vendor bytes" >&2
