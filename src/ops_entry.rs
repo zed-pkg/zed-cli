@@ -389,6 +389,11 @@ pub(crate) fn install_with_permissions(
             .context("finalizing Dart package-manager wiring")?;
         git_lock.finish(project).context(GitLockFinalizeError)?;
         crate::atto_lock::refresh(project, frozen, &cfg.home).context("writing .atto.lock")?;
+        if !implementation::RECEIPT_REQUIRED {
+            crate::foreign::report(crate::foreign::refresh(project, &cfg.home, frozen)?)?;
+        } else {
+            crate::foreign::require_empty(project)?;
+        }
         Ok(outcome)
     })
 }
@@ -429,6 +434,9 @@ pub(crate) fn install_frozen_lock_only_with_permissions(
 pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Result<()> {
     crate::project_lock::with_lock(project, "uninstall Zed dependency graph", || {
         implementation::uninstall(project, cfg, specs)?;
+        if specs.is_empty() {
+            crate::foreign::remove(project)?;
+        }
         crate::atto_lock::remove_uninstalled(project)
     })
 }

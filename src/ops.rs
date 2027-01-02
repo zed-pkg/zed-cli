@@ -2830,6 +2830,7 @@ fn install_locked(
     crate::atto_lock::record_overrides(project, frozen, &atto_pins, &mut std::io::stderr())?;
     if editing {
         crate::atto_lock::finish_edit(project, linked, store)?;
+        crate::foreign::edit(project, &cfg.home, &mut transaction)?;
     }
     store.record_project(project, shas)?;
     transaction.commit()?;

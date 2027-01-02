@@ -327,6 +327,17 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             AttolangCmd::Layers { inventory, profile } => {
                 return zed_cli::attolang::layers::print_plan(inventory, profile);
             }
+            AttolangCmd::Foreign { json } => {
+                let environment = zed_cli::foreign::environment(&cwd)?;
+                if *json {
+                    println!("{}", serde_json::to_string(&environment)?);
+                } else {
+                    for (name, value) in environment {
+                        println!("export {name}='{}'", value.replace('\'', "'\\''"));
+                    }
+                }
+                return Ok(());
+            }
             AttolangCmd::Paths { json } => {
                 let paths =
                     zed_cli::attolang::installed_paths(&Config::from_globals(&cli.globals)?, &cwd)?;

@@ -121,7 +121,30 @@ fn link_path(entry: &Entry, create: bool) -> Checked<PathBuf> {
     Ok(path)
 }
 
+/// Only consult the exact links in the verified projection, even if a stale
+/// .zed/atto directory is present in the checkout.
+pub(crate) fn linked_packages(project: &Path) -> Checked<Vec<(String, PathBuf)>> {
+    let request = atto_manifest::lock_request(project)?.context("missing Atto manifest")?;
+    let (_stage, entries, vendored) = prepare(project, &request)?;
+    let prior = read_regular(&project.join(FILE))?.context("missing Atto lock")?;
+    ensure!(
+        render(&vendored, &entries)? == prior,
+        "stale linked Atto projection"
+    );
+    entries
+        .iter()
+        .map(|entry| {
+            let folder = verified_target(entry)?;
+            Ok((entry.name.trim_start_matches('@').to_owned(), folder))
+        })
+        .collect()
+}
+
 pub(super) fn verify(entry: &Entry) -> Checked<()> {
+    verified_target(entry).map(|_| ())
+}
+
+fn verified_target(entry: &Entry) -> Checked<PathBuf> {
     let link = link_path(entry, false)?;
     ensure!(link.is_symlink(), "missing Atto link {}", link.display());
     let target = link.canonicalize()?;
@@ -130,7 +153,7 @@ pub(super) fn verify(entry: &Entry) -> Checked<()> {
         "changed Atto dependency files for {}",
         entry.name
     );
-    Ok(())
+    Ok(target)
 }
 
 pub(super) fn install(project: &Path, store: &Store, entries: &[Entry]) -> Checked<()> {

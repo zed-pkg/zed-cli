@@ -56,7 +56,7 @@ pub(crate) fn has_manifest(dir: &Path) -> bool {
     dir.join(MANIFEST_FILE).is_file() || has_atto_manifest(dir)
 }
 
-fn has_atto_manifest(dir: &Path) -> bool {
+pub(crate) fn has_atto_manifest(dir: &Path) -> bool {
     FILES.iter().any(|file| dir.join(file).is_file())
 }
 
@@ -499,6 +499,11 @@ pub(crate) fn lock_request(dir: &Path) -> Result<Option<LockRequest>> {
         pins: merged_overrides(&packages)?,
         wanted,
     }))
+}
+
+/// The folders that the packages of this folder use by path, by name.
+pub(crate) fn path_dependencies(dir: &Path) -> Result<BTreeMap<String, String>> {
+    local_paths(dir, &read_packages(dir)?)
 }
 
 /// The library in an installed folder, if a compiler can use it from a lock.

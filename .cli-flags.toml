@@ -1213,6 +1213,16 @@ type = "bool"
 default = "false"
 help = "Emit machine-readable ATTO_PATH projection."
 
+[commands.attolang.commands.foreign]
+help = "Print the environment in which other languages find the packages of .atto.foreign.toml."
+
+[commands.attolang.commands.foreign.flags.json]
+env = "ZED_PKG_ATTOLANG_JSON"
+aliases = ["json"]
+type = "bool"
+default = "false"
+help = "Emit a JSON object instead of shell commands."
+
 [commands.attolang.commands.layers]
 help = "Plan Atto built-in library sources from the v1 inventory."
 
