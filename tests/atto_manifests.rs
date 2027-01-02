@@ -316,6 +316,23 @@ fn a_package_that_others_could_not_use_is_not_published() {
             (".atto.cli.toml", atto("http", REPOSITORY)),
             "needs a full name",
         ),
+        (
+            4,
+            (".atto.toml", atto("@acme.net.app", REPOSITORY)),
+            "an app cannot be published",
+        ),
+        (
+            5,
+            (".atto.app.toml", atto("@acme.net.app", REPOSITORY)),
+            "an app cannot be published",
+        ),
+        (
+            6,
+            library(&format!(
+                "{public}[dependencies]\n\"@acme.net.low\" = \"^1.0.0\"\n"
+            )),
+            "is a range",
+        ),
     ] {
         let folder = format!("p{at}");
         world.write(&format!("{folder}/{file}"), &text);
@@ -437,6 +454,138 @@ fn a_package_cannot_carry_the_name_of_another_one() {
         "{text}"
     );
     assert!(!world.0.path().join("app/zed_modules/evil").exists());
+}
+
+/// A `.zpkg.toml` decides what an install does, but the compilers still read
+/// the Atto manifest that goes into the package.
+#[test]
+fn what_is_published_next_to_a_zed_manifest_is_checked_too() {
+    let world = World::new();
+    let zed = "[package]\norg = \"acme\"\nproject = \"net\"\nname = \"http\"\nversion = \"1.0.0\"\n[package.repository]\nurl = \"https://example.invalid/acme/net\"\n";
+    let low = |version: &str| format!("[dependencies]\n\"@acme.net.low\" = {version}\n");
+    for (at, file, text, message) in [
+        (
+            0,
+            ".atto.toml",
+            atto("@acme.net.http", ""),
+            "an app cannot be published",
+        ),
+        (
+            1,
+            ".atto.app.toml",
+            String::new(),
+            "an app cannot be published",
+        ),
+        (
+            2,
+            ".atto.pkg.toml",
+            atto("@acme.net.http", &low("\"^1.0.0\"")),
+            "needs an exact version",
+        ),
+        (
+            3,
+            ".atto.pkg.toml",
+            atto("@acme.net.http", &low("{ path = \"low\" }")),
+            "needs an exact version",
+        ),
+        (
+            4,
+            ".atto.pkg.toml",
+            atto("@acme.net.http", "").replace("1.0.0", "1.0.1"),
+            "has the version 1.0.1",
+        ),
+    ] {
+        let folder = format!("p{at}");
+        world.write(&format!("{folder}/.zpkg.toml"), zed);
+        world.write(&format!("{folder}/{file}"), &text);
+        world.commit(&folder, "1.0.0");
+        for command in ["pack", "publish"] {
+            let out = world.zed(&folder, &[command]);
+            assert!(!out.status.success(), "{message}");
+            assert!(said(&out).contains(message), "{command}: {}", said(&out));
+        }
+        let left = walkdir::WalkDir::new(world.0.path().join(&folder))
+            .into_iter()
+            .any(|entry| entry.unwrap().path().to_string_lossy().ends_with(".tar.gz"));
+        assert!(!left, "a refused archive stays nowhere");
+    }
+    // Left out of the package, an app beside it is nobody's business.
+    world.write(
+        "p0/.zpkg.toml",
+        &format!("{zed}[publish]\nexclude = [\".atto.toml\"]\n"),
+    );
+    world.ok("p0", &["pack"]);
+}
+
+#[test]
+fn validate_checks_every_kind_of_atto_manifest() {
+    let world = World::new();
+    let low = |version: &str| format!("[dependencies]\n\"@acme.net.low\" = \"{version}\"\n");
+    for (at, file, version, problem) in [
+        (0, ".atto.pkg.toml", "1.0.0", None),
+        (1, ".atto.pkg.toml", "^1.0.0", Some("is a range")),
+        (2, ".atto.pkg.toml", "1.0", Some("is not a version")),
+        (3, ".atto.toml", "^1.0.0", None),
+        (4, ".atto.toml", "latest", Some("is not a version")),
+        (5, ".atto.app.toml", ">=1.0.0 <2.0.0", None),
+        (6, ".atto.app.toml", "1.x", Some("is not a version")),
+        (7, ".atto.cli.toml", "~1.0.0", Some("is a range")),
+        (8, ".atto.daemon.toml", "~1.0.0", Some("is a range")),
+    ] {
+        let folder = format!("p{at}");
+        world.write(
+            &format!("{folder}/{file}"),
+            &atto("@acme.net.http", &low(version)),
+        );
+        for args in [&["validate"][..], &["validate", "--manifest", file]] {
+            let out = world.zed(&folder, args);
+            let text = said(&out);
+            assert_eq!(
+                out.status.success(),
+                problem.is_none(),
+                "{file} {version}: {text}"
+            );
+            assert!(
+                text.contains(problem.unwrap_or("valid package manifest")),
+                "{text}"
+            );
+            assert!(text.contains(file), "{text}");
+        }
+    }
+
+    let kind = atto("@acme.net.http", "kind = \"app\"\n");
+    world.write("kind/.atto.pkg.toml", &kind);
+    let out = world.zed("kind", &["validate"]);
+    assert!(
+        said(&out).contains("describes the kind `library`"),
+        "{}",
+        said(&out)
+    );
+
+    let out = world.zed("kind", &["validate", "--manifest", ".atto.toml"]);
+    assert!(said(&out).contains("does not exist"), "{}", said(&out));
+}
+
+#[test]
+fn validate_compares_atto_manifests_with_the_lock() {
+    let world = World::new();
+    world.publish("http", "1.4.2");
+    world.write("low/.atto.pkg.toml", &atto("@acme.net.low", ""));
+    let app = |version: &str| {
+        atto(
+            "@acme.bar.app",
+            &format!(
+                "[dependencies]\n\"@acme.net.http\" = \"{version}\"\n\"@acme.net.low\" = {{ path = \"../low\" }}\n"
+            ),
+        )
+    };
+    world.write("app/.atto.toml", &app("^1.4.0"));
+    world.ok("app", &["install"]);
+    world.ok("app", &["validate", "--require-lock"]);
+    world.write("app/.atto.toml", &app("1.5.0"));
+    let out = world.zed("app", &["validate"]);
+    assert!(!out.status.success());
+    assert!(said(&out).contains("requires `=1.5.0`"), "{}", said(&out));
 }
 
 fn library(world: &World, name: &str, version: &str, dependencies: &str) {
