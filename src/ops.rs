@@ -1,6 +1,8 @@
 #[path = "atto_receipt.rs"]
 mod atto_receipt;
 
+pub(super) const RECEIPT_REQUIRED: bool = atto_receipt::POLICY.is_some();
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::BufRead;
@@ -2026,7 +2028,9 @@ fn install_locked(
                 );
             }
             require_sha256(&locked.sha256)?;
-            let vm = if store.has(&locked.sha256) || store.cached_artifact(&locked.sha256).is_file()
+            let vm = if RECEIPT_REQUIRED
+                || store.has(&locked.sha256)
+                || store.cached_artifact(&locked.sha256).is_file()
             {
                 // The lock already carries every immutable field needed
                 // to authenticate locally cached bytes. Avoid turning an
@@ -2274,11 +2278,15 @@ fn install_locked(
         manifest.effective_native_dependencies(root_target)?,
     ));
 
+    let projection = atto_receipt::POLICY
+        .map(|policy| tempfile::tempdir().map(|temp| (policy, temp)))
+        .transpose()?;
     for (key, vm) in &resolved {
-        let dir = ensure_artifact(reg.as_ref(), store, vm)?;
-        if let Some(policy) = atto_receipt::POLICY {
-            atto_receipt::tree(Path::new(policy), key, &vm.sha256, &dir)?;
-        }
+        let dir = if let Some((policy, temp)) = &projection {
+            atto_receipt::stage(Path::new(policy), key, &vm.sha256, temp.path(), store)?
+        } else {
+            ensure_artifact(reg.as_ref(), store, vm)?
+        };
         let package_manifest = read_artifact_manifest(&dir, vm)?;
         let (native_dependencies, hooks) =
             package_install_metadata(package_manifest.as_ref(), resolved_target.as_deref())?;

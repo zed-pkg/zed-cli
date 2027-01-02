@@ -4,7 +4,7 @@
 //! This authenticates the frozen plan before registry package materialization.
 //! Store integrity and lifecycle code remain separate trust boundaries.
 
-use anyhow::Result as Checked;
+use anyhow::{Context, Result as Checked, ensure};
 use std::{
     fs,
     path::Path,
@@ -12,74 +12,123 @@ use std::{
 };
 
 pub(super) const POLICY: Option<&str> = option_env!("ZED_ATTO_RECEIPT_DIR");
-// Re-read the exact archive selected by the verified plan, never an archive
-// discovered through the cache. Only the two-file C projection is supported.
-pub(super) fn tree(policy: &Path, key: &str, digest: &str, root: &Path) -> Checked<()> {
-    use anyhow::{Context, ensure};
+// The formal snapshot has two flat files, unlike a registry tarball rooted
+// at pkg/. Never route flat archives through the general extractor.
+fn members(policy: &Path, key: &str, digest: &str) -> Checked<[String; 2]> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
-
     let plan = fs::read_to_string(policy.join("consumer.plan"))?;
     let index = plan
         .lines()
         .take(32)
         .position(|row| row.split_once(' ').is_some_and(|(id, _)| id == key))
         .context("package missing from Atto plan")?;
-    let bytes = fs::read(policy.join(format!("{index}.tar.gz")))?;
+    let archive = policy.join(format!("{index}.tar.gz"));
+    ensure!(
+        archive.symlink_metadata()?.is_file() && archive.metadata()?.len() <= 1_048_576,
+        "invalid Atto archive"
+    );
+    let bytes = fs::read(archive)?;
     ensure!(
         format!("{:x}", Sha256::digest(&bytes)) == digest,
         "Atto archive digest mismatch for {key}"
     );
+    let [manifest, source] = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()))
+        .entries()?
+        .try_fold([None, None], |mut files, entry| -> Checked<_> {
+            let entry = entry?;
+            ensure!(
+                entry.header().entry_type().is_file() && entry.size() <= 65536,
+                "invalid Atto archive entry"
+            );
+            let slot = FILES
+                .iter()
+                .position(|name| name.as_bytes() == entry.path_bytes().as_ref())
+                .context("unsupported Atto archive member")?;
+            ensure!(files[slot].is_none(), "duplicate Atto archive member");
+            let size = entry.size();
+            let content = std::io::read_to_string(entry.take(65537))?;
+            ensure!(
+                content.len() as u64 == size,
+                "truncated Atto archive member"
+            );
+            files[slot] = Some(content);
+            Ok(files)
+        })?;
+    Ok([
+        manifest.context("missing .zpkg.toml")?,
+        source.context("missing main.atto")?,
+    ])
+}
+
+const FILES: [&str; 2] = [".zpkg.toml", "main.atto"];
+
+pub(super) fn tree(policy: &Path, key: &str, digest: &str, root: &Path) -> Checked<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
     ensure!(
         root.symlink_metadata()?.is_dir(),
         "Atto package root must be a directory"
     );
-    let mut count = 0;
-    for file in fs::read_dir(root)? {
-        let file = file?;
-        count += 1;
-        ensure!(
-            count <= 2 && matches!(file.file_name().to_str(), Some(".zpkg.toml" | "main.atto")),
-            "unexpected Atto package member"
-        );
-    }
-    ensure!(count == 2, "incomplete Atto package");
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
-    let mut seen = 0;
-    for entry in archive.entries()? {
-        let entry = entry?;
-        let (bit, name) = match entry.path_bytes().as_ref() {
-            b".zpkg.toml" => (1, ".zpkg.toml"),
-            b"main.atto" => (2, "main.atto"),
-            _ => anyhow::bail!("unsupported Atto archive member"),
-        };
-        ensure!(
-            seen & bit == 0 && entry.header().entry_type().is_file() && entry.size() <= 65536,
-            "invalid Atto archive entry"
-        );
-        seen |= bit;
+    ensure!(
+        fs::read_dir(root)?
+            .take(3)
+            .collect::<std::io::Result<Vec<_>>>()?
+            .len()
+            == 2,
+        "unexpected Atto package member"
+    );
+    for (name, data) in FILES.into_iter().zip(members(policy, key, digest)?) {
         let path = root.join(name);
-        let meta = path.symlink_metadata()?;
+        let meta = fs::symlink_metadata(&path)?;
         ensure!(
-            meta.is_file() && meta.len() == entry.size(),
-            "unexpected Atto file type or size"
+            meta.is_file() && meta.len() == data.len() as u64,
+            "invalid Atto file {name}"
         );
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            ensure!(meta.nlink() == 1, "shared Atto file inode");
-        }
-        let mut expected = Vec::new();
-        entry.take(65537).read_to_end(&mut expected)?;
-        let mut actual = Vec::new();
-        fs::File::open(path)?.take(65537).read_to_end(&mut actual)?;
+        ensure!(meta.nlink() == 1, "shared Atto file inode");
         ensure!(
-            expected.len() as u64 == meta.len() && expected == actual,
+            fs::read(path)? == data.as_bytes(),
             "Atto content mismatch for {key}/{name}"
         );
     }
-    ensure!(seen == 3, "missing Atto archive member");
     Ok(())
+}
+
+// Build a temporary verified source for copy mode only. Neither a registry
+// fallback nor a cache hit can substitute bytes for the pinned policy.
+pub(super) fn stage(
+    policy: &Path,
+    key: &str,
+    digest: &str,
+    temp: &Path,
+    store: &crate::store::Store,
+) -> Checked<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    let expected = members(policy, key, digest)?;
+    if store.has(digest) {
+        tree(policy, key, digest, &store.pkg_dir(digest))?;
+    }
+    let cache = store.cached_artifact(digest);
+    match cache.symlink_metadata() {
+        Ok(meta) => {
+            ensure!(
+                meta.is_file()
+                    && meta.len() <= 1_048_576
+                    && format!("{:x}", Sha256::digest(fs::read(cache)?)) == digest,
+                "Atto cache mismatch for {key}"
+            );
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let root = temp.join(digest);
+    fs::create_dir(&root)?;
+    for (name, data) in FILES.into_iter().zip(expected) {
+        fs::write(root.join(name), data)?;
+    }
+    tree(policy, key, digest, &root)?;
+    Ok(root)
 }
 
 pub(super) fn admit(
@@ -141,16 +190,29 @@ mod tests {
         fs::create_dir(&cache)?;
         fs::create_dir(&copy)?;
         let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        let mut tar = tar::Builder::new(gzip);
-        for (name, data) in [(".zpkg.toml", "metadata"), ("main.atto", "original")] {
-            let mut header = tar::Header::new_ustar();
+        fn append(
+            tar: &mut tar::Builder<impl std::io::Write>,
+            mut header: tar::Header,
+            name: &str,
+            data: &str,
+        ) -> super::Checked<()> {
             header.set_size(data.len() as u64);
             header.set_mode(0o644);
             header.set_cksum();
             tar.append_data(&mut header, name, data.as_bytes())?;
-            fs::write(cache.join(name), data)?;
-            fs::copy(cache.join(name), copy.join(name))?;
+            Ok(())
         }
+        let tar = [(".zpkg.toml", "metadata"), ("main.atto", "original")]
+            .into_iter()
+            .try_fold(
+                tar::Builder::new(gzip),
+                |mut tar, (name, data)| -> super::Checked<_> {
+                    append(&mut tar, tar::Header::new_ustar(), name, data)?;
+                    fs::write(cache.join(name), data)?;
+                    fs::copy(cache.join(name), copy.join(name))?;
+                    Ok(tar)
+                },
+            )?;
         let archive = tar.into_inner()?.finish()?;
         let digest = format!("{:x}", Sha256::digest(&archive));
         fs::write(policy.join("0.tar.gz"), archive)?;
@@ -193,17 +255,22 @@ mod tests {
     }
 
     #[test]
-    fn requires_exact_lock_epoch_checker_status_profile_and_count() {
-        let dir = std::env::temp_dir().join(format!("zed-atto-test-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
+    fn requires_exact_lock_epoch_checker_status_profile_and_count() -> super::Checked<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
         let executable = dir.join("verify-zed-both");
-        let run = || admit(&dir, "lock\n", 3, false);
-        fs::write(dir.join(".zpkg.lock"), "lock\n").unwrap();
-        fs::write(dir.join("epoch"), "7\n").unwrap();
+        let run = || admit(dir, "lock\n", 3, false);
+        fs::write(dir.join(".zpkg.lock"), "lock\n")?;
+        fs::write(dir.join("epoch"), "7\n")?;
         assert!(run().is_err());
-        let script = |body: &str| {
-            fs::write(&executable,format!("#!/bin/sh\nset -eu\ntest \"$#\" = 4 && test \"$1\" = \"$PWD\" && test \"$2\" = \"$PWD/proof.apb\" && test \"$3\" = 7 && test \"$4\" = wasm32-shared-class-loan-v1 || exit 2\n{body}\n")).unwrap();
-            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let script = |body: &str| -> std::io::Result<()> {
+            fs::write(
+                &executable,
+                format!(
+                    "#!/bin/sh\nset -eu\ntest \"$#\" = 4 && test \"$1\" = \"$PWD\" && test \"$2\" = \"$PWD/proof.apb\" && test \"$3\" = 7 && test \"$4\" = wasm32-shared-class-loan-v1 || exit 2\n{body}\n"
+                ),
+            )?;
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))
         };
         for body in [
             "exit 0",
@@ -211,21 +278,21 @@ mod tests {
             &format!("echo '{OK}'; exit 1"),
             &format!("echo '{OK}'; echo extra"),
         ] {
-            script(body);
+            script(body)?;
             assert!(run().is_err());
         }
-        script(&format!("echo '{OK}'"));
-        run().unwrap();
-        assert!(admit(&dir, "lock", 3, false).is_err());
-        assert!(admit(&dir, "lock\n", 2, false).is_err());
-        assert!(admit(&dir, "lock\n", 3, true).is_err());
+        script(&format!("echo '{OK}'"))?;
+        run().map_err(|message| anyhow::anyhow!(message))?;
+        assert!(admit(dir, "lock", 3, false).is_err());
+        assert!(admit(dir, "lock\n", 2, false).is_err());
+        assert!(admit(dir, "lock\n", 3, true).is_err());
         for epoch in ["0", "07", "-1", "7\n\n", "4294967296"] {
-            fs::write(dir.join("epoch"), epoch).unwrap();
+            fs::write(dir.join("epoch"), epoch)?;
             assert!(run().is_err());
         }
-        fs::write(dir.join("epoch"), "7").unwrap();
-        script(&format!("echo '{OK}'; echo changed > .zpkg.lock"));
+        fs::write(dir.join("epoch"), "7")?;
+        script(&format!("echo '{OK}'; echo changed > .zpkg.lock"))?;
         assert!(run().is_err());
-        fs::remove_dir_all(dir).unwrap();
+        Ok(())
     }
 }

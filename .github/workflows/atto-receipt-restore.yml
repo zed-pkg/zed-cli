@@ -81,6 +81,13 @@ jobs:
             "$zed" --registry "file://$work/registry" --home "$work/home" install --frozen --install-mode copy
           }
           restore
+          archive=$(find "$work/home/cache" -name '*.tar.gz' -print -quit)
+          test -n "$archive"
+          cp "$archive" "$work/clean"
+          printf 'tampered' >> "$archive"
+          if restore > "$work/cache-rejection" 2>&1; then exit 1; fi
+          grep -F 'Atto cache mismatch' "$work/cache-rejection"
+          cp "$work/clean" "$archive"
           names=(base middle root)
           for i in 0 1 2; do
             for member in main.atto .zpkg.toml; do
