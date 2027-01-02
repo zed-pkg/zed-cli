@@ -12,6 +12,8 @@
 //!
 //! The file name of a copy records its version and SHA-256. That finds damage;
 //! it says nothing about who made the copy.
+//!
+//! A `zed-binary` beside zed is kept and put back in the same way.
 
 use std::env;
 use std::ffi::OsString;
@@ -32,16 +34,48 @@ const LEFTOVER_AGE: Duration = Duration::from_secs(60 * 60);
 /// Arguments with which `self-update` never replaces the program.
 const READ_ONLY: [&str; 4] = ["--check", "--dry-run", "--help", "-h"];
 
+/// A program of the release archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Program {
+    Zed,
+    ZedBinary,
+}
+
+impl Program {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Zed => "zed",
+            Self::ZedBinary => "zed-binary",
+        }
+    }
+
+    pub(crate) const fn file_name(self) -> &'static str {
+        match (self, cfg!(windows)) {
+            (Self::Zed, true) => "zed.exe",
+            (Self::ZedBinary, true) => "zed-binary.exe",
+            (_, false) => self.name(),
+        }
+    }
+}
+
+pub(crate) fn is_read_only(options: &[OsString]) -> bool {
+    options
+        .iter()
+        .any(|option| READ_ONLY.iter().any(|known| option == known))
+}
+
+pub(crate) fn is_rollback(options: &[OsString]) -> bool {
+    options.iter().any(|option| option == "--rollback")
+}
+
 /// Handle the part of `zed self-update` that belongs to zed itself. `None`
 /// means that the shared updater should continue.
 pub(crate) fn before_update(args: &[OsString], version: &str) -> Option<Result<i32>> {
     let options = args.get(2..).unwrap_or_default();
-    if options.iter().any(|option| option == "--rollback") {
+    if is_rollback(options) {
         return Some(rollback_command(options, version).map(|()| 0));
     }
-    if !options
-        .iter()
-        .any(|option| READ_ONLY.iter().any(|known| option == known))
+    if !is_read_only(options)
         && let Err(error) = keep_running_program(version)
     {
         // Updating may be the only way to repair an installation, so a full
@@ -61,7 +95,7 @@ fn rollback_command(options: &[OsString], version: &str) -> Result<()> {
     );
     let exe = running_program()?;
     let directory = directory_beside(&exe)?;
-    let copy = newest_other_version(&directory, version)?.with_context(|| {
+    let copy = newest_other_version(&directory, Program::Zed, version)?.with_context(|| {
         format!(
             "no other version of zed is kept in {}; to install a specific one, run `zed self-update VERSION`",
             directory.display()
@@ -69,13 +103,14 @@ fn rollback_command(options: &[OsString], version: &str) -> Result<()> {
     })?;
 
     let staging = tempfile::tempdir_in(&directory).context("creating a staging directory")?;
-    let staged = staging.path().join(program_name());
+    let staged = staging.path().join(Program::Zed.file_name());
     stage(&copy, &staged)?;
     ensure_reports_version(&staged, &copy.version)?;
 
-    keep(&directory, &exe, version)?;
+    keep(&directory, &exe, Program::Zed, version)?;
     replace(&exe, &staged).with_context(|| format!("replacing {}", exe.display()))?;
     println!("zed {version} replaced by zed {}", copy.version);
+    crate::companion_program::roll_back_beside(&exe, &directory, &copy.version);
     Ok(())
 }
 
@@ -103,11 +138,34 @@ fn replace(_exe: &Path, staged: &Path) -> Result<()> {
 
 fn keep_running_program(version: &str) -> Result<()> {
     let exe = running_program()?;
-    keep(&directory_beside(&exe)?, &exe, version)
+    keep(&directory_beside(&exe)?, &exe, Program::Zed, version)
+}
+
+/// Keep a copy of a program in the folder beside it.
+pub(crate) fn keep_beside(path: &Path, program: Program, version: &semver::Version) -> Result<()> {
+    keep(
+        &directory_beside(path)?,
+        path,
+        program,
+        &version.to_string(),
+    )
+}
+
+/// The checked contents of the last kept copy with this version.
+pub(crate) fn read_kept(
+    directory: &Path,
+    program: Program,
+    version: &semver::Version,
+) -> Result<Option<Vec<u8>>> {
+    copies(directory, program)?
+        .into_iter()
+        .find(|copy| copy.version == *version)
+        .map(|copy| read_unchanged(&copy))
+        .transpose()
 }
 
 /// The program itself, also when it was started through a link.
-fn running_program() -> Result<PathBuf> {
+pub(crate) fn running_program() -> Result<PathBuf> {
     env::current_exe()
         .and_then(fs::canonicalize)
         .context("locating the running zed")
@@ -118,10 +176,6 @@ fn directory_beside(program: &Path) -> Result<PathBuf> {
     Ok(folder.join(DIRECTORY))
 }
 
-fn program_name() -> &'static str {
-    if cfg!(windows) { "zed.exe" } else { "zed" }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct KeptCopy {
     path: PathBuf,
@@ -130,18 +184,22 @@ struct KeptCopy {
     kept_at: SystemTime,
 }
 
-/// `zed-<version>-<sha256>`. The hash has a fixed length, so a version that
-/// contains `-` stays unambiguous.
-fn parse_name(name: &str) -> Option<(semver::Version, String)> {
-    let (version, sha256) = name.strip_prefix("zed-")?.rsplit_once('-')?;
+/// `<program>-<version>-<sha256>`. The hash has a fixed length, so a version
+/// that contains `-` stays unambiguous. A copy of `zed-binary` is not one of
+/// zed, because `binary-…` is not a version.
+fn parse_name(program: Program, name: &str) -> Option<(semver::Version, String)> {
+    let (version, sha256) = name
+        .strip_prefix(program.name())?
+        .strip_prefix('-')?
+        .rsplit_once('-')?;
     if !is_sha256_hex(sha256) {
         return None;
     }
     Some((semver::Version::parse(version).ok()?, sha256.to_owned()))
 }
 
-/// Every copy in the directory, the most recently kept one first.
-fn copies(directory: &Path) -> Result<Vec<KeptCopy>> {
+/// Every copy of a program in the directory, the most recently kept one first.
+fn copies(directory: &Path, program: Program) -> Result<Vec<KeptCopy>> {
     if !is_private_directory(directory)? {
         return Ok(Vec::new());
     }
@@ -155,7 +213,11 @@ fn copies(directory: &Path) -> Result<Vec<KeptCopy>> {
         if !metadata.is_file() {
             continue;
         }
-        if let Some((version, sha256)) = entry.file_name().to_str().and_then(parse_name) {
+        if let Some((version, sha256)) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| parse_name(program, name))
+        {
             found.push(KeptCopy {
                 path: entry.path(),
                 version,
@@ -173,15 +235,19 @@ fn copies(directory: &Path) -> Result<Vec<KeptCopy>> {
     Ok(found)
 }
 
-fn newest_other_version(directory: &Path, current: &str) -> Result<Option<KeptCopy>> {
+fn newest_other_version(
+    directory: &Path,
+    program: Program,
+    current: &str,
+) -> Result<Option<KeptCopy>> {
     let current = semver::Version::parse(current).context("reading the version of this zed")?;
-    Ok(copies(directory)?
+    Ok(copies(directory, program)?
         .into_iter()
         .find(|copy| copy.version != current))
 }
 
-fn keep(directory: &Path, program: &Path, version: &str) -> Result<()> {
-    let bytes = fs::read(program).with_context(|| format!("reading {}", program.display()))?;
+fn keep(directory: &Path, path: &Path, program: Program, version: &str) -> Result<()> {
+    let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
     create_private_directory(directory)?;
     remove_leftovers(directory)?;
@@ -192,11 +258,11 @@ fn keep(directory: &Path, program: &Path, version: &str) -> Result<()> {
         .with_context(|| format!("writing to {}", directory.display()))?;
     file.write_all(&bytes)?;
     file.as_file().sync_all()?;
-    let destination = directory.join(format!("zed-{version}-{sha256}"));
+    let destination = directory.join(format!("{}-{version}-{sha256}", program.name()));
     file.persist(&destination)
         .with_context(|| format!("writing {}", destination.display()))?;
 
-    for old in copies(directory)?.into_iter().skip(KEEP) {
+    for old in copies(directory, program)?.into_iter().skip(KEEP) {
         fs::remove_file(&old.path).with_context(|| format!("removing {}", old.path.display()))?;
     }
     Ok(())
@@ -311,8 +377,7 @@ fn read_private(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Write the checked bytes themselves, so what runs is what was checked.
-fn stage(copy: &KeptCopy, staged: &Path) -> Result<()> {
+fn read_unchanged(copy: &KeptCopy) -> Result<Vec<u8>> {
     let bytes = read_private(&copy.path)?;
     let actual = format!("{:x}", Sha256::digest(&bytes));
     ensure!(
@@ -320,6 +385,12 @@ fn stage(copy: &KeptCopy, staged: &Path) -> Result<()> {
         "{} has changed since it was kept; refusing to install it",
         copy.path.display()
     );
+    Ok(bytes)
+}
+
+/// Write the checked bytes themselves, so what runs is what was checked.
+fn stage(copy: &KeptCopy, staged: &Path) -> Result<()> {
+    let bytes = read_unchanged(copy)?;
     fs::write(staged, bytes).with_context(|| format!("writing {}", staged.display()))?;
     #[cfg(unix)]
     {
@@ -349,7 +420,7 @@ mod tests {
     use super::*;
 
     fn kept(directory: &Path) -> Vec<String> {
-        copies(directory)
+        copies(directory, Program::Zed)
             .unwrap()
             .into_iter()
             .map(|copy| copy.version.to_string())
@@ -359,8 +430,8 @@ mod tests {
     fn keep_at(directory: &Path, version: &str, contents: &[u8], seconds: u64) -> PathBuf {
         let program = directory.with_file_name("program");
         fs::write(&program, contents).unwrap();
-        keep(directory, &program, version).unwrap();
-        let path = copies(directory)
+        keep(directory, &program, Program::Zed, version).unwrap();
+        let path = copies(directory, Program::Zed)
             .unwrap()
             .into_iter()
             .find(|copy| copy.version.to_string() == version)
@@ -379,12 +450,33 @@ mod tests {
     #[test]
     fn names_are_read_back_including_pre_releases() {
         let sha256 = "a".repeat(64);
-        let (version, hash) = parse_name(&format!("zed-0.4.0-rc.1-{sha256}")).unwrap();
+        let (version, hash) =
+            parse_name(Program::Zed, &format!("zed-0.4.0-rc.1-{sha256}")).unwrap();
         assert_eq!(version.to_string(), "0.4.0-rc.1");
         assert_eq!(hash, sha256);
         for name in ["zed", "zed-0.4.0", "zed-0.4.0-abc", ".tmpAbc", "zed-x-aaaa"] {
-            assert!(parse_name(name).is_none(), "{name}");
+            assert!(parse_name(Program::Zed, name).is_none(), "{name}");
         }
+    }
+
+    #[test]
+    fn copies_of_the_two_programs_are_kept_apart() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(DIRECTORY);
+        let program = root.path().join("program");
+        keep_at(&directory, "0.3.0", b"zed three", 1);
+        for version in ["0.1.0", "0.2.0", "0.3.0", "0.4.0"] {
+            fs::write(&program, version).unwrap();
+            keep(&directory, &program, Program::ZedBinary, version).unwrap();
+        }
+        assert_eq!(kept(&directory), ["0.3.0"]);
+        assert_eq!(copies(&directory, Program::ZedBinary).unwrap().len(), KEEP);
+        let read = |version: &str| {
+            let version = semver::Version::parse(version).unwrap();
+            read_kept(&directory, Program::ZedBinary, &version).unwrap()
+        };
+        assert_eq!(read("0.3.0").as_deref(), Some(b"0.3.0".as_slice()));
+        assert_eq!(read("0.1.0"), None);
     }
 
     #[test]
@@ -394,7 +486,9 @@ mod tests {
         keep_at(&directory, "0.5.0", b"five", 1);
         keep_at(&directory, "0.3.0", b"three", 2);
         keep_at(&directory, "0.4.0", b"four", 3);
-        let copy = newest_other_version(&directory, "0.4.0").unwrap().unwrap();
+        let copy = newest_other_version(&directory, Program::Zed, "0.4.0")
+            .unwrap()
+            .unwrap();
         assert_eq!(copy.version.to_string(), "0.3.0");
     }
 
@@ -402,9 +496,17 @@ mod tests {
     fn nothing_to_go_back_to_is_not_an_error() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join(DIRECTORY);
-        assert!(newest_other_version(&directory, "0.3.0").unwrap().is_none());
+        assert!(
+            newest_other_version(&directory, Program::Zed, "0.3.0")
+                .unwrap()
+                .is_none()
+        );
         keep_at(&directory, "0.3.0", b"three", 1);
-        assert!(newest_other_version(&directory, "0.3.0").unwrap().is_none());
+        assert!(
+            newest_other_version(&directory, Program::Zed, "0.3.0")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -441,7 +543,9 @@ mod tests {
         let directory = root.path().join(DIRECTORY);
         let path = keep_at(&directory, "0.3.0", b"three", 1);
         fs::write(&path, b"something else").unwrap();
-        let copy = newest_other_version(&directory, "0.4.0").unwrap().unwrap();
+        let copy = newest_other_version(&directory, Program::Zed, "0.4.0")
+            .unwrap()
+            .unwrap();
         let staged = root.path().join("staged");
         let error = stage(&copy, &staged).unwrap_err().to_string();
         assert!(error.contains("has changed since it was kept"), "{error}");
@@ -459,7 +563,11 @@ mod tests {
         fs::write(&outside, b"three").unwrap();
         let sha256 = format!("{:x}", Sha256::digest(b"three"));
         symlink(&outside, directory.join(format!("zed-0.3.0-{sha256}"))).unwrap();
-        assert!(newest_other_version(&directory, "0.4.0").unwrap().is_none());
+        assert!(
+            newest_other_version(&directory, Program::Zed, "0.4.0")
+                .unwrap()
+                .is_none()
+        );
         let mode = fs::metadata(&directory).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
     }
@@ -484,8 +592,8 @@ mod tests {
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o770)).unwrap();
 
         for (directory, before) in [(&link, 0o755), (&shared, 0o770)] {
-            assert!(keep(directory, &program, "0.4.0").is_err());
-            assert!(newest_other_version(directory, "0.4.0").is_err());
+            assert!(keep(directory, &program, Program::Zed, "0.4.0").is_err());
+            assert!(newest_other_version(directory, Program::Zed, "0.4.0").is_err());
             assert_eq!(mode(directory), before);
         }
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
@@ -499,7 +607,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join(DIRECTORY);
         let path = keep_at(&directory, "0.3.0", b"three", 1);
-        let copy = newest_other_version(&directory, "0.4.0").unwrap().unwrap();
+        let copy = newest_other_version(&directory, Program::Zed, "0.4.0")
+            .unwrap()
+            .unwrap();
         let staged = root.path().join("staged");
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o620)).unwrap();

@@ -14,6 +14,7 @@ pub mod cli;
 pub mod cli_model;
 pub mod cli_oci;
 pub mod cli_tools;
+mod companion_program;
 pub mod completion;
 pub mod config;
 mod dart_wiring;
