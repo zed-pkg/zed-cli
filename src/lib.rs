@@ -2,12 +2,14 @@
 //! dispatcher over these modules; integration tests drive them directly.
 
 pub mod asdf_environment;
+mod atto_lock;
 mod atto_manifest;
 mod atto_pack;
 pub mod attolang;
 pub mod auth;
 pub mod binary_archive;
 pub mod cargo_vendor;
+pub mod child_env;
 pub mod cli;
 pub mod cli_model;
 pub mod cli_oci;
@@ -147,6 +149,7 @@ pub mod pack;
 pub(crate) mod pack_guard;
 pub(crate) mod pack_inputs;
 pub mod preflight;
+mod previous_binary;
 pub mod project_boundary;
 pub mod project_code;
 pub mod project_lock;
@@ -156,6 +159,7 @@ pub mod publisher_keys;
 pub mod r2g;
 pub mod registry;
 pub mod release;
+mod signature_check;
 pub mod source_fallback;
 pub mod store;
 pub mod task_cli;
@@ -167,5 +171,7 @@ pub mod tree;
 pub mod update;
 pub mod validation;
 pub mod vcs;
+mod versions;
+pub mod web_login;
 
 pub mod tool_versions;

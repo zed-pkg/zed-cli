@@ -180,7 +180,27 @@ fn packages_that_need_each_other_do_not_loop() {
     world.project("a", &THREE.replace("http", "a"), "\"@acme.net.b\" = \"^1\"");
     world.project("b", &THREE.replace("http", "b"), "\"@acme.net.a\" = \"^1\"");
     world.ok("a", &["publish"]);
-    world.ok("b", &["publish"]);
+    let refused = world.zed("b", &["publish"]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("depend on each other"), "{stderr}");
+
+    // A registry can have both from before they were refused.
+    let (registry, first) = (
+        world.root.path().join("registry"),
+        world.root.path().join("first"),
+    );
+    fs::rename(&registry, &first).unwrap();
+    world.ok("b", &["publish", "--allow-dirty"]);
+    for entry in walkdir::WalkDir::new(&first) {
+        let entry = entry.unwrap();
+        let to = registry.join(entry.path().strip_prefix(&first).unwrap());
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(to).unwrap();
+        } else {
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
     world.project(
         "app",
         "org = \"acme\"\nname = \"app\"",
@@ -199,4 +219,38 @@ fn formats_without_a_project_refuse_the_package() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("three-level names"), "{stderr}");
+}
+
+/// `com.acme.net.http` of acme.com's owner is not `@acme.net.http`, and both can
+/// be used together, also from an Atto manifest.
+#[test]
+fn a_domain_owns_packages_next_to_the_short_name() {
+    let world = published();
+    let domain = "org = \"com.acme\"\nproject = \"net\"\nname = \"http\"";
+    world.project("domain", domain, "");
+    let said = world.ok("domain", &["publish"]);
+    assert!(said.contains("com.acme.net.http@1.0.0"), "{said}");
+    assert!(!said.contains("@com.acme"), "{said}");
+
+    world.project("app", "org = \"acme\"\nname = \"app\"", "");
+    world.ok("app", &["add", "com.acme.net.http@^1"]);
+    world.ok("app", &["add", "@acme.net.http@^1"]);
+    world.ok("app", &["install", "--adapter", "node"]);
+    for (modules, which) in [
+        ("zed_modules/com.acme", "domain"),
+        ("node_modules/@com.acme", "domain"),
+        ("zed_modules/acme", "three"),
+        ("node_modules/@acme", "three"),
+    ] {
+        let file = format!("app/{modules}/net.http/which.txt");
+        assert_eq!(world.read(&file), which, "{file}");
+    }
+    let lock = Lockfile::parse(&world.read("app/.zpkg.lock")).unwrap();
+    let locked = lock.find_by_name("com.acme.net.http").unwrap();
+    assert_eq!(locked.org, "com.acme");
+    world.ok("app", &["validate", "--require-lock"]);
+    world.ok("app", &["install", "--frozen", "--adapter", "node"]);
+
+    let wrong = world.zed("app", &["add", "@com.acme.net.http@^1"]);
+    assert!(!wrong.status.success());
 }

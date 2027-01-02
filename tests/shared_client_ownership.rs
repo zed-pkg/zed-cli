@@ -1,7 +1,7 @@
 use std::{fs, path::PathBuf};
 
-const ZED_CLIENT_SHA: &str = "d0178f94ed6dbe30c4cd19070d6cd59bebbf7d8f";
-const ZED_INTERFACES_SHA: &str = "58290a301d3fd7dc91000e7765953b51845185dc";
+const ZED_CLIENT_SHA: &str = "e39c0bfb330d06c10c2221a02a10de7d91034c69";
+const ZED_INTERFACES_SHA: &str = "f76ec6dc607bb16d517a444538bd848909211a5a";
 const RETIRED_INTERFACES_SHA: &str = "0c51d732cb01a377b2bc00e8d945b355e41961c1";
 
 fn repository_file(path: &str) -> String {
@@ -62,7 +62,9 @@ fn registry_read_and_metadata_write_operations_use_zed_client() {
 #[test]
 fn dependency_matching_uses_zed_lib_instead_of_a_cli_copy() {
     let solver = repository_file("src/install_graph/solver.rs");
-    assert!(solver.contains("use zed_lib::requirement_matches;"));
+    let versions = repository_file("src/versions.rs");
+    assert!(versions.contains("zed_lib::requirement_matches(scheme, requirement, published)"));
+    assert!(solver.contains("versions::requirement_matches("));
     assert!(!solver.contains("fn requirement_matches("));
 }
 

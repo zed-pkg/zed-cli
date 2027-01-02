@@ -19,17 +19,52 @@ once, and later materializes the selected package from the canonical
 content-addressed store. Symlink mode points the project at that canonical
 materialization; it does not copy `A/B/A/B/...` into nested directories.
 
-Every recognized back-edge emits one deduplicated `WARN` record through the
-Rust logger from `ores-otel/ores.otel.log`. The human stderr line includes:
+## The warning
 
-- the exact version-qualified cycle path;
-- the closing edge and requirement;
-- `strategy=canonical-store-symlink`; and
-- `recursive-copy=stopped`.
+An install prints a line for each cycle among the chosen versions, on stderr,
+and then goes on:
 
-The structured record uses event name `dependency_cycle_detected` and fields
-under `cycle.*`, allowing the same event to be routed to OpenTelemetry later
-without changing the resolver contract. Stdout remains protocol-safe.
+```text
+warning: circular dependency: @acme.net.ping@1.0.0 -> @acme.net.pong@1.0.0 -> @acme.net.ping@1.0.0
+```
+
+Every package on a cycle is on one of these lines. A cycle is printed once,
+however many paths lead into it, and after five of them only their number
+follows. `zed install --frozen` prints the same.
+
+A note follows that such packages cannot be published.
+
+## Publishing
+
+Packages on a cycle work on your computer: they install, and Atto compilers
+accept them with a warning. They cannot be published, because no one of them
+can be released or checked alone. `zed publish` looks for cycles before it
+uploads anything, also with `--dry-run`:
+
+```text
+error: @acme.net.pong@1.0.0 cannot be published: packages that depend on each other are not accepted.
+Circular dependencies found:
+  @acme.net.ping@1.0.0 -> @acme.net.pong@1.0.0 -> @acme.net.ping@1.0.0
+Move what they share into a package of its own, or make them one package.
+```
+
+- It follows every dependency down to the last one, through the newest versions
+  that fit, and through path dependencies and workspace members that are not
+  published yet. So already the first package of a cycle is refused when the
+  others are in folders next to it.
+- A cycle far down counts too, even when the package itself is not on it.
+- Every package on a cycle is on one of the lines. All possible ways round are
+  not listed, because there can be very many.
+- A package that leads to more than 400 dependencies is refused, because so many
+  cannot be checked.
+- When the registry cannot be reached, a warning names what was not checked.
+
+zpkg.net checks the same again, with the same test cases
+(`tests/fixtures/circular-publish-v1.json`), because an upload can come from
+another program. It cannot see packages that are not published yet, so there the
+package that closes the cycle is refused. When a registry answers 403, 409 or
+422, `zed publish` stops with its reason and does not put the package on GitHub
+instead.
 
 ## Same package at different versions
 
@@ -62,4 +97,4 @@ The migration must be contract-first:
 The in-repository tests cover compatible two-node cycles, self-cycles with an
 acyclic tail, 64-node rings, multiple roots entering one cycle, warm-store
 idempotency, deterministic divergent-version rejection, bounded diagnostics,
-and absence of lock/module mutation when resolution fails.
+the warning and its path, and absence of lock/module mutation when resolution fails.

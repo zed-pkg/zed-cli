@@ -4,7 +4,7 @@ use std::process::{Command, Output};
 
 const VALID: &str = "tests/fixtures/validate/valid";
 const SUBMODULE: &str = "tests/fixtures/validate/git-submodule";
-const INTERFACE_REVISION: &str = "58290a301d3fd7dc91000e7765953b51845185dc";
+const INTERFACE_REVISION: &str = "f76ec6dc607bb16d517a444538bd848909211a5a";
 
 fn zed() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_zed"))

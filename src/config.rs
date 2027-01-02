@@ -299,6 +299,19 @@ impl Credentials {
         })
     }
 
+    /// The same credentials with this token for the registry.
+    #[must_use]
+    pub fn with_token(self, registry: &str, token: String) -> Self {
+        let key = registry.trim_end_matches('/').to_string();
+        Self {
+            registries: self
+                .registries
+                .into_iter()
+                .chain([(key, RegistryCredentials { token })])
+                .collect(),
+        }
+    }
+
     pub fn set_token(&mut self, registry: &str, token: String) {
         self.registries.insert(
             registry.trim_end_matches('/').to_string(),

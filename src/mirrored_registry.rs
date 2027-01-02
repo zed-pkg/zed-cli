@@ -204,6 +204,7 @@ pub fn metadata_from_lock(locked: &zed_interfaces::lockfile::LockedPackage) -> V
         mirrors: locked.mirrors.clone(),
         signatures: Vec::new(),
         registry_received_at: None,
+        owner_id: locked.owner_id.clone(),
     }
 }
 
@@ -335,6 +336,7 @@ impl MirroredRegistry {
             mirrors: payload.mirrors.clone(),
             signatures: document.signatures.clone(),
             registry_received_at: None,
+            owner_id: None,
         })
     }
 }
@@ -452,6 +454,10 @@ impl Registry for MirroredRegistry {
             }
             Err(error) => Err(error),
         }
+    }
+
+    fn signing_keys(&self, org: &str) -> Result<Vec<PublisherKeyV1>> {
+        self.inner.signing_keys(org)
     }
 
     fn get_locked_version(&self, locked: &LockedPackage) -> Result<VersionMetadata> {

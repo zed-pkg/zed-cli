@@ -26,7 +26,6 @@ use zed_interfaces::manifest::{Manifest, is_slug};
 use zed_interfaces::paths::MANIFEST_FILE;
 use zed_interfaces::registry::{PackageMetadata, VersionMetadata};
 use zed_interfaces::version::{self, VersionScheme};
-use zed_lib::requirement_matches;
 
 use crate::config::{Config, read_manifest};
 use crate::install_graph::ensure_artifact;
@@ -34,6 +33,7 @@ use crate::names::Named;
 use crate::native_artifact_source::is_from_other_registry;
 use crate::registry::{Registry, client_for, registry_for, url_is_loopback};
 use crate::store::Store;
+use crate::versions;
 
 const ANALYSIS_SCHEMA: &str = "zpkg/local-dependency-graph/v1";
 const MAX_DEPENDENCY_DEPTH: usize = 256;
@@ -693,7 +693,12 @@ impl<S: SolveSource> Solver<'_, S> {
 
         if let Some(local) = self.locals.get(&key) {
             if constraints.iter().any(|constraint| {
-                !requirement_matches(local.scheme, &constraint.requirement, &local.version)
+                !versions::requirement_matches(
+                    &key,
+                    local.scheme,
+                    &constraint.requirement,
+                    &local.version,
+                )
             }) {
                 return Ok(SearchOutcome::Unsatisfiable(render_conflict(
                     &key,
@@ -709,18 +714,22 @@ impl<S: SolveSource> Solver<'_, S> {
         let (org, name) = two_levels(&key)?;
         let package = self.source.package(org, name)?;
         let mut versions = package.versions.clone();
-        version::sort_desc(&mut versions);
+        versions::sort_desc(&key, &mut versions);
         let mut failures = Vec::new();
-        let mut matching = false;
+        let mut yanked = Vec::new();
         let mut saw_non_yanked = false;
 
         for published in &versions {
             if constraints.iter().any(|constraint| {
-                !requirement_matches(package.version_scheme, &constraint.requirement, published)
+                !versions::requirement_matches(
+                    &key,
+                    package.version_scheme,
+                    &constraint.requirement,
+                    published,
+                )
             }) {
                 continue;
             }
-            matching = true;
             // Registry/auth/metadata/integrity failures are operational errors,
             // not evidence that this version is semantically unsatisfiable.
             // Bubble them out rather than silently trying an older package.
@@ -728,6 +737,7 @@ impl<S: SolveSource> Solver<'_, S> {
                 self.source
                     .candidate(&key, org, name, published, package.version_scheme)?;
             if candidate.yanked {
+                yanked.push(published.clone());
                 continue;
             }
             saw_non_yanked = true;
@@ -741,9 +751,10 @@ impl<S: SolveSource> Solver<'_, S> {
             }
         }
 
-        if matching && !saw_non_yanked {
+        if !yanked.is_empty() && !saw_non_yanked {
             return Ok(SearchOutcome::Unsatisfiable(format!(
-                "version conflict for {key}: all matching versions are yanked; use an existing lock with `zed install --frozen` to replay a previously selected version"
+                "version conflict: {}",
+                versions::withdrawn(&key, &yanked, package.latest.as_deref())
             )));
         }
         Ok(SearchOutcome::Unsatisfiable(render_conflict(
@@ -759,7 +770,8 @@ impl<S: SolveSource> Solver<'_, S> {
             for (key, selected) in &state.selected {
                 let constraints = state.constraints.get(key).cloned().unwrap_or_default();
                 if constraints.iter().any(|constraint| {
-                    !requirement_matches(
+                    !versions::requirement_matches(
+                        key,
                         selected.scheme,
                         &constraint.requirement,
                         &selected.version,
@@ -870,7 +882,7 @@ fn render_conflict(
 /// exact name yet. Refuse those rather than draw them as another package.
 fn two_levels(key: &str) -> Result<(&str, &str)> {
     ensure!(
-        !key.starts_with('@'),
+        key.contains('/'),
         "dependency graphs do not support three-level names yet, so `{key}` cannot be drawn"
     );
     match crate::names::parse(key)? {

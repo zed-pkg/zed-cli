@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use toml::{Table, Value};
+use zed_interfaces::package_identity;
+use zed_interfaces::package_name::PackageName;
 use zed_interfaces::paths::MANIFEST_FILE;
 
 pub(crate) const LIBRARY_FILE: &str = ".atto.pkg.toml";
@@ -272,12 +274,105 @@ pub(crate) fn publish_text(dir: &Path) -> Result<Option<String>> {
     package.to_zed(dependencies, BTreeMap::new()).map(Some)
 }
 
+/// The manifest as it is published: a dependency with a path and a version
+/// keeps only the version, because the path means nothing elsewhere. None when
+/// there is nothing to change, so that other manifests keep their exact text.
+pub(crate) fn without_paths(text: &str) -> Result<Option<String>> {
+    let mut document: Table = toml::from_str(text)?;
+    let mut changed = false;
+    if let Some(dependencies) = document
+        .get_mut("dependencies")
+        .and_then(Value::as_table_mut)
+    {
+        for (_, dependency) in dependencies.iter_mut() {
+            if let Some(table) = dependency.as_table_mut() {
+                changed |= table.remove("path").is_some();
+            }
+        }
+    }
+    changed
+        .then(|| toml::to_string(&document).context("rewriting the published manifest"))
+        .transpose()
+}
+
 /// What other packages can import from the library in this folder.
 pub(crate) fn public_namespaces(dir: &Path) -> Result<Vec<String>> {
     if authority(dir) != Some(LIBRARY_FILE) {
         return Ok(Vec::new());
     }
     Ok(read_library(dir)?.namespaces)
+}
+
+/// What `.atto.lock` must cover for the packages of one folder.
+#[derive(Default)]
+pub(crate) struct LockRequest {
+    /// Every package of the folder as `name@version`, sorted, with commas.
+    pub(crate) root: String,
+    /// The packages that must come from the lock.
+    pub(crate) wanted: Vec<Wanted>,
+}
+
+/// One version dependency, and the package that asks for it.
+#[derive(Clone)]
+pub(crate) struct Wanted {
+    pub(crate) by: String,
+    pub(crate) name: String,
+    /// In Zed's spelling, such as `=1.4.2`.
+    pub(crate) requirement: String,
+}
+
+/// An installed library as the compilers read it.
+pub(crate) struct Library {
+    pub(crate) name: String,
+    pub(crate) version: String,
+    /// Exact versions, by package name.
+    pub(crate) dependencies: BTreeMap<String, String>,
+}
+
+/// None when the folder has no Atto manifest.
+pub(crate) fn lock_request(dir: &Path) -> Result<Option<LockRequest>> {
+    let packages = read_packages(dir)?;
+    if packages.is_empty() {
+        return Ok(None);
+    }
+    let mut roots = packages
+        .iter()
+        .map(Package::identity)
+        .collect::<Result<Vec<_>>>()?;
+    roots.sort();
+    let mut wanted: Vec<Wanted> = packages.iter().flat_map(Package::wanted).collect();
+    // A folder used by path is not locked, but what it asks for is.
+    for folder in local_paths(dir, &packages)?.values() {
+        wanted.extend(read_library(&dir.join(folder))?.wanted());
+    }
+    Ok(Some(LockRequest {
+        root: roots.join(","),
+        wanted,
+    }))
+}
+
+/// The library in an installed folder, if a compiler can use it from a lock.
+pub(crate) fn locked_library(dir: &Path) -> Result<Library> {
+    let library = read_library(dir)?;
+    let dependencies = library
+        .dependencies
+        .iter()
+        .map(|(name, dependency)| match dependency {
+            Dependency {
+                version: Some(version),
+                path: None,
+            } => Ok((name.clone(), version.clone())),
+            _ => bail!(
+                "{} uses {name} by path, which a published package cannot do",
+                library.raw_name()
+            ),
+        })
+        .collect::<Result<_>>()?;
+    Ok(Library {
+        name: library.raw_name().to_owned(),
+        version: library.version.clone().unwrap_or_default(),
+        dependencies,
+    })
 }
 
 struct Package {
@@ -307,7 +402,7 @@ struct Dependency {
 impl Name {
     fn key(&self) -> String {
         match self {
-            Self::Full { org, project, name } => format!("@{org}.{project}.{name}"),
+            Self::Full { org, project, name } => package_identity(org, Some(project), name),
             Self::Local(name) => format!("{LOCAL_ORG}/{name}"),
         }
     }
@@ -325,6 +420,39 @@ impl Dependency {
 }
 
 impl Package {
+    /// The name as the manifest spells it.
+    fn raw_name(&self) -> &str {
+        self.about
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
+    /// `name@version`, as a compiler reads it from this manifest.
+    fn identity(&self) -> Result<String> {
+        let name = self.raw_name();
+        ensure!(
+            split_full(name).is_ok() || split_full(&format!("@a.b.{name}")).is_ok(),
+            "{} calls the package `{name}`; write @org.project.package",
+            self.file
+        );
+        let version = self.version.as_deref().filter(|version| is_exact(version));
+        let version =
+            version.with_context(|| format!("{} needs a version, such as \"1.0.0\"", self.file))?;
+        Ok(format!("{name}@{version}"))
+    }
+
+    fn wanted(&self) -> impl Iterator<Item = Wanted> + '_ {
+        self.dependencies
+            .iter()
+            .filter(|(_, dependency)| dependency.path.is_none())
+            .map(|(name, dependency)| Wanted {
+                by: self.raw_name().to_owned(),
+                name: name.clone(),
+                requirement: dependency.requirement(),
+            })
+    }
+
     fn to_zed(
         &self,
         dependencies: BTreeMap<String, String>,
@@ -411,7 +539,7 @@ fn read_packages(dir: &Path) -> Result<Vec<Package>> {
         let (first_org, first_project) = *family.get_or_insert((org, project));
         ensure!(
             (first_org, first_project) == (org, project),
-            "{} names {}, but the packages of one folder share their organization and project (@{first_org}.{first_project})",
+            "{} names {}, but the packages of one folder share their organization ({first_org}) and project ({first_project})",
             package.file,
             package.name.key()
         );
@@ -530,7 +658,7 @@ pub(crate) fn check_name(dir: &Path, published: &str) -> Result<()> {
             let name = name.as_str().unwrap_or_default();
             let plain = !name.is_empty() && !name.contains(['@', '.', '/', '\'', '"']);
             ensure!(
-                name == published || (plain && !published.starts_with('@')),
+                name == published || (plain && published.contains('/')),
                 "{file} in package {published} says that its name is `{name}`"
             );
         }
@@ -539,12 +667,13 @@ pub(crate) fn check_name(dir: &Path, published: &str) -> Result<()> {
 }
 
 fn parse_name(text: &str) -> Result<Name> {
-    if text.starts_with('@') {
-        let (org, project, name) = split_full(text)?;
+    // A plain title may have dots too, as in `My app 1.2.3`.
+    if text.starts_with('@') || PackageName::parse(text).is_ok() {
+        let name = split_full(text)?;
         return Ok(Name::Full {
-            org: org.to_owned(),
-            project: project.to_owned(),
-            name: name.to_owned(),
+            org: name.org().to_owned(),
+            project: name.project().to_owned(),
+            name: name.package().to_owned(),
         });
     }
     let slug: String = text
@@ -559,19 +688,8 @@ fn parse_name(text: &str) -> Result<Name> {
     Ok(Name::Local(slug.chars().take(64).collect()))
 }
 
-fn split_full(text: &str) -> Result<(&str, &str, &str)> {
-    let parts: Vec<&str> = text.strip_prefix('@').unwrap_or("").split('.').collect();
-    let valid = |part: &&str| {
-        part.len() <= 64
-            && part.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && part
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-    };
-    match parts[..] {
-        [org, project, name] if parts.iter().all(valid) => Ok((org, project, name)),
-        _ => bail!("`{text}` is not a package name; write @org.project.package"),
-    }
+fn split_full(text: &str) -> Result<PackageName> {
+    PackageName::parse(text).with_context(|| format!("`{text}` is not a package name"))
 }
 
 fn parse_dependency(key: &str, value: Value, ranges_allowed: bool) -> Result<Dependency> {
@@ -715,7 +833,10 @@ fn local_paths(root: &Path, packages: &[Package]) -> Result<BTreeMap<String, Str
     while let Some((base, file, name, path, version)) = queue.pop() {
         let Some(path) = path else { continue };
         let folder = fold(&base.join(&path));
-        let shown = folder.to_string_lossy().replace('\\', "/");
+        let shown = match folder.to_string_lossy().replace('\\', "/") {
+            shown if shown.is_empty() => ".".to_owned(),
+            shown => shown,
+        };
         if let Some(other) = found.get(&name) {
             ensure!(
                 *other == shown,
@@ -842,6 +963,27 @@ mod tests {
     }
 
     #[test]
+    fn a_domain_can_own_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            LIBRARY_FILE,
+            &package(
+                "com.acme.net.http",
+                "[dependencies]\n\"org.example.ui.forms\" = \"2.0.1\"\n\"@acme.net.http\" = \"1.0.0\"\n",
+            ),
+        );
+        let manifest = read(dir.path()).unwrap();
+        assert_eq!(manifest.package.org, "com.acme");
+        assert_eq!(manifest.full_name(), "com.acme.net.http");
+        assert_eq!(manifest.dependencies["org.example.ui.forms"], "=2.0.1");
+        assert_eq!(manifest.dependencies["@acme.net.http"], "=1.0.0");
+
+        check_name(dir.path(), "com.acme.net.http").unwrap();
+        assert!(check_name(dir.path(), "@acme.net.http").is_err());
+    }
+
+    #[test]
     fn a_project_without_a_full_name_can_still_use_packages() {
         for (text, name) in [
             ("[project]\nname = \"Rate Limiter\"\n", "local/rate-limiter"),
@@ -849,6 +991,7 @@ mod tests {
                 "[package]\nname = \"atto-env\"\nversion = \"0.1.0\"\n",
                 "local/atto-env",
             ),
+            ("[project]\nname = \"My app 1.2.3\"\n", "local/my-app-1-2-3"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             write(dir.path(), ".atto.toml", text);
@@ -896,9 +1039,10 @@ mod tests {
             ("\"@x.y.z\" = \"=1.4.2\"", "is not a version"),
             ("\"@x.y.z\" = 1", "write a version"),
             ("\"@x.y.z\" = {}", "write a `version` or a `path`"),
-            ("\"@x.y\" = \"1.4.2\"", "@org.project.package"),
-            ("\"@x.Y.z\" = \"1.4.2\"", "@org.project.package"),
-            ("\"x/y\" = \"1.4.2\"", "@org.project.package"),
+            ("\"@x.y\" = \"1.4.2\"", "is not a package name"),
+            ("\"@x.Y.z\" = \"1.4.2\"", "is not a package name"),
+            ("\"@com.x.y.z\" = \"1.4.2\"", "is not a package name"),
+            ("\"x/y\" = \"1.4.2\"", "is not a package name"),
             (
                 "\"@x.y.z\" = { version = \"1.4.2\", source = \"npm\" }",
                 "`npm` are not supported yet",
@@ -970,7 +1114,7 @@ mod tests {
         write(dir.path(), DAEMON_FILE, &package("@acme.web.daemon", ""));
         let error = format!("{:#}", read(dir.path()).unwrap_err());
         assert!(
-            error.contains("share their organization and project"),
+            error.contains("share their organization (acme) and project (net)"),
             "{error}"
         );
         write(dir.path(), DAEMON_FILE, &package("@acme.net.http", ""));

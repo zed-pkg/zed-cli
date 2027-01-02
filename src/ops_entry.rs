@@ -15,6 +15,8 @@
 //! replacing Zed directory-derived keys with the native package identities from
 //! each dependency's `pubspec.yaml`. The hook is a no-op for every other
 //! adapter and is shared by normal and manifestless frozen installs.
+//!
+//! `.atto.lock` names the digest of the final `.zpkg.lock`, so it comes last.
 
 use std::path::Path;
 
@@ -381,6 +383,7 @@ pub(crate) fn install_with_permissions(
         crate::dart_wiring::rewrite_if_present(project)
             .context("finalizing Dart package-manager wiring")?;
         git_lock.finish(project).context(GitLockFinalizeError)?;
+        crate::atto_lock::refresh(project, frozen).context("writing .atto.lock")?;
         Ok(outcome)
     })
 }
@@ -417,7 +420,8 @@ pub(crate) fn install_frozen_lock_only_with_permissions(
 
 pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Result<()> {
     crate::project_lock::with_lock(project, "uninstall Zed dependency graph", || {
-        implementation::uninstall(project, cfg, specs)
+        implementation::uninstall(project, cfg, specs)?;
+        crate::atto_lock::remove_uninstalled(project)
     })
 }
 

@@ -1054,7 +1054,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 [[package]]
 name = "ores-clis-core"
 version = "0.1.1"
-source = "git+https://github.com/ORESoftware/ores-clis-core.git?rev=611312407dfe2e0c40d5e21fa660f22b52d60c8c#611312407dfe2e0c40d5e21fa660f22b52d60c8c"
+source = "git+https://github.com/ORESoftware/ores-clis-core.git?rev=160f0161a58f63db0df72b0c0ab328cc27a301c7#160f0161a58f63db0df72b0c0ab328cc27a301c7"
 dependencies = [
  "ctrlc",
  "flate2",
@@ -2343,7 +2343,7 @@ dependencies = [
 
 [[package]]
 name = "zed-cli"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -2362,6 +2362,7 @@ dependencies = [
  "reqwest",
  "rpassword",
  "rustix",
+ "self-replace",
  "semver",
  "serde",
  "serde_json",
@@ -2381,7 +2382,7 @@ dependencies = [
 [[package]]
 name = "zed-client"
 version = "0.1.1"
-source = "git+https://github.com/zed-pkg/zed-clients.git?rev=d0178f94ed6dbe30c4cd19070d6cd59bebbf7d8f#d0178f94ed6dbe30c4cd19070d6cd59bebbf7d8f"
+source = "git+https://github.com/zed-pkg/zed-clients.git?rev=e39c0bfb330d06c10c2221a02a10de7d91034c69#e39c0bfb330d06c10c2221a02a10de7d91034c69"
 dependencies = [
  "hex",
  "percent-encoding",
@@ -2397,7 +2398,7 @@ dependencies = [
 [[package]]
 name = "zed-interfaces"
 version = "0.1.1"
-source = "git+https://github.com/zed-pkg/zed-interfaces.git?rev=58290a301d3fd7dc91000e7765953b51845185dc#58290a301d3fd7dc91000e7765953b51845185dc"
+source = "git+https://github.com/zed-pkg/zed-interfaces.git?rev=f76ec6dc607bb16d517a444538bd848909211a5a#f76ec6dc607bb16d517a444538bd848909211a5a"
 dependencies = [
  "bs58",
  "hex",
@@ -2413,7 +2414,7 @@ dependencies = [
 [[package]]
 name = "zed-lib"
 version = "0.1.0"
-source = "git+https://github.com/zed-pkg/zed-lib-core.git?rev=2906a09bc10e5208bbb30d89655e5bc43b149f3a#2906a09bc10e5208bbb30d89655e5bc43b149f3a"
+source = "git+https://github.com/zed-pkg/zed-lib-core.git?rev=e2e977cb237bc554e049ae812ae6020ca7fa8485#e2e977cb237bc554e049ae812ae6020ca7fa8485"
 dependencies = [
  "serde_json",
  "sha2",

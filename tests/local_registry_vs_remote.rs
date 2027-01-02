@@ -119,6 +119,7 @@ fn publish(registry: &Path, source: &Path, staging: &Path) {
         mirrors: Vec::new(),
         signatures: Vec::new(),
         registry_received_at: None,
+        owner_id: None,
     };
     fs::write(
         package_dir

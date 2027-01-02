@@ -189,6 +189,10 @@ pub(crate) fn stage(root: &Path, output: &Path) -> Result<Option<tempfile::TempD
         fs::copy(entry.path(), &copy)
             .with_context(|| format!("copying {}", entry.path().display()))?;
     }
+    let own = staging.path().join(filter.manifest);
+    if let Some(text) = crate::atto_manifest::without_paths(&fs::read_to_string(&own)?)? {
+        fs::write(&own, text)?;
+    }
     fs::write(staging.path().join(MANIFEST_FILE), manifest)?;
     Ok(Some(staging))
 }

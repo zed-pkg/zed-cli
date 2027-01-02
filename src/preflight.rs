@@ -79,6 +79,7 @@ impl CommandRunner for ProcessRunner {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::child_env::without_zed_secrets(&mut command);
         for name in CREDENTIAL_ENV_VARS {
             command.env_remove(name);
         }

@@ -15,7 +15,7 @@ use super::resolver::normalize_concurrency;
 use super::*;
 use crate::pack::pack;
 
-fn test_config(registry: &Path, home: &Path) -> Config {
+pub(super) fn test_config(registry: &Path, home: &Path) -> Config {
     Config {
         registry: format!("file://{}", registry.display()),
         home: home.to_path_buf(),
@@ -30,7 +30,12 @@ fn test_config(registry: &Path, home: &Path) -> Config {
     }
 }
 
-fn manifest_text(org: &str, name: &str, version: &str, dependencies: &[(&str, &str)]) -> String {
+pub(super) fn manifest_text(
+    org: &str,
+    name: &str,
+    version: &str,
+    dependencies: &[(&str, &str)],
+) -> String {
     let mut text = format!(
         r#"[package]
 org = "{org}"
@@ -105,6 +110,7 @@ fn publish_fixture(
         mirrors: Vec::new(),
         signatures: Vec::new(),
         registry_received_at: None,
+        owner_id: None,
     };
     fs::write(
         package_dir.join("versions").join(format!("{version}.json")),
@@ -620,6 +626,7 @@ fn frozen_prefetch_installs_every_locked_artifact_without_a_manifest() {
             mirrors: Vec::new(),
             signed_by: None,
             signing_key: None,
+            owner_id: None,
             unverified: false,
         });
     }

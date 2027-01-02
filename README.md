@@ -109,12 +109,18 @@ name = "http"
 "@acme.net.tls" = "^1"
 ```
 
+The owner of a domain can use it as the organization, with its ending first and
+without an `@`. The owner of `example.com` has `org = "com.example"`, and the
+package is `com.example.net.http`. The registry asks for proof of the domain.
+`@example.net.http` is a different package, and its owner may be somebody else.
+
 Older packages have two levels, `org/name`, and leave out `project`. They keep
 working. `@acme.net.http` and `acme/http` are two different packages, and one is
 never used in place of the other.
 
 A three-level package is linked at `zed_modules/acme/net.http`, and for Node at
-`node_modules/@acme/net.http`. Binary archives, OCI and Nix exports and dependency
+`node_modules/@acme/net.http`. For `com.example.net.http` the folders are
+`zed_modules/com.example/net.http` and `node_modules/@com.example/net.http`. Binary archives, OCI and Nix exports and dependency
 graphs have no place for a project yet, so they refuse a three-level package.
 
 A lockfile entry with `unverified = true` got its hash from GitHub while the
@@ -172,7 +178,7 @@ the legacy version route by default or the additive target-qualified route with
 
 | Command | What it does |
 | --- | --- |
-| `zed attolang layers <inventory> --profile <profile>` | Plan [core, alloc or std sources](docs/atto-layers.md) from a common-source inventory |
+| `zed attolang layers <inventory> --profile <profile>` | Plan [core, alloc, std or actor sources](docs/atto-layers.md) from a common-source inventory |
 | `zed attolang paths [--json]` | Export installed [Atto import roots](docs/attolang.md) from the local package index without invoking a compiler |
 | `zed validate [--manifest PATH] [--lock PATH] [--require-lock] [--json]` | Validate canonical package metadata offline and without mutation; direct lock coverage is checked, while v1 transitive completeness is explicitly not claimed |
 | `zed init [PROJECT]` | Create the optional project directory and write its `.zpkg.toml` template; `zed init project` infers the package name `project` |
@@ -216,6 +222,7 @@ the legacy version route by default or the additive target-qualified route with
 | `zed auth status` | Show the current account, authorities, and JWT expiries |
 | `zed auth refresh` | Rotate shared-auth and Supabase refresh tokens now |
 | `zed auth token` | Print the preferred current access JWT for scripting |
+| `zed auth web` | Get a registry token that you allow in the browser, with a passkey or an authenticator code |
 | `zed auth import-token` | Save a legacy opaque registry token to `credentials.toml` |
 | `zed org claim <slug>` | Claim a namespace |
 | `zed org audit <slug> [--limit N]` | Read the org's audit log — who changed published state, newest first (server registries only; needs an `owner` token) |
@@ -223,7 +230,7 @@ the legacy version route by default or the additive target-qualified route with
 | `zed gc [--older-than 90d] [--dry-run]` | LRU collection: drop store/build entries no live project references and unused past the cutoff, plus stale downloads |
 | `zed cache clean` | Drop cached downloads |
 | `zed mirror list\|check\|bootstrap\|sync` | Inspect, probe, recover, or materialize the configured package mirrors |
-| `zed key generate\|list\|show\|enroll` | Manage publisher signing keys and enroll their public identities |
+| `zed key generate\|list\|show\|enroll` | Make and show the keys that [sign your packages](docs/signing.md) |
 | `zed self-update [--check] [--force]` | Replace the binary with the latest GitHub release for your platform |
 | `zed completions bash\|zsh` | Generate shell completion from the same Clap model used by the executable |
 
@@ -676,6 +683,22 @@ non-interactive use, pass `--password-stdin` or inject
 `~/.zed-pkg/auth/sessions.toml`; the directory is mode `0700` and the file is
 mode `0600` on Unix. `zed logout` attempts revocation at both authorities and
 always removes the local session.
+
+### A token that you allow in the browser
+
+`zed auth web` is the way to publish to zpkg.net from your account there. It
+shows a short code and opens the website. Compare the code, and allow it with a
+passkey or a code from your authenticator app. Then zed saves the token in
+`credentials.toml`. The token can only do what the page listed, ends after
+`--days`, and can be revoked on the website under "Tokens".
+
+A passkey always needs you at the device. For what runs without you, allow a
+small token once and put it into the secret store there:
+
+```sh
+zed auth web --scope upload --org acme --days 30 --name "acme CI" --print-token \
+  | gh secret set ZED_PKG_TOKEN --repo acme/http
+```
 
 ## Containers & OCI
 
