@@ -11,15 +11,15 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{IsTerminal as _, Write as _};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 
-use crate::previous_binary::{self, Program};
-use crate::update;
+use crate::release_program::Program;
+use crate::{interactive, previous_binary, terminal_context, update};
 
 /// Internal command that updates zed and leaves `zed-binary` alone.
 pub(crate) const UPDATE_ZED_ONLY: &str = "self-update-zed-only";
@@ -55,46 +55,45 @@ fn update_zed_then(zed: &Path, companion: &Companion, options: &[OsString]) -> R
     }
     // An update of zed was already agreed to. If there was none, nobody has
     // been asked yet.
-    if before.as_ref() == Some(&wanted) && asks_first(options) && !confirm(companion, &wanted)? {
-        return Ok(0);
+    interactive::confirm(
+        before.as_ref() == Some(&wanted) && asks_first(options),
+        &format!("update zed-binary {} to {wanted}", companion.version),
+    )?;
+    let done = download(&wanted)
+        .and_then(|program| companion.replace_with(&wanted, &program))
+        .with_context(|| {
+            format!(
+                "zed-binary is still {}; run `zed self-update` again to retry",
+                companion.version
+            )
+        })?;
+    // With `--json`, standard output holds only the result of the updater.
+    if options.iter().any(|option| option == "--json") {
+        writeln!(io::stderr(), "{done}")?;
+    } else {
+        writeln!(io::stdout(), "{done}")?;
     }
-    companion
-        .replace_with(
-            &wanted,
-            &download(&wanted).with_context(|| still_old(companion))?,
-        )
-        .with_context(|| still_old(companion))?;
-    report(
-        options,
-        &format!("Updated zed-binary {} -> {wanted}", companion.version),
-    );
     Ok(0)
 }
 
-fn still_old(companion: &Companion) -> String {
-    format!(
-        "zed-binary is still {}; run `zed self-update` again to retry",
-        companion.version
-    )
-}
-
 /// After a rollback of zed to `wanted`, put the matching `zed-binary` back
-/// too. Like the rollback itself this needs no network.
-pub(crate) fn roll_back_beside(zed: &Path, directory: &Path, wanted: &Version) {
-    let Some(companion) = Companion::beside(zed) else {
-        return;
-    };
-    if companion.version == *wanted {
-        return;
-    }
-    match companion.restore(directory, wanted) {
-        Ok(()) => println!("zed-binary {} replaced by {wanted}", companion.version),
-        Err(error) => eprintln!(
-            "warning: zed-binary is still {}: {error:#}; `zed self-update {wanted}` downloads \
-             the matching one",
-            companion.version
-        ),
-    }
+/// too, and say so. Like the rollback itself this needs no network.
+pub(crate) fn roll_back_beside(
+    zed: &Path,
+    directory: &Path,
+    wanted: &Version,
+) -> Result<Option<String>> {
+    Companion::beside(zed)
+        .filter(|companion| companion.version != *wanted)
+        .map(|companion| {
+            companion.restore(directory, wanted).with_context(|| {
+                format!(
+                    "zed-binary is still {}; `zed self-update {wanted}` downloads the matching one",
+                    companion.version
+                )
+            })
+        })
+        .transpose()
 }
 
 #[derive(Debug)]
@@ -114,27 +113,30 @@ impl Companion {
         Some(Self { path, version })
     }
 
-    /// Keep a copy, check that the new program runs, and only then replace.
-    fn replace_with(&self, wanted: &Version, program: &[u8]) -> Result<()> {
+    /// Check that the new program runs, keep a copy of the old one, and only
+    /// then replace it. The result says what was done.
+    fn replace_with(&self, wanted: &Version, program: &[u8]) -> Result<String> {
         let staged = self.stage(program)?;
         ensure!(
             reported_version(&staged, Program::ZedBinary).as_ref() == Some(wanted),
             "the new zed-binary does not run as version {wanted} on this computer"
         );
-        if let Err(error) =
-            previous_binary::keep_beside(&self.path, Program::ZedBinary, &self.version)
-        {
-            eprintln!(
-                "warning: could not keep a copy of zed-binary {}: {error:#}",
-                self.version
-            );
-        }
+        // As for zed itself, a copy that can't be kept does not stop the update.
+        let kept = previous_binary::keep_beside(&self.path, Program::ZedBinary, &self.version);
         staged
             .persist(&self.path)
-            .with_context(|| format!("replacing {}", self.path.display()))
+            .with_context(|| format!("replacing {}", self.path.display()))?;
+        let done = format!(
+            "zed-binary {} replaced by zed-binary {wanted}",
+            self.version
+        );
+        Ok(match kept {
+            Ok(()) => done,
+            Err(error) => format!("{done}, without keeping a copy of the old one: {error:#}"),
+        })
     }
 
-    fn restore(&self, directory: &Path, wanted: &Version) -> Result<()> {
+    fn restore(&self, directory: &Path, wanted: &Version) -> Result<String> {
         let program = previous_binary::read_kept(directory, Program::ZedBinary, wanted)?
             .with_context(|| format!("no copy of version {wanted} is kept"))?;
         self.replace_with(wanted, &program)
@@ -143,16 +145,18 @@ impl Companion {
     /// Written beside the program, so that the replacement is one rename.
     fn stage(&self, program: &[u8]) -> Result<tempfile::TempPath> {
         let folder = self.path.parent().context("zed-binary has no folder")?;
-        let mut file = tempfile::Builder::new()
+        // Never left open: Linux does not start a program that is open for
+        // writing.
+        let staged = tempfile::Builder::new()
             .prefix(".zed-new-")
             .suffix(std::env::consts::EXE_SUFFIX)
             .tempfile_in(folder)
-            .with_context(|| format!("writing to {}", folder.display()))?;
-        file.write_all(program)?;
-        fs::set_permissions(file.path(), fs::metadata(&self.path)?.permissions())?;
-        file.as_file().sync_all()?;
-        // Closed here: Linux does not start a program that is open for writing.
-        Ok(file.into_temp_path())
+            .with_context(|| format!("writing to {}", folder.display()))?
+            .into_temp_path();
+        fs::write(&staged, program)?;
+        fs::File::options().write(true).open(&staged)?.sync_all()?;
+        fs::set_permissions(&staged, fs::metadata(&self.path)?.permissions())?;
+        Ok(staged)
     }
 }
 
@@ -187,32 +191,7 @@ fn asks_first(options: &[OsString]) -> bool {
             .any(|option| names.iter().any(|name| option == name))
     };
     has(&["--interactive"])
-        || (!has(&["--non-interactive", "--yes", "-y"])
-            && std::io::stdin().is_terminal()
-            && std::io::stdout().is_terminal())
-}
-
-fn confirm(companion: &Companion, wanted: &Version) -> Result<bool> {
-    print!(
-        "Update zed-binary {} -> {wanted} as well? [y/N] ",
-        companion.version
-    );
-    std::io::stdout().flush()?;
-    let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer)?;
-    Ok(matches!(
-        answer.trim().to_ascii_lowercase().as_str(),
-        "y" | "yes"
-    ))
-}
-
-/// With `--json`, standard output holds only the result of the updater.
-fn report(options: &[OsString], message: &str) {
-    if options.iter().any(|option| option == "--json") {
-        eprintln!("{message}");
-    } else {
-        println!("{message}");
-    }
+        || (!has(&["--non-interactive", "--yes", "-y"]) && terminal_context::current().can_prompt)
 }
 
 #[cfg(test)]

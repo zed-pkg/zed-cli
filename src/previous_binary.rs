@@ -18,7 +18,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
@@ -27,36 +27,16 @@ use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use zed_interfaces::manifest::is_sha256_hex;
 
+use crate::companion_program;
+use crate::private_files::{create_private_directory, is_private_directory, read_private};
+use crate::release_program::Program;
+
 const DIRECTORY: &str = ".previous-zed";
 /// Enough for the version before this one, and the one before that.
 const KEEP: usize = 3;
 const LEFTOVER_AGE: Duration = Duration::from_secs(60 * 60);
 /// Arguments with which `self-update` never replaces the program.
 const READ_ONLY: [&str; 4] = ["--check", "--dry-run", "--help", "-h"];
-
-/// A program of the release archive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Program {
-    Zed,
-    ZedBinary,
-}
-
-impl Program {
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Zed => "zed",
-            Self::ZedBinary => "zed-binary",
-        }
-    }
-
-    pub(crate) const fn file_name(self) -> &'static str {
-        match (self, cfg!(windows)) {
-            (Self::Zed, true) => "zed.exe",
-            (Self::ZedBinary, true) => "zed-binary.exe",
-            (_, false) => self.name(),
-        }
-    }
-}
 
 pub(crate) fn is_read_only(options: &[OsString]) -> bool {
     options
@@ -73,22 +53,35 @@ pub(crate) fn is_rollback(options: &[OsString]) -> bool {
 pub(crate) fn before_update(args: &[OsString], version: &str) -> Option<Result<i32>> {
     let options = args.get(2..).unwrap_or_default();
     if is_rollback(options) {
-        return Some(rollback_command(options, version).map(|()| 0));
+        return Some(rollback_command(options, version).map(|done| {
+            println!("{}", done.message);
+            done.warning.iter().for_each(|warning| warn(warning));
+            0
+        }));
     }
     if !is_read_only(options)
         && let Err(error) = keep_running_program(version)
     {
         // Updating may be the only way to repair an installation, so a full
         // or read-only home directory must not prevent it.
-        eprintln!(
-            "warning: could not keep a copy of zed {version}, so `zed self-update --rollback` \
-             will not bring it back: {error:#}"
-        );
+        warn(&format!(
+            "could not keep a copy of zed {version}, so `zed self-update --rollback` will not \
+             bring it back: {error:#}"
+        ));
     }
     None
 }
 
-fn rollback_command(options: &[OsString], version: &str) -> Result<()> {
+fn warn(warning: &str) {
+    eprintln!("warning: {warning}");
+}
+
+struct RolledBack {
+    message: String,
+    warning: Option<String>,
+}
+
+fn rollback_command(options: &[OsString], version: &str) -> Result<RolledBack> {
     ensure!(
         options.len() == 1,
         "`--rollback` cannot be combined with other self-update arguments"
@@ -109,9 +102,23 @@ fn rollback_command(options: &[OsString], version: &str) -> Result<()> {
 
     keep(&directory, &exe, Program::Zed, version)?;
     replace(&exe, &staged).with_context(|| format!("replacing {}", exe.display()))?;
-    println!("zed {version} replaced by zed {}", copy.version);
-    crate::companion_program::roll_back_beside(&exe, &directory, &copy.version);
-    Ok(())
+    let zed = format!("zed {version} replaced by zed {}", copy.version);
+    Ok(
+        match companion_program::roll_back_beside(&exe, &directory, &copy.version) {
+            Ok(None) => RolledBack {
+                message: zed,
+                warning: None,
+            },
+            Ok(Some(companion)) => RolledBack {
+                message: format!("{zed}\n{companion}"),
+                warning: None,
+            },
+            Err(error) => RolledBack {
+                message: zed,
+                warning: Some(format!("{error:#}")),
+            },
+        },
+    )
 }
 
 /// Replace the program at `exe`, which has its links resolved already.
@@ -288,95 +295,6 @@ fn remove_leftovers(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Create the directory, or accept an existing one that is safe to use. An
-/// unsafe one is refused before anything about it is changed.
-fn create_private_directory(directory: &Path) -> Result<()> {
-    if is_private_directory(directory)? {
-        return Ok(());
-    }
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder
-        .create(directory)
-        .with_context(|| format!("creating {}", directory.display()))
-}
-
-/// `false` if there is nothing at this path, an error if it can't be trusted.
-fn is_private_directory(directory: &Path) -> Result<bool> {
-    // Not following a link: it would let somebody else choose the directory.
-    let metadata = match fs::symlink_metadata(directory) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(error).with_context(|| format!("reading {}", directory.display()));
-        }
-    };
-    ensure!(
-        metadata.is_dir(),
-        "{} is not a folder; refusing to use it",
-        directory.display()
-    );
-    ensure_private(directory, &metadata)?;
-    Ok(true)
-}
-
-/// Only the current user may own or write what a rollback runs.
-#[cfg(unix)]
-fn ensure_private(path: &Path, metadata: &fs::Metadata) -> Result<()> {
-    ensure_private_to(path, metadata, rustix::process::geteuid().as_raw())
-}
-
-#[cfg(unix)]
-fn ensure_private_to(path: &Path, metadata: &fs::Metadata, user: u32) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    ensure!(
-        metadata.uid() == user,
-        "{} belongs to another user; refusing to use it",
-        path.display()
-    );
-    ensure!(
-        metadata.mode() & 0o022 == 0,
-        "{} can be changed by other users; refusing to use it",
-        path.display()
-    );
-    Ok(())
-}
-
-#[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps)]
-fn ensure_private(_path: &Path, _metadata: &fs::Metadata) -> Result<()> {
-    Ok(())
-}
-
-/// Read a copy through one handle, so the file that was checked is the file
-/// that is read.
-fn read_private(path: &Path) -> Result<Vec<u8>> {
-    let mut options = fs::File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use rustix::fs::OFlags;
-        use std::os::unix::fs::OpenOptionsExt;
-        // Not waiting either, in case it is a pipe.
-        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed());
-    }
-    let mut file = options
-        .open(path)
-        .with_context(|| format!("opening {}", path.display()))?;
-    let metadata = file.metadata()?;
-    ensure!(
-        metadata.is_file(),
-        "{} is not a plain file; refusing to install it",
-        path.display()
-    );
-    ensure_private(path, &metadata)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .with_context(|| format!("reading {}", path.display()))?;
-    Ok(bytes)
-}
-
 fn read_unchanged(copy: &KeptCopy) -> Result<Vec<u8>> {
     let bytes = read_private(&copy.path)?;
     let actual = format!("{:x}", Sha256::digest(&bytes));
@@ -418,6 +336,8 @@ fn ensure_reports_version(program: &Path, expected: &semver::Version) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::private_files::ensure_private_to;
 
     fn kept(directory: &Path) -> Vec<String> {
         copies(directory, Program::Zed)
@@ -425,6 +345,10 @@ mod tests {
             .into_iter()
             .map(|copy| copy.version.to_string())
             .collect()
+    }
+
+    fn other_version(directory: &Path, current: &str) -> Option<KeptCopy> {
+        newest_other_version(directory, Program::Zed, current).unwrap()
     }
 
     fn keep_at(directory: &Path, version: &str, contents: &[u8], seconds: u64) -> PathBuf {
@@ -460,23 +384,24 @@ mod tests {
     }
 
     #[test]
-    fn copies_of_the_two_programs_are_kept_apart() {
-        let root = tempfile::tempdir().unwrap();
+    fn copies_of_the_two_programs_are_kept_apart() -> Result<()> {
+        let root = tempfile::tempdir()?;
         let directory = root.path().join(DIRECTORY);
         let program = root.path().join("program");
         keep_at(&directory, "0.3.0", b"zed three", 1);
         for version in ["0.1.0", "0.2.0", "0.3.0", "0.4.0"] {
-            fs::write(&program, version).unwrap();
-            keep(&directory, &program, Program::ZedBinary, version).unwrap();
+            fs::write(&program, version)?;
+            keep(&directory, &program, Program::ZedBinary, version)?;
         }
         assert_eq!(kept(&directory), ["0.3.0"]);
-        assert_eq!(copies(&directory, Program::ZedBinary).unwrap().len(), KEEP);
-        let read = |version: &str| {
-            let version = semver::Version::parse(version).unwrap();
-            read_kept(&directory, Program::ZedBinary, &version).unwrap()
-        };
-        assert_eq!(read("0.3.0").as_deref(), Some(b"0.3.0".as_slice()));
-        assert_eq!(read("0.1.0"), None);
+        assert_eq!(copies(&directory, Program::ZedBinary)?.len(), KEEP);
+        let read = |version| read_kept(&directory, Program::ZedBinary, &version);
+        assert_eq!(
+            read(semver::Version::new(0, 4, 0))?.as_deref(),
+            Some(b"0.4.0".as_slice())
+        );
+        assert_eq!(read(semver::Version::new(9, 0, 0))?, None);
+        Ok(())
     }
 
     #[test]
@@ -486,9 +411,7 @@ mod tests {
         keep_at(&directory, "0.5.0", b"five", 1);
         keep_at(&directory, "0.3.0", b"three", 2);
         keep_at(&directory, "0.4.0", b"four", 3);
-        let copy = newest_other_version(&directory, Program::Zed, "0.4.0")
-            .unwrap()
-            .unwrap();
+        let copy = other_version(&directory, "0.4.0").unwrap();
         assert_eq!(copy.version.to_string(), "0.3.0");
     }
 
@@ -496,17 +419,9 @@ mod tests {
     fn nothing_to_go_back_to_is_not_an_error() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join(DIRECTORY);
-        assert!(
-            newest_other_version(&directory, Program::Zed, "0.3.0")
-                .unwrap()
-                .is_none()
-        );
+        assert!(other_version(&directory, "0.3.0").is_none());
         keep_at(&directory, "0.3.0", b"three", 1);
-        assert!(
-            newest_other_version(&directory, Program::Zed, "0.3.0")
-                .unwrap()
-                .is_none()
-        );
+        assert!(other_version(&directory, "0.3.0").is_none());
     }
 
     #[test]
@@ -543,9 +458,7 @@ mod tests {
         let directory = root.path().join(DIRECTORY);
         let path = keep_at(&directory, "0.3.0", b"three", 1);
         fs::write(&path, b"something else").unwrap();
-        let copy = newest_other_version(&directory, Program::Zed, "0.4.0")
-            .unwrap()
-            .unwrap();
+        let copy = other_version(&directory, "0.4.0").unwrap();
         let staged = root.path().join("staged");
         let error = stage(&copy, &staged).unwrap_err().to_string();
         assert!(error.contains("has changed since it was kept"), "{error}");
@@ -563,11 +476,7 @@ mod tests {
         fs::write(&outside, b"three").unwrap();
         let sha256 = format!("{:x}", Sha256::digest(b"three"));
         symlink(&outside, directory.join(format!("zed-0.3.0-{sha256}"))).unwrap();
-        assert!(
-            newest_other_version(&directory, Program::Zed, "0.4.0")
-                .unwrap()
-                .is_none()
-        );
+        assert!(other_version(&directory, "0.4.0").is_none());
         let mode = fs::metadata(&directory).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
     }
@@ -607,9 +516,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join(DIRECTORY);
         let path = keep_at(&directory, "0.3.0", b"three", 1);
-        let copy = newest_other_version(&directory, Program::Zed, "0.4.0")
-            .unwrap()
-            .unwrap();
+        let copy = other_version(&directory, "0.4.0").unwrap();
         let staged = root.path().join("staged");
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o620)).unwrap();
