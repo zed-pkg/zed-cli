@@ -47,7 +47,7 @@ pub use implementation::{
     InstallOutcome, InstallPermissions, WorkspaceInfo, build_publish_meta, cache_clean, find, gc,
     login, org_audit, org_claim, split_key, store_prune, store_status, yank,
 };
-pub(crate) use implementation::{build_cmd, declared_folders, run};
+pub(crate) use implementation::{build_cmd, declared_folders, edit_atto, run};
 
 pub(crate) use implementation::{
     detect_adapter, detect_native_manifest_target, detect_structure_target, detect_target,
@@ -329,26 +329,6 @@ pub(crate) fn install(
     )
 }
 
-/// Reports a finished step at once, because the next one can fail.
-fn say(lines: impl IntoIterator<Item = String>) {
-    lines.into_iter().for_each(|line| println!("{line}"));
-}
-
-/// Change one Atto dependency and install the result, with the foreign packages
-/// that the new graph needs. The caller holds the project lock.
-pub(crate) fn edit_atto(
-    project: &Path,
-    cfg: &Config,
-    kind: &str,
-    spec: &str,
-    add: bool,
-) -> Result<()> {
-    implementation::edit_atto(project, cfg, kind, spec, add)?;
-    say(crate::foreign::refresh(project, &cfg.home, false)
-        .context("the Atto packages were changed, but not the foreign ones; run `zed install`")?);
-    Ok(())
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn install_with_permissions(
     project: &Path,
@@ -408,8 +388,12 @@ pub(crate) fn install_with_permissions(
         crate::dart_wiring::rewrite_if_present(project)
             .context("finalizing Dart package-manager wiring")?;
         git_lock.finish(project).context(GitLockFinalizeError)?;
-        say(crate::atto_lock::refresh(project, frozen).context("writing .atto.lock")?);
-        say(crate::foreign::refresh(project, &cfg.home, frozen)?);
+        crate::atto_lock::refresh(project, frozen, &cfg.home).context("writing .atto.lock")?;
+        if !implementation::RECEIPT_REQUIRED {
+            crate::foreign::report(crate::foreign::refresh(project, &cfg.home, frozen)?)?;
+        } else {
+            crate::foreign::require_empty(project)?;
+        }
         Ok(outcome)
     })
 }

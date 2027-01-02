@@ -46,6 +46,44 @@ struct Locked {
     files: Files,
 }
 
+/// A receipt authenticates only its own frozen graph. It never authorizes
+/// invoking a second package manager.
+pub(crate) fn require_empty(project: &Path) -> Result<()> {
+    let foreign = collect(project)?;
+    ensure!(
+        Job::all(&foreign)?.is_empty()
+            && foreign.files.is_empty()
+            && read_regular(&project.join(LOCK_FILE))?.is_none(),
+        "the Atto receipt profile excludes foreign dependencies"
+    );
+    Ok(())
+}
+
+pub(crate) fn report(lines: Vec<String>) -> Result<()> {
+    use std::io::Write;
+    let out = std::io::stdout();
+    lines.into_iter().try_for_each(|line| -> Result<()> {
+        writeln!(out.lock(), "{line}")?;
+        Ok(())
+    })
+}
+
+/// A failed external resolution must also roll back the proposed Atto edge.
+pub(crate) fn edit(
+    project: &Path,
+    home: &Path,
+    transaction: &mut crate::transaction::ProjectTransaction,
+) -> Result<()> {
+    let file = project.join(LOCK_FILE);
+    let previous = read_regular(&file)?;
+    transaction.backup(&project.join(ZED_FOLDER).join(FOLDER))?;
+    transaction.backup(&file)?;
+    if let Some(text) = previous {
+        replace_file(&file, text.as_bytes())?;
+    }
+    report(refresh(project, home, false)?)
+}
+
 /// Bring `.zed/foreign` and the lock up to date. Runs after the Atto packages
 /// are installed, because they can need foreign packages too.
 ///
@@ -167,6 +205,9 @@ fn packages(project: &Path) -> Result<Vec<(String, PathBuf)>> {
 }
 
 fn copies(project: &Path) -> Result<Vec<(String, PathBuf)>> {
+    if crate::atto_lock::uses_links(project)? {
+        return crate::atto_lock::linked_packages(project);
+    }
     let copies = project.join(ZED_FOLDER).join("atto");
     if !is_real_folder(&project.join(ZED_FOLDER))? || !is_real_folder(&copies)? {
         return Ok(Vec::new());

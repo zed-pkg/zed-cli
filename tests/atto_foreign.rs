@@ -50,6 +50,7 @@ impl World {
             .args(args)
             .current_dir(self.path(project))
             .env("HOME", self.path("home"))
+            .env("ATTO_HOME", self.path("atto"))
             .env("PATH", format!("{}:{path}", self.path("bin").display()))
             .env("NPM_CALLS", self.path("calls"))
             .env("ZED_PKG_HOME", self.path("store"))
@@ -217,7 +218,29 @@ fn packages_bring_what_they_need_by_path_and_from_the_registry() {
     world.ok("app", &["install", "--frozen"]);
     assert!(world.installed("ms"));
 
+    world.ok("app", &["attolang", "deps"]);
+    world.write(
+        "app/.zed/atto/evil/project/old/.atto.foreign.toml",
+        "invalid [",
+    );
+    world.ok("app", &["install", "--frozen"]);
+    assert!(world.installed("ms"));
+    fs::remove_dir_all(world.path("app/.zed/atto")).unwrap();
     world.ok("app", &["remove", "atto:app:@acme.net.http"]);
+    assert!(!world.installed("ms"));
+    let snapshot = || {
+        [".atto.toml", ".atto.lock", ".zpkg.lock"]
+            .map(|path| fs::read(world.path(&format!("app/{path}"))).unwrap())
+    };
+    let before = snapshot();
+    let broken = world.zed(
+        "app",
+        &["add", "atto:app:@acme.net.http@1.0.0"],
+        &[("BROKEN", "1")],
+    );
+    assert!(!broken.status.success(), "{}", said(&broken));
+    assert!(said(&broken).contains("no space left"), "{}", said(&broken));
+    assert_eq!(snapshot(), before);
     assert!(!world.installed("ms"));
     world.ok("app", &["add", "atto:app:@acme.net.http@1.0.0"]);
     assert!(world.installed("ms"));

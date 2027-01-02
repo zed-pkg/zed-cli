@@ -779,6 +779,10 @@ pub enum Cmd {
 
 #[derive(Debug, Subcommand)]
 pub enum AttolangCmd {
+    /// Use the exact installed Zed store entries through ATTO_HOME/deps
+    Deps,
+    /// Copy installed Atto libraries into .zed/atto for a portable build
+    Vendor,
     /// Plan built-in library sources from a common-source v1 inventory
     Layers {
         inventory: PathBuf,

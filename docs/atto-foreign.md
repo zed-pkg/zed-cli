@@ -75,3 +75,9 @@ Only the project's own file can name sources; those in libraries do not count. N
 - Other registries, such as NuGet, RubyGems and Hex. A `.zpkg.toml` can list packages of some of them, without what they need themselves.
 - `zed tree`, `zed why` and `zed graph` do not show foreign packages.
 - `unpack = true` refuses archives with links in them.
+
+## Reproduce the integration check
+
+On a Linux machine with npm, uv, Python 3, Cargo, Go, Maven and a JDK, run `bash scripts/check-atto-foreign.sh target/debug/zed`. The opt-in test downloads public dependencies. It removes the project output, reinstalls in frozen mode, compares the lock bytes and runs a small consumer in each language.
+
+For a scoped Atto edit, foreign installation is now inside the same rollback journal. The frozen receipt profile excludes foreign packages. The native Atto library may use either a project copy or a lock-selected version link.

@@ -2,9 +2,14 @@
 //! each package of a build.
 //!
 //! The format is section 4 of atto-spec's `package-dependencies-v1`.
-//! `.zpkg.lock` decides the versions; this file is generated from it. The
-//! compilers accept only real folders inside the project, so the packages are
-//! copied to `.zed/atto`, also when `zed_modules` has links to the store.
+//! The default is a copy inside the project. An explicit dependency-folder
+//! projection names verified links into the user's Zed store instead.
+
+mod links;
+mod overrides;
+pub(crate) use links::linked_packages;
+pub use links::project_dependencies;
+pub(crate) use overrides::record_overrides;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -48,19 +53,22 @@ struct Entry {
 /// A checkout can bring its own `.atto.lock` and `.zed/atto`. Unless both are
 /// checked here, the copies are removed, so that a compiler cannot build them.
 /// A frozen install never changes an existing `.atto.lock`.
-///
-/// Returns what to tell the user.
-pub(crate) fn refresh(project: &Path, frozen: bool) -> Result<Option<String>> {
+pub(crate) fn refresh(project: &Path, frozen: bool, home: &Path) -> Result<()> {
     let request = atto_manifest::lock_request(project);
     if matches!(request, Ok(None)) {
-        return Ok(None);
+        return Ok(());
+    }
+    if uses_links(project)? {
+        let request = request?.context("missing Atto manifest")?;
+        let store = crate::store::Store::new(home);
+        let _lock = store.install_lock()?;
+        return write_links(project, &request, &store, frozen);
     }
     let unreadable = request.is_err();
     let written =
         request.and_then(|request| write(project, &request.unwrap_or_default(), frozen, false));
-    let error = match written {
-        Ok(wrote) => return Ok(wrote),
-        Err(error) => error,
+    let Err(error) = written else {
+        return Ok(());
     };
     remove_copies(project)?;
     let has_lock = fs::symlink_metadata(project.join(FILE)).is_ok();
@@ -79,9 +87,34 @@ pub(crate) fn refresh(project: &Path, frozen: bool) -> Result<Option<String>> {
         if has_lock {
             eprintln!("warning: {error:#}");
         }
-        return Ok(None);
+        return Ok(());
     }
     Err(error)
+}
+
+pub(crate) fn uses_links(project: &Path) -> Result<bool> {
+    Ok(read_regular(&project.join(FILE))?.is_some_and(|text| text.contains("\nsource = \"deps:")))
+}
+
+fn write_links(
+    project: &Path,
+    request: &LockRequest,
+    store: &crate::store::Store,
+    frozen: bool,
+) -> Result<()> {
+    let (_staging, entries, text) = prepare(project, request)?;
+    let linked = links::render(&text, &entries)?;
+    let previous = read_regular(&project.join(FILE))?;
+    let changed = previous.as_deref() != Some(linked.as_str());
+    ensure!(
+        !frozen || !changed,
+        "--frozen: {FILE} differs from the installed dependency graph"
+    );
+    links::install(project, store, &entries)?;
+    if changed {
+        replace_file(&project.join(FILE), linked.as_bytes())?;
+    }
+    Ok(())
 }
 
 /// Refuse to edit on top of stale, partial or unverifiable compiler inputs.
@@ -125,6 +158,13 @@ pub(crate) fn check_edit(project: &Path) -> Result<()> {
         return Ok(());
     };
     let (_staging, entries, expected) = prepare(project, &request)?;
+    if previous.contains("\nsource = \"deps:") {
+        ensure!(
+            links::render(&expected, &entries)? == previous,
+            "stale Atto dependency lock"
+        );
+        return entries.iter().try_for_each(links::verify);
+    }
     ensure!(
         expected == previous,
         "stale Atto lock pair, run zed install first"
@@ -152,24 +192,19 @@ pub(crate) fn check_edit(project: &Path) -> Result<()> {
 
 /// The transaction owns the old vendor directory and lock. Render even the
 /// empty graph so removing the last dependency leaves a verifiable lock pair.
-pub(crate) fn finish_edit(project: &Path) -> Result<()> {
+pub(crate) fn finish_edit(project: &Path, linked: bool, store: &crate::store::Store) -> Result<()> {
     let request = atto_manifest::lock_request(project)?.context("missing Atto manifest")?;
-    if let Some(wrote) = write(project, &request, false, true)? {
-        println!("{wrote}");
+    if linked {
+        return write_links(project, &request, store, false);
     }
-    Ok(())
+    write(project, &request, false, true)
 }
 
-fn write(
-    project: &Path,
-    request: &LockRequest,
-    frozen: bool,
-    keep_empty: bool,
-) -> Result<Option<String>> {
+fn write(project: &Path, request: &LockRequest, frozen: bool, keep_empty: bool) -> Result<()> {
     let lock_path = project.join(FILE);
     let previous = read_regular(&lock_path)?;
     if !keep_empty && previous.is_none() && request.wanted.is_empty() {
-        return remove_copies(project).map(|()| None);
+        return remove_copies(project);
     }
     let (staged, entries, text) = prepare(project, request)?;
     if frozen && previous.as_ref().is_some_and(|old| *old != text) {
@@ -185,11 +220,11 @@ fn write(
     }
     // Last, so an interrupted install leaves a lock that the compilers refuse
     // and never one that names other files.
-    if previous.as_ref() == Some(&text) {
-        return Ok(None);
+    if previous.as_ref() != Some(&text) {
+        replace_file(&lock_path, text.as_bytes())?;
+        println!("wrote {FILE} ({} package(s))", entries.len());
     }
-    replace_file(&lock_path, text.as_bytes())?;
-    Ok(Some(format!("wrote {FILE} ({} package(s))", entries.len())))
+    Ok(())
 }
 
 /// Never follows a link: a linked `.zed` leads out of the project.
@@ -282,9 +317,14 @@ fn collect(
                 "{by} uses {name}, which is installed from a local folder and not from the registry"
             )
         })?;
+        let effective = request
+            .pins
+            .get(&name)
+            .map(|version| format!("={version}"))
+            .unwrap_or_else(|| requirement.clone());
         ensure!(
-            Requirement::parse(&requirement).matches(&locked.version),
-            "{by} needs {name} {requirement}, but {LOCKFILE_FILE} has {}",
+            Requirement::parse(&effective).matches(&locked.version),
+            "{by} needs {name} {effective}, but {LOCKFILE_FILE} has {}",
             locked.version
         );
         if entries.contains_key(&name) {
