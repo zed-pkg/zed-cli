@@ -1,6 +1,8 @@
 # Role-based Zed dependency contract
 
-`tools/role-contract/zed_role_contract.py` inventories a local cohort of Zed package manifests, validates the canonical role graph, and can transactionally repair missing or stale role dependencies.
+`tools/role-contract/zed-role-contract.ts` inventories a local cohort of Zed package manifests, validates the canonical role graph, and can transactionally repair missing or stale role dependencies.
+
+Both tools need Node 24 and no packages.
 
 The tool reads producer identity and version directly from each producer's `.zpkg.toml`. It never guesses an organization, package name, source, or version.
 
@@ -19,9 +21,9 @@ Supported normalized roles are `interfaces`, `clients`, `lib`, `server`, `cli`, 
 ## Audit and check
 
 ```sh
-python3 tools/role-contract/zed_role_contract.py audit /path/to/cohort \
+node tools/role-contract/zed-role-contract.ts audit /path/to/cohort \
   --output role-audit.json
-python3 tools/role-contract/zed_role_contract.py check /path/to/cohort
+node tools/role-contract/zed-role-contract.ts check /path/to/cohort
 ```
 
 `audit` always emits the machine-readable inventory and findings. `check` exits 2 when any blocker exists. Neither mode mutates manifests or lockfiles.
@@ -31,7 +33,7 @@ python3 tools/role-contract/zed_role_contract.py check /path/to/cohort
 Preview exact edits and lock-refresh commands:
 
 ```sh
-python3 tools/role-contract/zed_role_contract.py fix /path/to/cohort \
+node tools/role-contract/zed-role-contract.ts fix /path/to/cohort \
   --dry-run \
   --output role-fix-plan.json
 ```
@@ -39,14 +41,14 @@ python3 tools/role-contract/zed_role_contract.py fix /path/to/cohort \
 Apply the plan and refresh every affected lock with the installed Zed CLI:
 
 ```sh
-python3 tools/role-contract/zed_role_contract.py fix /path/to/cohort \
+node tools/role-contract/zed-role-contract.ts fix /path/to/cohort \
   --lock-command "zed install" \
   --output role-fix-result.json
 ```
 
 `fix` only edits `DEPENDENCY_MISSING` and `DEPENDENCY_CONSTRAINT_STALE` findings backed by exact producer manifests in the scanned cohort. It refuses to mutate when it sees an ambiguous role, missing producer, role conflict, malformed manifest, invalid dependency value, or dependency cycle.
 
-The editor preserves comments, unknown tables, key spelling, whitespace around existing assignments, and inline comments. Missing dependencies are inserted into the existing `[dependencies]` table or a new table is appended. Every revised document is parsed again before it is written.
+The editor preserves comments, unknown tables, key spelling, whitespace around existing assignments, and inline comments. Missing dependencies are inserted into the existing `[dependencies]` table or a new table is appended. Every revised document is parsed again before it is written. It may differ from the old one only in the planned versions; otherwise `fix` stops, for example for `dependencies = { … }` on one line.
 
 Manifest and lock changes form one cohort transaction:
 
