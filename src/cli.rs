@@ -1015,7 +1015,10 @@ pub enum AuthCmd {
     /// Get a registry token that you allow in the browser, with a passkey or an
     /// authenticator code. It lasts for some days and can only do what you allow
     Web {
-        /// What the token may do: upload, yank, claim or read
+        /// What the token may do, separated by commas: packages:create,
+        /// packages:publish, packages:modify (withdraw and restore versions),
+        /// packages:admin (move), orgs:create, orgs:modify, orgs:admin,
+        /// mcp:read or mcp:write. The older upload, yank, claim and read work too
         #[arg(
             long,
             env = "ZED_PKG_AUTH_SCOPE",
