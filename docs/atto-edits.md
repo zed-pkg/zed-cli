@@ -62,3 +62,11 @@ When two dependencies require different versions of one registry package, an app
 The resolver applies this decision to direct and indirect requests. Zed reports each original requirement and records it under `[[atto_override]]` in `.zpkg.lock`. The compiler lock keeps the original dependency edges and the selected package version. Frozen installation checks the recorded requests against the installed manifests.
 
 Library manifests cannot declare overrides. Conflicting decisions, ranges as override values, attempts to replace local roots and unused names fail. Review API compatibility before selecting a version outside a package's declared requirements.
+
+## Validate folders with several packages
+
+A library, CLI, app and daemon can share a folder and a lock. Each program needs its own nonempty `[source].roots`. Roots cannot overlap, and the main entrypoint must belong to its manifest. The library receives the files outside the program roots unless it declares its own roots too.
+
+Run `zed validate` before installation. To compare the CLI and both compiler readers on the [15 shared specification cases](https://github.com/atto-lang/atto-spec/blob/6b4dae81f8e736251bcd98c85d5127ed1c8413db/conformance/several-packages-v1.json), use Python 3.10 or later and both compiler classpaths.
+
+    python3 scripts/check-atto-owners.py target/debug/zed "$JAVA_CP" "$GRAAL_CP"
