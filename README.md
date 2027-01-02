@@ -45,7 +45,9 @@ cargo install --path .
 ```
 
 Keep zed current with `zed self-update` (checks the latest GitHub release for
-your platform and replaces the binary in place; `--check` reports only).
+your platform and replaces the binary in place; `--check` reports only). If
+`zed-binary` is in the same folder, it is brought to the same version.
+`zed self-update --rollback` puts the version before it back.
 
 Note: the Zed editor also installs a `zed` binary. The Homebrew formula
 declares the conflict; if you use both, install with
