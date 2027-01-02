@@ -2444,6 +2444,7 @@ fn install_locked(
         ),
     )?;
     let editing = edit.is_some();
+    let linked = editing && crate::atto_lock::uses_links(project)?;
     let mut transaction = match edit {
         Some(transaction) => transaction,
         None => ProjectTransaction::begin(project)?,
@@ -2822,7 +2823,7 @@ fn install_locked(
     interactive::confirm(cfg.interactive, &transaction_summary)?;
     write_resolved_lockfile(&lock_path, frozen, &resolved, &cfg.registry, &signing_keys)?;
     if editing {
-        crate::atto_lock::finish_edit(project)?;
+        crate::atto_lock::finish_edit(project, linked, store)?;
     }
     store.record_project(project, shas)?;
     transaction.commit()?;

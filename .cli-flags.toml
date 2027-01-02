@@ -1197,6 +1197,12 @@ help = "Runtime environment key ZED_PKG_MAX_UNPACKED_BYTES."
 aliases = ["oreslang"]
 help = "AttoLang package import path interoperability."
 
+[commands.attolang.commands.deps]
+help = "Use verified version links in the Atto dependency folder."
+
+[commands.attolang.commands.vendor]
+help = "Copy verified dependencies into .zed/atto."
+
 [commands.attolang.commands.paths]
 help = "Export installed AttoLang import roots from .zed/paths.json."
 

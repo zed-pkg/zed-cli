@@ -2,9 +2,11 @@
 //! each package of a build.
 //!
 //! The format is section 4 of atto-spec's `package-dependencies-v1`.
-//! `.zpkg.lock` decides the versions; this file is generated from it. The
-//! compilers accept only real folders inside the project, so the packages are
-//! copied to `.zed/atto`, also when `zed_modules` has links to the store.
+//! The default is a copy inside the project. An explicit dependency-folder
+//! projection names verified links into the user's Zed store instead.
+
+mod links;
+pub use links::project_dependencies;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -48,10 +50,16 @@ struct Entry {
 /// A checkout can bring its own `.atto.lock` and `.zed/atto`. Unless both are
 /// checked here, the copies are removed, so that a compiler cannot build them.
 /// A frozen install never changes an existing `.atto.lock`.
-pub(crate) fn refresh(project: &Path, frozen: bool) -> Result<()> {
+pub(crate) fn refresh(project: &Path, frozen: bool, home: &Path) -> Result<()> {
     let request = atto_manifest::lock_request(project);
     if matches!(request, Ok(None)) {
         return Ok(());
+    }
+    if uses_links(project)? {
+        let request = request?.context("missing Atto manifest")?;
+        let store = crate::store::Store::new(home);
+        let _lock = store.install_lock()?;
+        return write_links(project, &request, &store, frozen);
     }
     let unreadable = request.is_err();
     let written =
@@ -79,6 +87,31 @@ pub(crate) fn refresh(project: &Path, frozen: bool) -> Result<()> {
         return Ok(());
     }
     Err(error)
+}
+
+pub(crate) fn uses_links(project: &Path) -> Result<bool> {
+    Ok(read_regular(&project.join(FILE))?.is_some_and(|text| text.contains("\nsource = \"deps:")))
+}
+
+fn write_links(
+    project: &Path,
+    request: &LockRequest,
+    store: &crate::store::Store,
+    frozen: bool,
+) -> Result<()> {
+    let (_staging, entries, text) = prepare(project, request)?;
+    let linked = links::render(&text, &entries)?;
+    let previous = read_regular(&project.join(FILE))?;
+    let changed = previous.as_deref() != Some(linked.as_str());
+    ensure!(
+        !frozen || !changed,
+        "--frozen: {FILE} differs from the installed dependency graph"
+    );
+    links::install(project, store, &entries)?;
+    if changed {
+        replace_file(&project.join(FILE), linked.as_bytes())?;
+    }
+    Ok(())
 }
 
 /// Refuse to edit on top of stale, partial or unverifiable compiler inputs.
@@ -122,6 +155,13 @@ pub(crate) fn check_edit(project: &Path) -> Result<()> {
         return Ok(());
     };
     let (_staging, entries, expected) = prepare(project, &request)?;
+    if previous.contains("\nsource = \"deps:") {
+        ensure!(
+            links::render(&expected, &entries)? == previous,
+            "stale Atto dependency lock"
+        );
+        return entries.iter().try_for_each(links::verify);
+    }
     ensure!(
         expected == previous,
         "stale Atto lock pair, run zed install first"
@@ -149,8 +189,11 @@ pub(crate) fn check_edit(project: &Path) -> Result<()> {
 
 /// The transaction owns the old vendor directory and lock. Render even the
 /// empty graph so removing the last dependency leaves a verifiable lock pair.
-pub(crate) fn finish_edit(project: &Path) -> Result<()> {
+pub(crate) fn finish_edit(project: &Path, linked: bool, store: &crate::store::Store) -> Result<()> {
     let request = atto_manifest::lock_request(project)?.context("missing Atto manifest")?;
+    if linked {
+        return write_links(project, &request, store, false);
+    }
     write(project, &request, false, true)
 }
 

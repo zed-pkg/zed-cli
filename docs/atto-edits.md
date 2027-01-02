@@ -39,3 +39,15 @@ Build the ordinary Zed CLI and both Atto JVM compilers. Pass the absolute classp
     bash scripts/check-atto-shared-lock.sh target/debug/zed "$JAVA_CP" "$GRAAL_CP"
 
 The test uses a temporary file registry and a fresh Zed home. It publishes a library, edits a sibling package, performs a frozen reinstall, checks both locks byte for byte and runs the same guest on each compiler. It then changes the installed source and requires both compilers to report `E_PACKAGE_DIGEST`.
+
+## Choose where the compiler reads packages
+
+The default is a portable copy in `.zed/atto`. On Unix, use an installed graph to switch to exact per-user links.
+
+    zed attolang deps
+    zed install --frozen
+    zed attolang vendor
+
+The first command checks the lock pair and each store digest before updating `.atto.lock`. It creates links under `$ATTO_HOME/deps`, or `~/.atto/deps` by default. Set the same absolute `ATTO_HOME` for Zed and the compiler. A frozen install can restore a missing link without changing the locks. The last command returns to project-local copies. Neither projection command resolves versions. A graph with no external dependencies has no source entries and defaults to copies on its next edit.
+
+This implementation covers Zed registry packages with ordinary three-component names and one source mode per lock. It uses the existing Zed store and its permissions. Protect that store and your Atto home from other writers.
