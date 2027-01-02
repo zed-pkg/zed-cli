@@ -637,6 +637,17 @@ pub enum Cmd {
         #[arg(long, env = "ZED_PKG_WHY_JSON")]
         json: bool,
     },
+    /// List the projects on this computer that use a package, and the version
+    /// each one has locked. Works offline.
+    Where {
+        /// Package to look for, then an optional version or range:
+        /// `org/name`, `org/name@=1.2.3`, `org/name@<1.4`
+        #[arg(value_name = "PACKAGE")]
+        package: String,
+        /// Emit machine-readable output
+        #[arg(long, env = "ZED_PKG_WHERE_JSON")]
+        json: bool,
+    },
     /// Build the pruned, deterministic artifact for this package
     Pack {
         #[arg(long, env = "ZED_PKG_PACK_OUT")]

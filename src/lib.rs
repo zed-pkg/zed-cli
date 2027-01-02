@@ -41,6 +41,7 @@ pub mod local_cli;
 pub(crate) mod local_overrides;
 pub mod local_registry;
 pub mod lock_waiter;
+pub mod machine_index;
 pub mod managed_install;
 pub mod manifestless;
 pub(crate) mod materialize;

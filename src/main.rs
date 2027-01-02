@@ -18,6 +18,7 @@ use zed_cli::git_submodules as submodules;
 use zed_cli::global;
 use zed_cli::graph_export;
 use zed_cli::local_cli;
+use zed_cli::machine_index;
 use zed_cli::managed_install;
 use zed_cli::mirror_cmd;
 use zed_cli::mise_export::{self, MiseExportMode};
@@ -686,6 +687,7 @@ fn run_configured(cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
             json,
         } => tree::tree(&cwd, package.as_deref(), depth, json),
         Cmd::Why { package, json } => tree::why(&cwd, &package, json),
+        Cmd::Where { package, json } => machine_index::print_where(&cfg, &package, json),
         Cmd::Pack { out } => ops::pack_cmd(&cwd, out.as_deref()).map(|_| ()),
         Cmd::Release { cmd } => match cmd {
             ReleaseCmd::Plan {

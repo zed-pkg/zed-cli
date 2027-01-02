@@ -211,6 +211,7 @@ the legacy version route by default or the additive target-qualified route with
 | `zed find <query>` | Search the registry |
 | `zed tree [PACKAGE] [--depth N] [--json]` | Print the installed dependency graph as a tree, offline, from the lockfile plus each materialized package's own manifest; repeated subtrees are marked `(*)` and a package whose edges cannot be read says so rather than reading as a leaf |
 | `zed why <org>/<name> [--json]` | Explain why a package is installed: every path from this project to it, shortest first |
+| `zed where <org>/<name>[@range] [--json]` | List the projects on this computer that use a package, and the version each one has locked, offline |
 | `zed pack` | Build the pruned, deterministic `tar.gz` artifact |
 | `zed-binary pack\|verify\|publish\|download` | Build or transport a deterministic, self-describing native ZIP; target-qualified registry identity is opt-in and does not modify SemVer |
 | `zed release plan [--json] [--channel <track>]` | Print the credential-free Zed, native-registry, and forge-package release set derived from `.zpkg.toml` |

@@ -781,6 +781,16 @@ type = "bool"
 default = "false"
 help = "Emit deterministic machine-readable dependency explanation output."
 
+[commands.where]
+help = "List the projects on this computer that use a package."
+
+[commands.where.flags.where_json]
+env = "ZED_PKG_WHERE_JSON"
+aliases = ["json"]
+type = "bool"
+default = "false"
+help = "Emit machine-readable output."
+
 [commands.gc]
 help = "Garbage-collect caches and stores."
 
