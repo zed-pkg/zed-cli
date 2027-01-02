@@ -100,25 +100,25 @@ fn member_folders(patterns: &[String]) -> Result<Vec<String>> {
                 && !name.starts_with('.')
                 && !name.eq_ignore_ascii_case("node_modules")
         });
-    let mut found = Vec::new();
-    for (count, entry) in walk.enumerate() {
-        ensure!(
-            count < MAX_FOLDERS,
-            "too many folders to search for workspaces"
-        );
-        let entry = entry?;
-        let path = entry.path().strip_prefix(".")?;
-        let matched = rules
-            .iter()
-            .rev()
-            .find(|(_, glob)| glob.is_match(path))
-            .is_some_and(|(adds, _)| *adds);
-        if matched && entry.path().join("package.json").symlink_metadata().is_ok() {
-            let folder = path.to_str().context("a workspace path is not UTF-8")?;
-            found.push(folder.to_owned());
-        }
-    }
-    Ok(found)
+    walk.enumerate()
+        .try_fold(Vec::new(), |mut found, (count, entry)| {
+            ensure!(
+                count < MAX_FOLDERS,
+                "too many folders to search for workspaces"
+            );
+            let entry = entry?;
+            let path = entry.path().strip_prefix(".")?;
+            let matched = rules
+                .iter()
+                .rev()
+                .find(|(_, glob)| glob.is_match(path))
+                .is_some_and(|(adds, _)| *adds);
+            if matched && entry.path().join("package.json").symlink_metadata().is_ok() {
+                let folder = path.to_str().context("a workspace path is not UTF-8")?;
+                found.push(folder.to_owned());
+            }
+            Ok(found)
+        })
 }
 
 fn check(manifest: &Value) -> Result<()> {
@@ -152,13 +152,15 @@ impl Project {
                 Ok((folder, manifest))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let mut names = BTreeMap::new();
-        for (folder, manifest) in &members {
-            if let Some(other) = names.insert(member_name(folder, manifest), folder) {
-                bail!("the workspaces {other} and {folder} have the same name");
-            }
-        }
-        drop(names);
+        members.iter().try_fold(
+            BTreeMap::new(),
+            |mut names, (folder, manifest)| -> Result<_> {
+                if let Some(other) = names.insert(member_name(folder, manifest), folder) {
+                    bail!("the workspaces {other} and {folder} have the same name");
+                }
+                Ok(names)
+            },
+        )?;
         Ok(Self { root, members })
     }
 
@@ -174,13 +176,11 @@ impl Project {
 
 /// Whether two manifests ask for the same packages.
 pub(super) fn same_requirements(left: &Value, right: &Value) -> Result<bool> {
-    let listed = |item: &Value| -> Result<Vec<(String, String, u8)>> {
-        let mut all: Vec<_> = edges(item, true)?
+    let listed = |item: &Value| -> Result<std::collections::BTreeSet<(String, String, u8)>> {
+        Ok(edges(item, true)?
             .into_iter()
             .map(|edge| (edge.name, edge.spec, edge.kind as u8))
-            .collect();
-        all.sort();
-        Ok(all)
+            .collect())
     };
     Ok(listed(left)? == listed(right)? && bundled(left) == bundled(right))
 }

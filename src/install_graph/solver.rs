@@ -2,9 +2,9 @@ use super::artifact::{split_key, validate_version_identity};
 use super::*;
 use crate::local_registry::{self, LocalIndex};
 use crate::names::Named;
+use crate::versions;
 use zed_interfaces::registry::PackageMetadata;
 use zed_interfaces::version::VersionScheme;
-use zed_lib::requirement_matches;
 
 /// Registry-controlled dependency graphs must not grow provenance paths until
 /// recursive solving exhausts the process stack or memory.
@@ -14,10 +14,30 @@ const MAX_GRAPH_COORDINATES: usize = 10_000;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PreparedInstall {
     packages: BTreeMap<String, Candidate>,
+    /// Without the project itself.
+    pub(super) graph: super::cycles::Graph,
     pub(crate) report: PrefetchReport,
 }
 
 impl PreparedInstall {
+    fn from_solved(solved: SolveState, downloaded: usize) -> Self {
+        let mut graph = super::cycles::Graph::default();
+        for (key, chosen) in &solved.registry {
+            graph.add(key, &chosen.version.version, chosen.dependencies.keys());
+        }
+        for (key, member) in &solved.workspace {
+            graph.add(key, &member.version, member.dependencies.keys());
+        }
+        Self {
+            report: PrefetchReport {
+                resolved: solved.registry.len(),
+                downloaded,
+            },
+            graph,
+            packages: solved.registry,
+        }
+    }
+
     pub(crate) fn exact_requirements(&self) -> BTreeMap<String, String> {
         self.packages
             .iter()
@@ -34,15 +54,15 @@ impl PreparedInstall {
 }
 
 #[derive(Debug, Clone)]
-struct Candidate {
-    version: VersionMetadata,
+pub(super) struct Candidate {
+    pub(super) version: VersionMetadata,
     scheme: VersionScheme,
-    dependencies: BTreeMap<String, String>,
+    pub(super) dependencies: BTreeMap<String, String>,
     exact_requirement: String,
 }
 
 #[derive(Debug, Clone)]
-struct CandidateRequest {
+pub(super) struct CandidateRequest {
     key: String,
     org: String,
     name: String,
@@ -58,19 +78,29 @@ struct Constraint {
 }
 
 #[derive(Debug, Clone)]
-struct WorkspaceMember {
-    version: String,
-    scheme: VersionScheme,
-    dependencies: BTreeMap<String, String>,
+pub(super) struct WorkspaceMember {
+    pub(super) version: String,
+    pub(super) scheme: VersionScheme,
+    pub(super) dependencies: BTreeMap<String, String>,
+}
+
+impl WorkspaceMember {
+    pub(super) fn of(manifest: &Manifest) -> Self {
+        Self {
+            version: manifest.package.version.clone(),
+            scheme: manifest.package.version_scheme,
+            dependencies: manifest.dependencies.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
-struct SolverWorkspace {
-    members: BTreeMap<String, WorkspaceMember>,
+pub(super) struct SolverWorkspace {
+    pub(super) members: BTreeMap<String, WorkspaceMember>,
 }
 
 impl SolverWorkspace {
-    fn discover(project: &Path) -> Self {
+    pub(super) fn discover(project: &Path) -> Self {
         let mut current = Some(project);
         while let Some(directory) = current {
             if directory.join(MANIFEST_FILE).is_file()
@@ -141,7 +171,39 @@ fn constraint_depth(constraints: &[Constraint]) -> usize {
         .unwrap_or(usize::MAX)
 }
 
-fn render_constraint_path(path: &[String]) -> String {
+// Both are functions of their own because `solve` calls itself once per level
+// of the tree, and every local of it takes stack on each level.
+fn warn_unreadable(key: &str, constraints: &[Constraint], versions: &[String]) {
+    for constraint in constraints {
+        versions::warn_unreadable(key, &constraint.requirement, versions);
+    }
+}
+
+fn no_version(
+    key: String,
+    constraints: Vec<Constraint>,
+    available: Vec<String>,
+    yanked: &[String],
+    latest: Option<&str>,
+    attempts: Vec<(String, Box<SolveFailure>)>,
+) -> Box<SolveFailure> {
+    let withdrawn = (!yanked.is_empty() && attempts.is_empty())
+        .then(|| versions::withdrawn(&key, yanked, latest));
+    Box::new(SolveFailure {
+        key,
+        constraints,
+        available: if withdrawn.is_some() {
+            Vec::new()
+        } else {
+            available
+        },
+        selected: None,
+        withdrawn,
+        attempts,
+    })
+}
+
+pub(super) fn render_constraint_path(path: &[String]) -> String {
     const HEAD: usize = 4;
     const TAIL: usize = 8;
     if path.len() <= HEAD + TAIL {
@@ -157,14 +219,18 @@ fn render_constraint_path(path: &[String]) -> String {
 
 #[derive(Debug, Clone, Default)]
 struct SolveState {
+    atto_pins: BTreeMap<String, String>,
     constraints: BTreeMap<String, Vec<Constraint>>,
     registry: BTreeMap<String, Candidate>,
     workspace: BTreeMap<String, WorkspaceMember>,
 }
 
 impl SolveState {
-    fn add_constraint(&mut self, key: String, constraint: Constraint) -> Result<bool> {
+    fn add_constraint(&mut self, key: String, mut constraint: Constraint) -> Result<bool> {
         split_key(&key)?;
+        if let Some(version) = self.atto_pins.get(&key) {
+            constraint.requirement = format!("={version}");
+        }
         let depth = constraint.path.len().saturating_sub(1);
         if depth > MAX_DEPENDENCY_DEPTH {
             bail!(
@@ -219,18 +285,20 @@ struct SolveFailure {
     constraints: Vec<Constraint>,
     available: Vec<String>,
     selected: Option<String>,
-    attempts: Vec<(String, SolveFailure)>,
+    withdrawn: Option<String>,
+    attempts: Vec<(String, Box<SolveFailure>)>,
 }
 
 impl SolveFailure {
-    fn selected(key: &str, constraints: &[Constraint], version: &str) -> Self {
-        Self {
+    fn selected(key: &str, constraints: &[Constraint], version: &str) -> Box<Self> {
+        Box::new(Self {
             key: key.to_string(),
             constraints: constraints.to_vec(),
             available: Vec::new(),
             selected: Some(version.to_string()),
+            withdrawn: None,
             attempts: Vec::new(),
-        }
+        })
     }
 
     fn render(&self) -> String {
@@ -241,15 +309,15 @@ impl SolveFailure {
 
     fn render_into(&self, depth: usize, lines: &mut Vec<String>) {
         let indent = "  ".repeat(depth);
+        if let Some(reason) = &self.withdrawn {
+            lines.push(format!("{indent}version conflict: {reason}"));
+        }
         match self.selected.as_deref() {
-            Some("all matching versions are yanked") => lines.push(format!(
-                "{indent}version conflict for {}: all matching versions are yanked; use an existing lock with `zed install --frozen` to replay a previously selected version",
-                self.key
-            )),
             Some(version) => lines.push(format!(
                 "{indent}version conflict for {}: selected {version}, but it does not satisfy every active requirement",
                 self.key
             )),
+            None if self.withdrawn.is_some() => {}
             None => lines.push(format!(
                 "{indent}version conflict for {}: no version satisfies every active requirement",
                 self.key
@@ -289,10 +357,11 @@ impl SolveFailure {
 
 enum SearchOutcome {
     Solved(SolveState),
-    Unsatisfiable(SolveFailure),
+    // In a box, so that each level of the search takes less stack.
+    Unsatisfiable(Box<SolveFailure>),
 }
 
-trait SolveSource {
+pub(super) trait SolveSource {
     fn package(&mut self, org: &str, name: &str) -> Result<PackageMetadata>;
     fn candidate(
         &mut self,
@@ -319,7 +388,7 @@ trait SolveSource {
     fn downloaded(&self) -> usize;
 }
 
-struct RegistrySource<'a> {
+pub(super) struct RegistrySource<'a> {
     registry: &'a dyn Registry,
     pool: &'a FetchPool,
     packages: BTreeMap<String, PackageMetadata>,
@@ -330,7 +399,7 @@ struct RegistrySource<'a> {
 }
 
 impl<'a> RegistrySource<'a> {
-    fn new(registry: &'a dyn Registry, pool: &'a FetchPool) -> Self {
+    pub(super) fn new(registry: &'a dyn Registry, pool: &'a FetchPool) -> Self {
         Self {
             registry,
             pool,
@@ -494,7 +563,8 @@ impl<S> GraphSolver<'_, S> {
         };
         let (selection, skipped) = local_registry::select_with(index, key, |manifest| {
             constraints.iter().all(|constraint| {
-                requirement_matches(
+                versions::requirement_matches(
+                    key,
                     manifest.package.version_scheme,
                     &constraint.requirement,
                     &manifest.package.version,
@@ -547,15 +617,16 @@ impl<S: SolveSource> GraphSolver<'_, S> {
 
         if let Some(member) = self.workspace.members.get(&key) {
             if constraints.iter().any(|constraint| {
-                !requirement_matches(member.scheme, &constraint.requirement, &member.version)
+                !versions::requirement_matches(
+                    &key,
+                    member.scheme,
+                    &constraint.requirement,
+                    &member.version,
+                )
             }) {
-                return Ok(SearchOutcome::Unsatisfiable(SolveFailure {
-                    key,
-                    constraints,
-                    available: vec![member.version.clone()],
-                    selected: Some(member.version.clone()),
-                    attempts: Vec::new(),
-                }));
+                let mut failure = SolveFailure::selected(&key, &constraints, &member.version);
+                failure.available = vec![member.version.clone()];
+                return Ok(SearchOutcome::Unsatisfiable(failure));
             }
             state.workspace.insert(key, member.clone());
             return self.solve(state);
@@ -571,21 +642,27 @@ impl<S: SolveSource> GraphSolver<'_, S> {
         let (org, name) = split_key(&key)?;
         let package = self.source.package(&org, &name)?;
         let mut versions = package.versions.clone();
-        version::sort_desc(&mut versions);
+        versions::sort_desc(&key, &mut versions);
+        warn_unreadable(&key, &constraints, &versions);
         let mut attempts = Vec::new();
-        let mut matching = false;
+        let mut yanked = Vec::new();
 
         for published in &versions {
             if constraints.iter().any(|constraint| {
-                !requirement_matches(package.version_scheme, &constraint.requirement, published)
+                !versions::requirement_matches(
+                    &key,
+                    package.version_scheme,
+                    &constraint.requirement,
+                    published,
+                )
             }) {
                 continue;
             }
-            matching = true;
             let candidate =
                 self.source
                     .candidate(&key, &org, &name, published, package.version_scheme)?;
             if candidate.version.yanked {
+                yanked.push(published.clone());
                 continue;
             }
             let mut branch = state.clone();
@@ -598,18 +675,14 @@ impl<S: SolveSource> GraphSolver<'_, S> {
             }
         }
 
-        let selected = if matching && attempts.is_empty() {
-            Some("all matching versions are yanked".to_string())
-        } else {
-            None
-        };
-        Ok(SearchOutcome::Unsatisfiable(SolveFailure {
+        Ok(SearchOutcome::Unsatisfiable(no_version(
             key,
             constraints,
-            available: versions,
-            selected,
+            versions,
+            &yanked,
+            package.latest.as_deref(),
             attempts,
-        }))
+        )))
     }
 
     fn prefetch_frontier(&mut self, state: &SolveState) -> Result<()> {
@@ -636,10 +709,15 @@ impl<S: SolveSource> GraphSolver<'_, S> {
             let (org, name) = split_key(key)?;
             let package = self.source.package(&org, &name)?;
             let mut versions = package.versions.clone();
-            version::sort_desc(&mut versions);
+            versions::sort_desc(key, &mut versions);
             let Some(published) = versions.into_iter().find(|published| {
                 constraints.iter().all(|constraint| {
-                    requirement_matches(package.version_scheme, &constraint.requirement, published)
+                    versions::requirement_matches(
+                        key,
+                        package.version_scheme,
+                        &constraint.requirement,
+                        published,
+                    )
                 })
             }) else {
                 continue;
@@ -661,12 +739,13 @@ impl<S: SolveSource> GraphSolver<'_, S> {
         self.source.prefetch(&requests)
     }
 
-    fn propagate(&self, state: &mut SolveState) -> Result<Option<SolveFailure>> {
+    fn propagate(&self, state: &mut SolveState) -> Result<Option<Box<SolveFailure>>> {
         loop {
             for (key, candidate) in &state.registry {
                 let constraints = state.constraints.get(key).cloned().unwrap_or_default();
                 if constraints.iter().any(|constraint| {
-                    !requirement_matches(
+                    !versions::requirement_matches(
+                        key,
                         candidate.scheme,
                         &constraint.requirement,
                         &candidate.version.version,
@@ -682,7 +761,12 @@ impl<S: SolveSource> GraphSolver<'_, S> {
             for (key, member) in &state.workspace {
                 let constraints = state.constraints.get(key).cloned().unwrap_or_default();
                 if constraints.iter().any(|constraint| {
-                    !requirement_matches(member.scheme, &constraint.requirement, &member.version)
+                    !versions::requirement_matches(
+                        key,
+                        member.scheme,
+                        &constraint.requirement,
+                        &member.version,
+                    )
                 }) {
                     return Ok(Some(SolveFailure::selected(
                         key,
@@ -781,7 +865,10 @@ pub(super) fn solve_install(
     }
 
     let root = format!("{}@{}", manifest.full_name(), manifest.package.version);
-    let mut state = SolveState::default();
+    let mut state = SolveState {
+        atto_pins: crate::atto_manifest::version_overrides(project)?,
+        ..SolveState::default()
+    };
     for (key, requirement) in &manifest.dependencies {
         split_key(key)?;
         state.add_constraint(
@@ -848,13 +935,18 @@ pub(super) fn solve_install(
     .solve(state)?;
 
     match outcome {
-        SearchOutcome::Solved(solved) => Ok(PreparedInstall {
-            report: PrefetchReport {
-                resolved: solved.registry.len(),
-                downloaded: source.downloaded(),
-            },
-            packages: solved.registry,
-        }),
+        SearchOutcome::Solved(solved) => {
+            for (key, version) in &solved.atto_pins {
+                if !solved
+                    .registry
+                    .get(key)
+                    .is_some_and(|pkg| pkg.version.version == *version)
+                {
+                    bail!("unused or non-registry Atto override {key}@{version}");
+                }
+            }
+            Ok(PreparedInstall::from_solved(solved, source.downloaded()))
+        }
         SearchOutcome::Unsatisfiable(failure) => bail!(failure.render()),
     }
 }
@@ -889,6 +981,7 @@ mod tests {
                 mirrors: Vec::new(),
                 signatures: Vec::new(),
                 registry_received_at: None,
+                owner_id: None,
             };
             self.candidates.insert(
                 (key.to_string(), version_text.to_string()),
@@ -1006,13 +1099,7 @@ mod tests {
         }
         .solve(state)?;
         match outcome {
-            SearchOutcome::Solved(solved) => Ok(PreparedInstall {
-                report: PrefetchReport {
-                    resolved: solved.registry.len(),
-                    downloaded: 0,
-                },
-                packages: solved.registry,
-            }),
+            SearchOutcome::Solved(solved) => Ok(PreparedInstall::from_solved(solved, 0)),
             SearchOutcome::Unsatisfiable(failure) => bail!(failure.render()),
         }
     }
@@ -1165,7 +1252,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("all matching versions are yanked"),
+            error.contains("withdrew every version that the requirement allows (1.0.0)"),
             "{error}"
         );
         assert!(error.contains("--frozen"), "{error}");
@@ -1180,6 +1267,24 @@ mod tests {
         assert_eq!(solved.report.resolved, 2);
         assert_eq!(solved.selected_version("test/a"), Some("1.0.0"));
         assert_eq!(solved.selected_version("test/b"), Some("1.0.0"));
+
+        // One cycle, however many ways lead into it.
+        let solved = solve_memory(&mut source, &[("test/a", "^1"), ("test/b", "^1")]).unwrap();
+        let cycle = ["test/a@1.0.0", "test/b@1.0.0", "test/a@1.0.0"].map(str::to_owned);
+        assert_eq!(solved.graph.cycles(), BTreeSet::from([cycle.to_vec()]));
+    }
+
+    #[test]
+    fn a_cycle_of_versions_that_were_not_chosen_is_not_reported() {
+        let mut source = MemorySource::default();
+        source.publish("test/a", "1.0.0", &[]);
+        source.publish("test/a", "1.1.0", &[("test/b", "^1"), ("test/c", "^2")]);
+        source.publish("test/b", "1.0.0", &[("test/a", "^1")]);
+        source.publish("test/c", "1.0.0", &[]);
+        source.publish("test/c", "2.0.0", &[]);
+        let solved = solve_memory(&mut source, &[("test/a", "^1"), ("test/c", "^1")]).unwrap();
+        assert_eq!(solved.selected_version("test/a"), Some("1.0.0"));
+        assert!(solved.graph.cycles().is_empty(), "{:?}", solved.graph);
     }
 
     #[test]

@@ -72,9 +72,17 @@
           "pattern": "^[A-Za-z0-9@._+~:/-]+$"
         },
         "org": {
+          "description": "Owner of the package, or the id of another registry. See\n[`PackageName::org`].",
           "type": "string",
           "minLength": 1,
-          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          "pattern": "^(?:[a-z0-9][a-z0-9_-]*|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+|@(?:com\\.gitlab|org\\.bitbucket|com\\.github)\\.[a-z0-9][a-z0-9_-]{0,63})$"
+        },
+        "owner_id": {
+          "description": "`owner_id` of the locked version. An update to a version with another\none means that the organization changed hands.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "project": {
           "description": "Middle level of a three-level name, `@org.project.name`. Absent for an\nolder two-level `org/name` package, whose levels allow no underscore.",

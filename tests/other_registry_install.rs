@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 
 use sha2::{Digest, Sha256};
 use zed_interfaces::other_registry::{encode_other_registry_name, other_registry_folder_name};
+use zed_interfaces::package_name::package_wire_name;
 
 struct Site {
     dir: tempfile::TempDir,
@@ -25,23 +26,38 @@ impl Site {
 
     /// Store the archive and answer for `<org>/<name>` with this address.
     fn add(&self, org: &str, name: &str, archive: &[u8], url: &str) {
+        self.add_versions(org, name, &["1.0.0"], archive, |_| url.into());
+    }
+
+    /// Several versions with the same files, the newest one last.
+    fn add_versions(
+        &self,
+        org: &str,
+        name: &str,
+        versions: &[&str],
+        archive: &[u8],
+        url: impl Fn(&str) -> String,
+    ) {
         let sha256 = format!("{:x}", Sha256::digest(archive));
         let registry = self.path("registry");
         fs::write(registry.join(format!("artifacts/{sha256}.tar.gz")), archive).unwrap();
-        let encoded = encode_other_registry_name(name).unwrap();
-        let package = registry.join("packages").join(org).join(&encoded);
+        let encoded = package_wire_name(None, name);
+        let package = registry.join("packages").join(org).join(&*encoded);
         fs::create_dir_all(package.join("versions")).unwrap();
         let listing = serde_json::json!({
             "org": org, "name": name, "vcs": "git", "repo_url": "https://example.com/x",
-            "latest": "1.0.0", "versions": ["1.0.0"],
+            "latest": versions.last(), "versions": versions,
         });
         fs::write(package.join("package.json"), listing.to_string()).unwrap();
-        let version = serde_json::json!({
-            "org": org, "name": name, "version": "1.0.0", "sha256": sha256,
-            "size": archive.len(), "format": "tar.gz", "vcs_tag": "1.0.0",
-            "download_url": url, "published_at": "2026-12-31T00:00:00Z",
-        });
-        fs::write(package.join("versions/1.0.0.json"), version.to_string()).unwrap();
+        for version in versions {
+            let details = serde_json::json!({
+                "org": org, "name": name, "version": version, "sha256": sha256,
+                "size": archive.len(), "format": "tar.gz", "vcs_tag": version,
+                "download_url": url(version), "published_at": "2026-12-31T00:00:00Z",
+            });
+            let file = package.join(format!("versions/{version}.json"));
+            fs::write(file, details.to_string()).unwrap();
+        }
     }
 
     fn zed(&self, project: &Path, args: &[&str]) -> Output {
@@ -49,6 +65,7 @@ impl Site {
             .args(args)
             .current_dir(project)
             .env("ZED_PKG_HOME", self.path("home"))
+            .env("ZED_PKG_GLOBAL_BIN_DIR", self.path("bin"))
             .env(
                 "ZED_PKG_REGISTRY",
                 format!("file://{}", self.path("registry").display()),
@@ -215,4 +232,52 @@ fn names_whose_addresses_differ_only_in_letter_case_get_their_own_folders() {
         assert_eq!(fs::read_to_string(which).unwrap(), name);
         assert!(!folder.bytes().any(|byte| byte.is_ascii_uppercase()));
     }
+}
+
+#[test]
+fn a_range_takes_versions_that_are_not_semantic() {
+    let site = Site::new();
+    let url = |version: &str| {
+        format!("https://hackage.haskell.org/package/kit-{version}/kit-{version}.tar.gz")
+    };
+    let versions = ["2.1.9", "2.2.3", "2.2.3.1", "3.0"];
+    let bytes = archive(None, &[("kit/kit.cabal", "ok")]);
+    site.add_versions("hackage", "kit", &versions, &bytes, url);
+
+    for (requirement, picked) in [("^2.1", "2.2.3.1"), ("=2.2.3", "2.2.3"), ("*", "3.0")] {
+        let project = site.project(
+            &format!("app-{picked}"),
+            &format!("\"hackage/kit\" = \"{requirement}\"\n"),
+        );
+        succeeded(&site.zed(&project, &["install"]));
+        let lock = fs::read_to_string(project.join(".zpkg.lock")).unwrap();
+        let line = format!("version = \"{picked}\"\n");
+        assert!(lock.contains(&line), "{requirement}: {lock}");
+        succeeded(&site.zed(&project, &["install", "--frozen"]));
+    }
+
+    let project = site.project("add", "");
+    succeeded(&site.zed(&project, &["add", "hackage/kit"]));
+    let manifest = fs::read_to_string(project.join(".zpkg.toml")).unwrap();
+    assert!(
+        manifest.contains("\"hackage/kit\" = \"^3.0\""),
+        "{manifest}"
+    );
+}
+
+#[test]
+fn a_global_install_is_listed_and_removed_by_its_exact_name() {
+    let site = Site::new();
+    site.add("npm", "@types/node", &archive(None, HOSTILE), NPM_URL);
+    let here = site.project("app", "");
+    let name = "npm/@types/node";
+    let listed = || {
+        let output = site.zed(&here, &["global", "list"]);
+        succeeded(&output);
+        String::from_utf8_lossy(&output.stdout).contains(name)
+    };
+    succeeded(&site.zed(&here, &["global", "install", name]));
+    assert!(listed());
+    succeeded(&site.zed(&here, &["global", "uninstall", name]));
+    assert!(!listed());
 }

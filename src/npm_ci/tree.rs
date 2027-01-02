@@ -100,10 +100,9 @@ pub(super) fn is_folder(slot: &str) -> bool {
 /// What `require(name)` finds from a folder.
 pub(super) fn lookup<'a>(
     packages: &'a Packages,
-    from: &str,
+    mut from: &str,
     name: &str,
 ) -> Option<(&'a str, &'a Value)> {
-    let mut from = from;
     loop {
         if let Some((slot, item)) = packages.get_key_value(&child(from, name)) {
             return Some((slot, item));
@@ -220,7 +219,14 @@ pub(super) fn bundled(item: &Value) -> Vec<String> {
             .as_object()
             .map(|all| all.keys().cloned().collect())
             .unwrap_or_default(),
-        _ => Vec::new(),
+        None
+        | Some(
+            Value::Null
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Object(_)
+            | Value::Bool(false),
+        ) => Vec::new(),
     }
 }
 

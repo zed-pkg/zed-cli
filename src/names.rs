@@ -1,9 +1,11 @@
 //! Package names inside the CLI.
 //!
 //! A package is `org/name` (two levels) or `@org.project.name` (three). The
-//! registry's addresses and the linked folders have room for an
-//! organization and one more part, so there a three-level package is the pair
-//! `(org, "project.name")`. This module calls that second part the wire name. A
+//! packages of a domain's owner have no `@`: `com.example.project.name` belongs
+//! to the organization `com.example`. The registry's addresses and the linked
+//! folders have room for an organization and one more part, so there a
+//! three-level package is the pair `(org, "project.name")`. This module calls
+//! that second part the wire name. A
 //! two-level name never contains a dot, so the two kinds cannot be confused.
 //! A package of another registry, such as `npm/@types/node`, keeps its exact
 //! name everywhere else; its wire name is that name encoded, `z1_...`. Its
@@ -21,7 +23,9 @@ use zed_interfaces::other_registry::{
     OTHER_REGISTRIES, decode_other_registry_name, encode_other_registry_name,
     is_other_registry_name, other_registry_folder_name,
 };
-use zed_interfaces::package_name::{is_package_name_part, package_folder_name};
+use zed_interfaces::package_name::{
+    PackageName, PackageOwnerKind, is_package_name_part, is_package_owner, package_folder_name,
+};
 use zed_interfaces::registry::{
     PackageMetadata, PackageSummary, PublishResponse, VersionMetadata, YankResponse,
 };
@@ -100,21 +104,21 @@ named!(
     IndexAttestationV1,
 );
 
-/// Split `org/name`, `@org.project.name` or another registry's exact name into
-/// the organization and the wire name.
+/// Split `org/name`, `@org.project.name`, `com.example.project.name` or another
+/// registry's exact name into the organization and the wire name.
 pub fn split(key: &str) -> Option<(&str, Cow<'_, str>)> {
-    let (org, name) = match key.strip_prefix('@') {
-        Some(rest) => rest.split_once('.').filter(|(_, name)| name.contains('.')),
-        None => {
-            let (org, name) = key.split_once('/')?;
-            if !is_slug(name) {
-                let wire = is_other_registry_name(org, name)
-                    .then(|| encode_other_registry_name(name))??;
-                return Some((org, Cow::Owned(wire)));
-            }
-            Some((org, name))
-        }
-    }?;
+    let Some((org, name)) = key.split_once('/') else {
+        let name = PackageName::parse(key).ok()?;
+        let wire = key.len() - name.project().len() - 1 - name.package().len();
+        // Only a short name's `@` is not part of its organization.
+        let org = usize::from(name.owner_kind() == PackageOwnerKind::Github);
+        return Some((&key[org..wire - 1], Cow::Borrowed(&key[wire..])));
+    };
+    if !is_slug(name) {
+        let wire =
+            is_other_registry_name(org, name).then(|| encode_other_registry_name(name))??;
+        return Some((org, Cow::Owned(wire)));
+    }
     is_pair(org, name).then_some((org, Cow::Borrowed(name)))
 }
 
@@ -122,7 +126,7 @@ pub fn split(key: &str) -> Option<(&str, Cow<'_, str>)> {
 pub fn parse(key: &str) -> Result<(&str, Cow<'_, str>)> {
     let Some(pair) = split(key) else {
         bail!(
-            "invalid package spec `{key}` (expected `@org.project.name`, `org/name`, or another registry's exact name, as in `npm/@types/node`)"
+            "invalid package spec `{key}` (expected `@org.project.name`, `com.example.project.name` for the owner of example.com, `org/name`, or another registry's exact name, as in `npm/@types/node`)"
         );
     };
     Ok(pair)
@@ -177,6 +181,12 @@ pub fn folder(wire_name: &str) -> Cow<'_, str> {
         .map_or(Cow::Borrowed(wire_name), Cow::Owned)
 }
 
+/// The folder below `node_modules` with this organization's packages. npm needs
+/// an `@` in front of every one.
+pub fn npm_scope(org: &str) -> String {
+    format!("@{}", org.trim_start_matches('@'))
+}
+
 /// Whether both parts are well formed, and so safe in a path or an address.
 pub fn is_pair(org: &str, wire_name: &str) -> bool {
     if OTHER_REGISTRIES.contains(&org) {
@@ -184,7 +194,9 @@ pub fn is_pair(org: &str, wire_name: &str) -> bool {
         return is_other_registry_name(org, name.as_deref().unwrap_or(wire_name));
     }
     match wire_name.split_once('.') {
-        Some((project, name)) => [org, project, name].into_iter().all(is_package_name_part),
+        Some((project, name)) => {
+            is_package_owner(org) && is_package_name_part(project) && is_package_name_part(name)
+        }
         None => is_slug(org) && is_slug(wire_name),
     }
 }
@@ -227,6 +239,9 @@ mod tests {
         for (key, org, name) in [
             ("acme/http-cli", "acme", "http-cli"),
             ("@acme.net.http_cli", "acme", "net.http_cli"),
+            ("com.acme.net.http_cli", "com.acme", "net.http_cli"),
+            ("uk.co.acme.net.http", "uk.co.acme", "net.http"),
+            ("@com.gitlab.acme.net.http", "@com.gitlab.acme", "net.http"),
             ("npm/left-pad", "npm", "left-pad"),
             ("npm/@types/node", "npm", "z1_QHR5cGVzL25vZGU"),
             ("cran/data.table", "cran", "z1_ZGF0YS50YWJsZQ"),
@@ -243,6 +258,7 @@ mod tests {
             ("acme/http@^1.2", "acme/http", Some("^1.2")),
             ("@acme.net.http", "@acme.net.http", None),
             ("@acme.net.http@ 1.0.0", "@acme.net.http", Some("1.0.0")),
+            ("com.acme.net.http@^1", "com.acme.net.http", Some("^1")),
             ("npm/@types/node", "npm/@types/node", None),
             ("npm/@types/node@^22", "npm/@types/node", Some("^22")),
         ] {
@@ -260,6 +276,12 @@ mod tests {
             "@acme/net.http",
             "@acme.http",
             "@acme.net.http.extra",
+            "@com.acme.net.http",
+            "com.gitlab.acme.net.http",
+            "com.ac_me.net.http",
+            "com..net.http",
+            "com.acme/http",
+            "com.acme/net.http",
             "acme.net.http",
             "@acme.net/x.http",
             "@acme...",

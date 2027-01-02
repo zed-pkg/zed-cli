@@ -490,7 +490,7 @@ fn run_on_host(consumer_dir: &Path, target: &Path, smoke: Option<&str>) -> Resul
     match smoke {
         Some(command) => {
             println!("r2g: running smoke_test: {command}");
-            let status = Command::new("sh")
+            let status = crate::child_env::without_zed_secrets(&mut Command::new("sh"))
                 .arg("-c")
                 .arg(command)
                 .current_dir(consumer_dir)

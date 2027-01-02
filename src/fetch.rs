@@ -947,6 +947,7 @@ mod tests {
             mirrors: Vec::new(),
             signatures: Vec::new(),
             registry_received_at: None,
+            owner_id: None,
         };
         let version_path = registry
             .join("packages")
@@ -975,6 +976,7 @@ mod tests {
             mirrors: Vec::new(),
             signed_by: None,
             signing_key: None,
+            owner_id: None,
             unverified: false,
         }
     }
@@ -1352,6 +1354,7 @@ mod tests {
             mirrors: Vec::new(),
             signed_by: None,
             signing_key: None,
+            owner_id: None,
             unverified: false,
         };
         write_unchecked_lock(project.path(), vec![package.clone(), package]);
@@ -1385,6 +1388,7 @@ mod tests {
             mirrors: Vec::new(),
             signed_by: None,
             signing_key: None,
+            owner_id: None,
             unverified: false,
         };
         write_unchecked_lock(project.path(), vec![credentialed.clone()]);

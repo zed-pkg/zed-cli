@@ -104,12 +104,13 @@ fn without_credentials(url: &str) -> String {
         .filter(|c| !c.is_control())
         .take(200)
         .collect();
-    match (short.find("://"), short.rfind('@')) {
-        (Some(scheme), Some(at)) if at > scheme && !short[scheme + 3..at].contains('/') => {
-            format!("{}{}", &short[..scheme + 3], &short[at + 1..])
-        }
-        _ => short,
+    if let (Some(scheme), Some(at)) = (short.find("://"), short.rfind('@'))
+        && at >= scheme + 3
+        && !short[scheme + 3..at].contains('/')
+    {
+        return format!("{}{}", &short[..scheme + 3], &short[at + 1..]);
     }
+    short
 }
 
 /// The packages of a lock, after its version and the project were checked.
@@ -160,7 +161,7 @@ fn steps<'a>(packages: &'a Packages, slot: &'a str, item: &Value) -> Result<Vec<
         .into_iter()
         .map(|edge| {
             let found = lookup(packages, edge_start(slot, &edge), &edge.name)
-                .map(|(slot, item)| Ok::<_, anyhow::Error>((slot, follow(packages, slot, item)?.0)))
+                .map(|(slot, item)| follow(packages, slot, item).map(|(target, _)| (slot, target)))
                 .transpose()?;
             Ok(Step { edge, found })
         })
@@ -298,14 +299,16 @@ impl Plan {
             .filter_map(|slot| package(packages, slot, direct.contains(slot)).transpose())
             .collect::<Result<Vec<_>>>()?;
         if cfg!(target_os = "macos") {
-            let mut folders = BTreeSet::new();
-            for package in &packages {
-                ensure!(
-                    folders.insert(package.slot.to_lowercase()),
-                    "two packages differ only in the case of their name: {}",
-                    package.slot
-                );
-            }
+            packages
+                .iter()
+                .try_fold(BTreeSet::new(), |mut folders, package| -> Result<_> {
+                    ensure!(
+                        folders.insert(package.slot.to_lowercase()),
+                        "two packages differ only in the case of their name: {}",
+                        package.slot
+                    );
+                    Ok(folders)
+                })?;
         }
         let links = links
             .into_iter()

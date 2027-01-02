@@ -28,6 +28,7 @@ fn write_lock(project: &Path, source: Option<String>) {
                 mirrors: Vec::new(),
                 signed_by: None,
                 signing_key: None,
+                owner_id: None,
                 unverified: false,
             }]
         })

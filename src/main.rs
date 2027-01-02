@@ -34,6 +34,7 @@ use zed_cli::task_cli::{self, TaskAction};
 use zed_cli::tree;
 use zed_cli::update;
 use zed_cli::validation;
+use zed_cli::web_login;
 
 /// Windows gives the main thread 1 MiB, which building the command tree no
 /// longer fits in. Other systems give it 8 MiB.
@@ -272,7 +273,15 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             !cli.globals.interactive && !cli.globals.git_submodules,
             "Atto edits require no interactive or Git mode"
         );
-        return zed_cli::native_add::edit_atto(package, matches!(&cli.cmd, Cmd::Add { .. }));
+        let add = matches!(&cli.cmd, Cmd::Add { .. });
+        if let Some((kind, pin)) = package.split_once(':') {
+            let cfg = Config::from_globals(&cli.globals)?;
+            zed_cli::transaction::configure(&cfg.home)?;
+            return zed_cli::ops::edit_atto(&cwd, &cfg, kind, pin, add);
+        }
+        return zed_cli::project_lock::with_lock(&cwd, "edit unlocked Atto manifest", || {
+            zed_cli::native_add::edit_atto(package, add)
+        });
     }
 
     if let Cmd::Add { spec } = &cli.cmd
@@ -326,8 +335,28 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
     if let Cmd::Attolang { cmd } = &cli.cmd {
         match cmd {
+            AttolangCmd::Deps | AttolangCmd::Vendor => {
+                let cfg = Config::from_globals(&cli.globals)?;
+                zed_cli::transaction::configure(&cfg.home)?;
+                return zed_cli::project_atto_dependencies(
+                    &cwd,
+                    &cfg.home,
+                    matches!(cmd, AttolangCmd::Vendor),
+                );
+            }
             AttolangCmd::Layers { inventory, profile } => {
                 return zed_cli::attolang::layers::print_plan(inventory, profile);
+            }
+            AttolangCmd::Foreign { json } => {
+                let environment = zed_cli::foreign::environment(&cwd)?;
+                if *json {
+                    println!("{}", serde_json::to_string(&environment)?);
+                } else {
+                    for (name, value) in environment {
+                        println!("export {name}='{}'", value.replace('\'', "'\\''"));
+                    }
+                }
+                return Ok(());
             }
             AttolangCmd::Paths { json } => {
                 let paths =
@@ -367,8 +396,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 #[inline(never)]
 fn run_configured(cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
     let cfg = Config::from_globals(&cli.globals)?;
+    zed_cli::transaction::configure(&cfg.home)?;
     let git_submodules = cli.globals.git_submodules;
-    if cwd.join(zed_cli::transaction::STAGING_DIR).is_dir() {
+    if cwd
+        .join(zed_cli::transaction::STAGING_DIR)
+        .symlink_metadata()
+        .is_ok()
+    {
         // Recovery mutates the checkout and must use the same canonical
         // descriptor-lock boundary as every new lifecycle mutation. Unlike the
         // old Store install lock, this also coordinates processes using
@@ -750,6 +784,30 @@ fn run_configured(cli: Cli, cwd: std::path::PathBuf) -> anyhow::Result<()> {
                 password_stdin,
             ),
             AuthCmd::Signout => auth::signout(&cfg),
+            AuthCmd::Web {
+                scope,
+                days,
+                org,
+                name,
+                site,
+                no_browser,
+                print_token,
+            } => web_login::login(
+                &cfg,
+                site.as_deref(),
+                &web_login::Asked {
+                    name: name.unwrap_or_else(|| format!("zed on {}", std::env::consts::OS)),
+                    org,
+                    scopes: scope,
+                    days,
+                },
+                web_login::Options {
+                    open_browser: !no_browser,
+                    print_token,
+                },
+                |line| eprintln!("{line}"),
+            )
+            .map(|token| token.iter().for_each(|token| println!("{token}"))),
             AuthCmd::ImportToken => ops::login(&cfg),
             AuthCmd::Status => auth::status(&cfg),
             AuthCmd::Refresh => auth::refresh(&cfg),

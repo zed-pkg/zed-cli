@@ -4,6 +4,7 @@ mod archive;
 mod bins;
 mod cache;
 mod config;
+mod flags;
 mod place;
 mod plan;
 mod platform;
@@ -93,29 +94,30 @@ fn parallel<T: Sync, R: Send>(
 ) -> Result<Vec<R>> {
     let next = AtomicUsize::new(0);
     let run = || -> Result<Vec<(usize, R)>> {
-        let mut done = Vec::new();
-        loop {
+        std::iter::from_fn(|| {
             let index = next.fetch_add(1, Ordering::Relaxed);
-            let Some(item) = items.get(index) else {
-                return Ok(done);
-            };
-            // Stop the other threads early when one fails.
-            let result = work(item).inspect_err(|_| next.store(items.len(), Ordering::Relaxed))?;
-            done.push((index, result));
-        }
+            items.get(index).map(|item| {
+                // Stop the other threads early when one fails.
+                work(item)
+                    .inspect_err(|_| next.store(items.len(), Ordering::Relaxed))
+                    .map(|result| (index, result))
+            })
+        })
+        .collect()
     };
     let mut all = thread::scope(|scope| -> Result<Vec<(usize, R)>> {
         let threads: Vec<_> = (0..WORKERS.min(items.len()))
             .map(|_| scope.spawn(run))
             .collect();
-        let mut all = Vec::with_capacity(items.len());
-        for thread in threads {
-            let part = thread
-                .join()
-                .map_err(|_| anyhow::anyhow!("an npm worker stopped unexpectedly"))??;
-            all.extend(part);
-        }
-        Ok(all)
+        threads
+            .into_iter()
+            .try_fold(Vec::with_capacity(items.len()), |mut all, thread| {
+                let part = thread
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("an npm worker stopped unexpectedly"))??;
+                all.extend(part);
+                Ok(all)
+            })
     })?;
     all.sort_by_key(|(index, _)| *index);
     Ok(all.into_iter().map(|(_, result)| result).collect())
@@ -171,8 +173,12 @@ pub fn install_project(frozen: bool) -> Result<()> {
     supported()?;
     let registry = Registry::online()?;
     let bytes = generate(&project, &registry)?;
+    ensure!(
+        Project::load()? == project,
+        "the project changed during resolution"
+    );
     write_lock(&bytes)?;
-    eprintln!("wrote {LOCK}");
+    writeln!(std::io::stderr(), "wrote {LOCK}")?;
     install_locked(&project, Path::new(LOCK))
 }
 
@@ -182,16 +188,33 @@ fn install_locked(project: &Project, path: &Path) -> Result<()> {
     let platform = Platform::current();
     let plan = Plan::from_lock(project, &lock, &platform)?;
     let report = stage::install(project, &plan, &Registry::for_downloads()?)?;
-    let count = plan.packages.len();
-    println!(
+    report_install(
+        project,
+        plan.packages.len(),
+        &report.scripts,
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    )
+}
+
+fn report_install(
+    project: &Project,
+    count: usize,
+    scripts: &[String],
+    out: &mut impl Write,
+    warnings: &mut impl Write,
+) -> Result<()> {
+    writeln!(
+        out,
         "installed {count} npm package{} into node_modules",
         if count == 1 { "" } else { "s" }
-    );
-    if !report.scripts.is_empty() {
-        eprintln!(
+    )?;
+    if !scripts.is_empty() {
+        writeln!(
+            warnings,
             "zed did not run the install scripts of {}. If one of them does not work without its script, and you trust it, run `npm rebuild <package>`",
-            report.scripts.join(", ")
-        );
+            scripts.join(", ")
+        )?;
     }
     let own: Vec<_> = ["preinstall", "install", "postinstall", "prepare"]
         .into_iter()
@@ -199,10 +222,11 @@ fn install_locked(project: &Project, path: &Path) -> Result<()> {
         .map(|name| format!("`npm run {name}`"))
         .collect();
     if !own.is_empty() {
-        eprintln!(
+        writeln!(
+            warnings,
             "zed did not run this project's own install scripts. To run them, use {}",
             own.join(", ")
-        );
+        )?;
     }
     Ok(())
 }
@@ -223,12 +247,16 @@ fn finish(project: &Project, lock: &Value, registry: &Registry) -> Result<Vec<u8
     })?;
     let mut bytes = serde_json::to_vec_pretty(lock)?;
     bytes.push(b'\n');
+    ensure!(
+        bytes.len() as u64 <= LOCK_LIMIT,
+        "generated package-lock.json is too large"
+    );
     Ok(bytes)
 }
 
 fn write_lock(bytes: &[u8]) -> Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(".")?;
-    file.write_all(bytes)?;
+    let file = tempfile::NamedTempFile::new_in(".")?;
+    file.as_file().write_all(bytes)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -275,18 +303,4 @@ pub(crate) fn extend_lock(original: &Value, next: &Value, old: Option<&[u8]>) ->
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parallel_keeps_order_and_reports_errors() {
-        let items: Vec<_> = (0..100).collect();
-        let doubled = parallel(&items, |n| Ok(n * 2)).unwrap();
-        assert_eq!(doubled, items.iter().map(|n| n * 2).collect::<Vec<_>>());
-        let failed = parallel(&items, |n| {
-            ensure!(*n != 50, "fifty");
-            Ok(())
-        });
-        assert_eq!(failed.unwrap_err().to_string(), "fifty");
-    }
-}
+mod tests;

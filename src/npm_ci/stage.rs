@@ -35,9 +35,8 @@ impl Stage<'_> {
             .owners
             .get(place.owner)
             .with_context(|| format!("`{slot}` is outside the project's folders"))?;
-        let mut names = place.names.iter();
-        let first = names.next().context("not a package")?;
-        Ok(names.fold(owner.join(first), |path, name| {
+        let (first, names) = place.names.split_first().context("not a package")?;
+        Ok(names.iter().fold(owner.join(first), |path, name| {
             path.join("node_modules").join(name)
         }))
     }
@@ -86,20 +85,21 @@ fn unpack(
 
 /// The commands of an unpacked package, ready to run.
 fn offered(own: &Value, name: &str, folder: &Path) -> Result<Vec<Bin>> {
-    let mut ready = Vec::new();
-    for bin in bins::of(own, name) {
-        let path = folder.join(&bin.file);
-        if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
-            continue;
-        }
-        if let Some(repaired) = bins::unix_shebang(&fs::read(&path)?) {
-            fs::write(&path, repaired)?;
-        }
-        if bins::prepare(folder, &bin.file)? {
-            ready.push(bin);
-        }
-    }
-    Ok(ready)
+    bins::of(own, name)
+        .into_iter()
+        .try_fold(Vec::new(), |mut ready, bin| {
+            let path = folder.join(&bin.file);
+            if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+                return Ok(ready);
+            }
+            if let Some(repaired) = bins::unix_shebang(&fs::read(&path)?) {
+                fs::write(&path, repaired)?;
+            }
+            if bins::prepare(folder, &bin.file)? {
+                ready.push(bin);
+            }
+            Ok(ready)
+        })
 }
 
 fn has_script(own: &Value, folder: &Path) -> bool {
@@ -183,28 +183,34 @@ fn swap(stage: &Stage<'_>) -> Result<()> {
     let old = stage.root.join("old");
     fs::create_dir(&old)?;
     let mut undo: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut run = || -> Result<()> {
-        for (index, (owner, new)) in stage.owners.iter().enumerate() {
-            let path = target(owner);
-            let fresh = new.is_dir();
-            if !missing(&path) {
-                let only_caches = !path.join(MARKER).exists() && !fresh;
-                if only_caches && !path.join(".package-lock.json").exists() && !has_packages(&path)
-                {
-                    continue;
+    let result =
+        stage
+            .owners
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, (owner, new))| -> Result<()> {
+                let path = target(owner);
+                let fresh = new.is_dir();
+                if !missing(&path) {
+                    let only_caches = !path.join(MARKER).exists() && !fresh;
+                    if only_caches
+                        && !path.join(".package-lock.json").exists()
+                        && !has_packages(&path)
+                    {
+                        return Ok(());
+                    }
+                    let kept = old.join(index.to_string());
+                    fs::rename(&path, &kept)
+                        .with_context(|| format!("moving {}", path.display()))?;
+                    undo.push((kept, path.clone()));
                 }
-                let kept = old.join(index.to_string());
-                fs::rename(&path, &kept).with_context(|| format!("moving {}", path.display()))?;
-                undo.push((kept, path.clone()));
-            }
-            if fresh {
-                fs::rename(new, &path).with_context(|| format!("creating {}", path.display()))?;
-                undo.push((path, new.clone()));
-            }
-        }
-        Ok(())
-    };
-    let result = run();
+                if fresh {
+                    fs::rename(new, &path)
+                        .with_context(|| format!("creating {}", path.display()))?;
+                    undo.push((path, new.clone()));
+                }
+                Ok(())
+            });
     if result.is_err() {
         for (from, to) in undo.iter().rev() {
             fs::rename(from, to).with_context(|| {
@@ -269,11 +275,10 @@ pub(super) fn install(project: &Project, plan: &Plan, registry: &Registry) -> Re
         symlink(&Path::new(&up).join(folder), &stage.path(&link.slot)?)?;
         let own = folder_manifest(&link.folder)?;
         let name = super::project::member_name(&link.folder, &own);
-        let mut offered = Vec::new();
-        for bin in bins::of(&own, name) {
+        let offered = bins::of(&own, name);
+        for bin in &offered {
             // Its file may only exist after a build, as npm allows too.
             bins::prepare(folder, &bin.file)?;
-            offered.push(bin);
         }
         offers.push(Offer {
             slot: link.slot.clone(),

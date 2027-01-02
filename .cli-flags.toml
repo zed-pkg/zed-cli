@@ -363,6 +363,40 @@ type = "bool"
 default = "false"
 help = "Read one password line from stdin."
 
+[flags.auth_scope]
+env = "ZED_PKG_AUTH_SCOPE"
+aliases = ["scope"]
+type = "string"
+default = "upload,yank"
+help = "What a token allowed in the browser may do."
+
+[flags.auth_days]
+env = "ZED_PKG_AUTH_DAYS"
+aliases = ["days"]
+type = "integer"
+default = "30"
+help = "Days until a token allowed in the browser ends."
+
+[flags.auth_site]
+env = "ZED_PKG_AUTH_SITE"
+aliases = ["site"]
+type = "string"
+help = "Website of the registry, for zed auth web."
+
+[flags.auth_no_browser]
+env = "ZED_PKG_AUTH_NO_BROWSER"
+aliases = ["no-browser"]
+type = "bool"
+default = "false"
+help = "Print the address and open no browser."
+
+[flags.auth_print_token]
+env = "ZED_PKG_AUTH_PRINT_TOKEN"
+aliases = ["print-token"]
+type = "bool"
+default = "false"
+help = "Print the token and save nothing."
+
 [flags.env_config]
 env = "ZED_PKG_ENV_CONFIG"
 aliases = ["config"]
@@ -940,6 +974,12 @@ type = "bool"
 default = "false"
 help = "Legacy updater option; must remain gated by the hardened updater, not enabled by the flags contract."
 
+[commands.self-update.flags.rollback]
+env = "ZED_PKG_UPDATE_ROLLBACK"
+type = "bool"
+default = "false"
+help = "Put back the version of zed that the last update replaced."
+
 [commands.self-update.flags.force]
 env = "ZED_PKG_UPDATE_FORCE"
 aliases = ["force"]
@@ -982,6 +1022,9 @@ help = "Rotate authentication tokens."
 
 [commands.auth.commands.token]
 help = "Print the current access token."
+
+[commands.auth.commands.web]
+help = "Get a token that you allow in the browser."
 
 [commands.auth.commands.import-token]
 help = "Save a legacy opaque registry token."
@@ -1154,6 +1197,12 @@ help = "Runtime environment key ZED_PKG_MAX_UNPACKED_BYTES."
 aliases = ["oreslang"]
 help = "AttoLang package import path interoperability."
 
+[commands.attolang.commands.deps]
+help = "Use verified version links in the Atto dependency folder."
+
+[commands.attolang.commands.vendor]
+help = "Copy verified dependencies into .zed/atto."
+
 [commands.attolang.commands.paths]
 help = "Export installed AttoLang import roots from .zed/paths.json."
 
@@ -1164,6 +1213,16 @@ type = "bool"
 default = "false"
 help = "Emit machine-readable ATTO_PATH projection."
 
+[commands.attolang.commands.foreign]
+help = "Print the environment in which other languages find the packages of .atto.foreign.toml."
+
+[commands.attolang.commands.foreign.flags.json]
+env = "ZED_PKG_ATTOLANG_JSON"
+aliases = ["json"]
+type = "bool"
+default = "false"
+help = "Emit a JSON object instead of shell commands."
+
 [commands.attolang.commands.layers]
 help = "Plan Atto built-in library sources from the v1 inventory."
 
@@ -1171,4 +1230,4 @@ help = "Plan Atto built-in library sources from the v1 inventory."
 env = "ZED_PKG_ATTOLANG_PROFILE"
 aliases = ["profile"]
 type = "string"
-help = "Select core, alloc or std."
+help = "Select core, alloc, std, actor, alloc+actor or std+actor."

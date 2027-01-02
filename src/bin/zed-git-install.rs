@@ -15,6 +15,7 @@ use clap::Parser;
 use flags2env::BundledFlags2Env;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use zed_cli::child_env::without_zed_secrets;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -150,7 +151,8 @@ fn run(cli: Cli) -> Result<()> {
         "revision-pinned Git install currently supports Rust source packages; `.zpkg.toml` declares language `{language}`"
     );
 
-    let status = Command::new("cargo")
+    let mut cargo = Command::new("cargo");
+    let status = without_zed_secrets(&mut cargo)
         .current_dir(&repo)
         .env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
         .arg("build")

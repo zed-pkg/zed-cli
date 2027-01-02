@@ -646,8 +646,8 @@ fn discover_profiles(cfg: &Config) -> Result<Vec<Profile>> {
             if !package.file_type()?.is_dir() {
                 continue;
             }
-            let package_name = package.file_name().to_string_lossy().to_string();
-            if !crate::names::is_pair(&org_name, &package_name) {
+            // A profile that is being replaced or removed has a dot in front.
+            if package.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
             let metadata_path = package.path().join(PROFILE_FILE);
@@ -656,10 +656,11 @@ fn discover_profiles(cfg: &Config) -> Result<Vec<Profile>> {
             }
             let metadata: ProfileMetadata = serde_json::from_slice(&fs::read(&metadata_path)?)
                 .with_context(|| format!("parsing {}", metadata_path.display()))?;
-            let expected = crate::names::join(&org_name, &package_name);
-            if metadata.package != expected {
+            // A folder can hold an encoded name, so compare the path that the
+            // name leads to.
+            if !profile_root(cfg, &metadata.package).is_ok_and(|root| root == package.path()) {
                 bail!(
-                    "{} claims package `{}` but its managed path requires `{expected}`",
+                    "{} claims package `{}`, which belongs in another folder",
                     metadata_path.display(),
                     metadata.package
                 );

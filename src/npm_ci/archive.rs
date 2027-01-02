@@ -20,13 +20,12 @@ fn destination(raw: &str) -> Result<Option<PathBuf>> {
         "unsupported archive path `{}`",
         raw.escape_debug()
     );
-    let mut parts = raw.split('/').filter(|part| !matches!(*part, "" | "."));
+    let parts = raw.split('/').filter(|part| !matches!(*part, "" | "."));
     ensure!(
         parts.clone().all(|part| part != ".."),
         "unsupported archive path `{raw}`"
     );
-    parts.next();
-    let path: PathBuf = parts.collect();
+    let path: PathBuf = parts.skip(1).collect();
     Ok((!path.as_os_str().is_empty()).then_some(path))
 }
 
@@ -68,80 +67,91 @@ pub(super) fn extract(
     budget: &AtomicU64,
 ) -> Result<()> {
     fs::create_dir_all(root)?;
-    let mut left = MAX_PACKAGE_BYTES;
     // One byte more than allowed, so that reaching the end shows.
     let unpacked = GzDecoder::new(bytes).take(MAX_PACKAGE_BYTES + 1);
-    let mut archive = tar::Archive::new(unpacked);
-    for (index, entry) in archive.entries()?.enumerate() {
-        ensure!(index < MAX_ENTRIES, "too many archive entries");
-        let mut entry = entry?;
-        if !entry.header().entry_type().is_file() {
-            continue;
-        }
-        let raw = entry.path_bytes().into_owned();
-        let raw = std::str::from_utf8(&raw).context("archive path is not UTF-8")?;
-        let Some(path) = destination(raw)? else {
-            continue;
-        };
-        if foreign(&path, package) {
-            continue;
-        }
-        let size = entry.size();
-        left = left.checked_sub(size).context("package is too large")?;
-        budget
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |all| {
-                all.checked_sub(size)
-            })
-            .map_err(|_| anyhow::anyhow!("the packages are too large together"))?;
-        let target = root.join(path);
-        fs::create_dir_all(target.parent().context("missing parent")?)?;
-        let executable = entry.header().mode().unwrap_or(0) & 0o111 != 0;
-        let mut file = create(&target, executable)?;
-        let written = std::io::copy(&mut entry, &mut file)?;
-        ensure!(written == size, "truncated archive");
-        file.flush()?;
-    }
+    tar::Archive::new(unpacked)
+        .entries()?
+        .enumerate()
+        .try_fold(MAX_PACKAGE_BYTES, |left, (index, entry)| -> Result<u64> {
+            ensure!(index < MAX_ENTRIES, "too many archive entries");
+            let entry = entry?;
+            if !entry.header().entry_type().is_file() {
+                return Ok(left);
+            }
+            let raw = entry.path_bytes().into_owned();
+            let raw = std::str::from_utf8(&raw).context("archive path is not UTF-8")?;
+            let Some(path) = destination(raw)? else {
+                return Ok(left);
+            };
+            if foreign(&path, package) {
+                return Ok(left);
+            }
+            let size = entry.size();
+            let left = left.checked_sub(size).context("package is too large")?;
+            budget
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |all| {
+                    all.checked_sub(size)
+                })
+                .map_err(|_| anyhow::anyhow!("the packages are too large together"))?;
+            let target = root.join(path);
+            fs::create_dir_all(target.parent().context("missing parent")?)?;
+            let executable = entry.header().mode().unwrap_or(0) & 0o111 != 0;
+            write_entry(entry, create(&target, executable)?, size)?;
+            Ok(left)
+        })?;
     Ok(())
+}
+
+fn write_entry(mut entry: impl Read, mut file: fs::File, size: u64) -> Result<()> {
+    let written = std::io::copy(&mut entry, &mut file)?;
+    ensure!(written == size, "truncated archive");
+    Ok(file.flush()?)
 }
 
 /// The manifests of the packages inside an archive, by their slot in it.
 pub(super) fn packages_inside(bytes: &[u8]) -> Result<Vec<(String, Value)>> {
-    let mut found = Vec::new();
     let unpacked = GzDecoder::new(bytes).take(MAX_PACKAGE_BYTES);
-    for (index, entry) in tar::Archive::new(unpacked).entries()?.enumerate() {
-        ensure!(index < MAX_ENTRIES, "too many archive entries");
-        let entry = entry?;
-        let raw = entry.path_bytes().into_owned();
-        let slot = std::str::from_utf8(&raw)
-            .ok()
-            .and_then(|raw| raw.split_once('/'))
-            .and_then(|(_, path)| path.strip_suffix("/package.json"))
-            .filter(|slot| slot.starts_with("node_modules/"));
-        let Some(slot) = slot else { continue };
-        if !entry.header().entry_type().is_file() || !matches!(Slot::parse(slot), Ok(Some(_))) {
-            continue;
-        }
-        let slot = slot.to_owned();
-        let manifest = serde_json::from_slice(&super::bounded(entry, super::MANIFEST_LIMIT)?)
-            .with_context(|| format!("reading {slot}/package.json"))?;
-        found.push((slot, manifest));
-    }
-    Ok(found)
+    tar::Archive::new(unpacked).entries()?.enumerate().try_fold(
+        Vec::new(),
+        |mut found, (index, entry)| {
+            ensure!(index < MAX_ENTRIES, "too many archive entries");
+            let entry = entry?;
+            let raw = entry.path_bytes().into_owned();
+            let slot = std::str::from_utf8(&raw)
+                .ok()
+                .and_then(|raw| raw.split_once('/'))
+                .and_then(|(_, path)| path.strip_suffix("/package.json"))
+                .filter(|slot| slot.starts_with("node_modules/"));
+            let Some(slot) = slot else { return Ok(found) };
+            if !entry.header().entry_type().is_file() || !matches!(Slot::parse(slot), Ok(Some(_))) {
+                return Ok(found);
+            }
+            let slot = slot.to_owned();
+            let manifest = serde_json::from_slice(&super::bounded(entry, super::MANIFEST_LIMIT)?)
+                .with_context(|| format!("reading {slot}/package.json"))?;
+            found.push((slot, manifest));
+            Ok(found)
+        },
+    )
 }
 
 fn create(path: &Path, executable: bool) -> Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    {
+    let file = {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(if executable { 0o755 } else { 0o644 });
-    }
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(if executable { 0o755 } else { 0o644 })
+            .open(path)
+    };
     #[cfg(not(unix))]
-    let _ = executable;
-    options
-        .open(path)
-        .with_context(|| format!("writing {}", path.display()))
+    let file = {
+        let _ = executable;
+        fs::File::create(path)
+    };
+    file.with_context(|| format!("writing {}", path.display()))
 }
 
 #[cfg(test)]

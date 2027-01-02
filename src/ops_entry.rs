@@ -15,6 +15,8 @@
 //! replacing Zed directory-derived keys with the native package identities from
 //! each dependency's `pubspec.yaml`. The hook is a no-op for every other
 //! adapter and is shared by normal and manifestless frozen installs.
+//!
+//! `.atto.lock` names the digest of the final `.zpkg.lock`, so it comes last.
 
 use std::path::Path;
 
@@ -45,7 +47,7 @@ pub use implementation::{
     InstallOutcome, InstallPermissions, WorkspaceInfo, build_publish_meta, cache_clean, find, gc,
     login, org_audit, org_claim, split_key, store_prune, store_status, yank,
 };
-pub(crate) use implementation::{build_cmd, declared_folders, run};
+pub(crate) use implementation::{build_cmd, declared_folders, edit_atto, run};
 
 pub(crate) use implementation::{
     detect_adapter, detect_native_manifest_target, detect_structure_target, detect_target,
@@ -346,13 +348,18 @@ pub(crate) fn install_with_permissions(
     crate::project_lock::with_lock(project, operation, || {
         crate::git_submodules::preflight_gitmodules_metadata(project)?;
         let git_lock = crate::git_submodules::prepare_install(project, frozen)?;
+        if implementation::RECEIPT_REQUIRED && !frozen {
+            anyhow::bail!("Atto receipt profile requires --frozen");
+        }
         let outcome = if frozen {
-            crate::install_graph::prefetch_with_mode(
-                project,
-                cfg,
-                true,
-                permissions.local_registry,
-            )?;
+            if !implementation::RECEIPT_REQUIRED {
+                crate::install_graph::prefetch_with_mode(
+                    project,
+                    cfg,
+                    true,
+                    permissions.local_registry,
+                )?;
+            }
             implementation::install_with_permissions(
                 project,
                 cfg,
@@ -381,6 +388,12 @@ pub(crate) fn install_with_permissions(
         crate::dart_wiring::rewrite_if_present(project)
             .context("finalizing Dart package-manager wiring")?;
         git_lock.finish(project).context(GitLockFinalizeError)?;
+        crate::atto_lock::refresh(project, frozen, &cfg.home).context("writing .atto.lock")?;
+        if !implementation::RECEIPT_REQUIRED {
+            crate::foreign::report(crate::foreign::refresh(project, &cfg.home, frozen)?)?;
+        } else {
+            crate::foreign::require_empty(project)?;
+        }
         Ok(outcome)
     })
 }
@@ -398,6 +411,9 @@ pub(crate) fn install_frozen_lock_only_with_permissions(
     crate::project_lock::with_lock(project, "restore manifestless frozen Zed graph", || {
         crate::git_submodules::preflight_gitmodules_metadata(project)?;
         let git_lock = crate::git_submodules::prepare_install(project, true)?;
+        if implementation::RECEIPT_REQUIRED {
+            anyhow::bail!("Atto receipt profile requires a project manifest");
+        }
         crate::install_graph::prefetch_with_mode(project, cfg, true, permissions.local_registry)?;
         let outcome = implementation::install_frozen_lock_only_with_permissions(
             project,
@@ -417,7 +433,11 @@ pub(crate) fn install_frozen_lock_only_with_permissions(
 
 pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Result<()> {
     crate::project_lock::with_lock(project, "uninstall Zed dependency graph", || {
-        implementation::uninstall(project, cfg, specs)
+        implementation::uninstall(project, cfg, specs)?;
+        if specs.is_empty() {
+            crate::foreign::remove(project)?;
+        }
+        crate::atto_lock::remove_uninstalled(project)
     })
 }
 

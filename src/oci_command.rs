@@ -55,7 +55,15 @@ enum Route {
 
 /// Route modular startup commands before the repository's established parser.
 pub fn dispatch(args: Vec<OsString>) -> Option<Result<i32>> {
-    if args.get(1).and_then(|value| value.to_str()) == Some("self-update") {
+    if matches!(
+        args.get(1).and_then(|value| value.to_str()),
+        Some("self-update" | "update")
+    ) {
+        if let Some(result) =
+            crate::previous_binary::before_update(&args, env!("CARGO_PKG_VERSION"))
+        {
+            return Some(result);
+        }
         ores_clis_core::self_update::run_self_update_cli(
             ores_clis_core::self_update::SelfUpdateConfig::new(
                 "zed-pkg",
@@ -125,6 +133,11 @@ fn self_update_arguments() -> Vec<clap::Arg> {
             .long("json")
             .action(clap::ArgAction::SetTrue)
             .help("Emit machine-readable status"),
+        clap::Arg::new("rollback")
+            .long("rollback")
+            .action(clap::ArgAction::SetTrue)
+            .exclusive(true)
+            .help("Put back the version of zed that the last update replaced"),
     ]
 }
 
@@ -431,6 +444,7 @@ mod tests {
             "verify",
             "no-verify",
             "json",
+            "rollback",
         ] {
             assert!(
                 self_update
@@ -458,6 +472,7 @@ mod tests {
             "verify",
             "no-verify",
             "json",
+            "rollback",
             "force",
             "skip_checksum",
         ] {

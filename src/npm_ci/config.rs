@@ -59,10 +59,12 @@ impl Config {
             .or_else(|| dirs::home_dir().map(|home| home.join(".npmrc")));
         let user = user.map_or_else(|| Ok(BTreeMap::new()), |path| read(&path))?;
         let system = read(Path::new("/etc/npmrc"))?;
-        let mut all = system;
-        all.extend(user);
-        all.extend(project);
-        all.extend(environment);
+        let all = system
+            .into_iter()
+            .chain(user)
+            .chain(project)
+            .chain(environment)
+            .collect();
         Ok(Self(all))
     }
 

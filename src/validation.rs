@@ -1,5 +1,8 @@
 //! Offline, read-only validation for `.zpkg.toml` and `.zpkg.lock`.
 //!
+//! In a folder without a `.zpkg.toml` the Atto manifests take its place, by the
+//! same rules as in an install.
+//!
 //! Runtime parsing and semantic checks remain owned by `zed-interfaces`.
 //! The checked-in schemas supply the canonical property graph used here to
 //! reject unknown fields that serde intentionally ignores for compatibility.
@@ -19,7 +22,7 @@ use zed_interfaces::version::Requirement;
 
 const DESCRIPTOR_LIMIT_BYTES: u64 = 8 * 1024 * 1024;
 const REPORT_VERSION: u32 = 1;
-const INTERFACE_REVISION: &str = "58290a301d3fd7dc91000e7765953b51845185dc";
+const INTERFACE_REVISION: &str = "f76ec6dc607bb16d517a444538bd848909211a5a";
 const TRANSITIVE_LIMIT: &str = "not-verifiable-in-lockfile-v1-without-dependency-edges";
 const MANIFEST_SCHEMA: &str = include_str!("../schemas/zed-interfaces/manifest.json");
 const LOCKFILE_SCHEMA: &str = include_str!("../schemas/zed-interfaces/lockfile.json");
@@ -113,7 +116,18 @@ fn validate(
 ) -> Result<ValidationReport> {
     let manifest_path = resolve(cwd, manifest_arg);
     let lock_path = resolve(cwd, lock_arg);
-    let manifest_text = read_required(&manifest_path, "manifest")?;
+    let atto = crate::atto_manifest::validate(&manifest_path)?;
+    let is_atto = atto.is_some();
+    let (shown, manifest_text) = match atto {
+        Some(checked) => (checked.files, checked.text),
+        None => (
+            manifest_arg.display().to_string(),
+            read_required(&manifest_path, "manifest")?,
+        ),
+    };
+    let unchecked = (!is_atto)
+        .then(|| crate::atto_manifest::present(&manifest_path))
+        .flatten();
 
     validate_schema_shape(&manifest_text, MANIFEST_SCHEMA, "manifest", None)?;
     let manifest = Manifest::parse(&manifest_text)
@@ -129,7 +143,7 @@ fn validate(
             valid: true,
             interface_revision: INTERFACE_REVISION,
             manifest: ManifestSummary {
-                path: manifest_arg.display().to_string(),
+                path: shown,
                 package: manifest.full_name(),
                 direct_requirements,
             },
@@ -142,7 +156,7 @@ fn validate(
             },
             direct_requirements_checked: 0,
             transitive_completeness: TRANSITIVE_LIMIT,
-            warnings: validation_warnings(direct_requirements, false),
+            warnings: with_unchecked(unchecked, validation_warnings(direct_requirements, false)),
         });
     };
 
@@ -194,12 +208,16 @@ fn validate(
         ("build dependency", &manifest.build_dependencies),
     ] {
         for (package, requested) in requirements {
+            // What an Atto manifest uses by path is read as it is now.
+            if is_atto && manifest.overrides.path.contains_key(package) {
+                continue;
+            }
             let locked = resolved.get(package).with_context(|| {
                 format!(
                     "incomplete lock state: direct {kind} `{package}` ({requested}) has no canonical or Git-submodule lock entry"
                 )
             })?;
-            if !Requirement::parse(requested).matches(&locked.version) {
+            if !crate::versions::satisfies(package, requested, &locked.version) {
                 bail!(
                     "direct {kind} `{package}` requires `{requested}`, but {} pins `{}`",
                     locked.authority,
@@ -215,7 +233,7 @@ fn validate(
         valid: true,
         interface_revision: INTERFACE_REVISION,
         manifest: ManifestSummary {
-            path: manifest_arg.display().to_string(),
+            path: shown,
             package: manifest.full_name(),
             direct_requirements,
         },
@@ -228,7 +246,7 @@ fn validate(
         },
         direct_requirements_checked: checked,
         transitive_completeness: TRANSITIVE_LIMIT,
-        warnings: validation_warnings(direct_requirements, true),
+        warnings: with_unchecked(unchecked, validation_warnings(direct_requirements, true)),
     })
 }
 
@@ -243,6 +261,14 @@ fn validation_warnings(direct_requirements: usize, lock_present: bool) -> Vec<St
         "lockfile is absent; direct dependency coverage was not checked".to_string(),
         transitive_warning(),
     ]
+}
+
+/// A `.zpkg.toml` decides alone, but compilers still read the Atto manifest.
+fn with_unchecked(file: Option<&str>, mut warnings: Vec<String>) -> Vec<String> {
+    warnings.extend(file.map(|file| {
+        format!("{file} was not checked, because .zpkg.toml decides here; check it with --manifest")
+    }));
+    warnings
 }
 
 fn print_human(report: &ValidationReport) {

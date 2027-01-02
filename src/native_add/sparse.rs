@@ -230,6 +230,8 @@ struct Search {
     choices: Vec<(usize, usize)>,
     cursor: usize,
     conflict: bool,
+    /// The choices that are not the newest version, for the person to see.
+    older: Vec<String>,
 }
 impl Search {
     fn retry(&mut self) -> bool {
@@ -238,6 +240,7 @@ impl Search {
                 self.choices.push((offset + 1, count));
                 self.cursor = 0;
                 self.conflict = false;
+                self.older.clear();
                 return true;
             }
         }
@@ -263,9 +266,15 @@ impl<F: Fn(&str) -> Result<String>> Resolver<'_, F> {
         self.search.choices.clear();
         self.search.cursor = 0;
         self.search.conflict = false;
+        self.search.older.clear();
         for attempt in 0..64 {
             match self.activate(name, &edge, depth) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    for choice in &self.search.older {
+                        eprintln!("note: {choice}, because newer versions conflict");
+                    }
+                    return Ok(());
+                }
                 Err(error) => {
                     self.active.clear();
                     self.graph.clone_from(&saved);
@@ -303,6 +312,12 @@ impl<F: Fn(&str) -> Result<String>> Resolver<'_, F> {
         }
         let (offset, _) = search.choices[search.cursor];
         search.cursor += 1;
+        if offset > 0 {
+            search.older.push(format!(
+                "using {name} {} instead of {}",
+                candidates[offset], candidates[0]
+            ));
+        }
         Ok((name.into(), (*candidates[offset]).clone()))
     }
     fn activate(&mut self, name: &str, edge: &Edge, depth: usize) -> Result<()> {
@@ -702,6 +717,7 @@ mod tests {
                 .contains_key(&("shared".into(), Version::new(1, 0, 0)))
         );
         assert!(!r.graph.keys().any(|(n, _)| n == "extra"));
+        assert_eq!(r.search.older, ["using shared 1.0.0 instead of 1.1.0"]);
         assert!(r.visit("shared", &VersionReq::parse("=1.1.0")?, 0).is_err());
         assert_eq!(r.graph.len(), 4);
         Ok(())

@@ -359,7 +359,9 @@ pub enum EnvironmentExportManagerArg {
 pub enum Cmd {
     /// Validate package manifest and lock metadata without network or filesystem mutation
     Validate {
-        /// Package manifest to validate
+        /// Package manifest to validate. An Atto manifest, such as .atto.pkg.toml,
+        /// is checked together with the others in its folder, and so are they
+        /// when there is no .zpkg.toml
         #[arg(long, env = "ZED_PKG_VALIDATE_MANIFEST", default_value = ".zpkg.toml")]
         manifest: PathBuf,
         /// Package lockfile to validate when present
@@ -389,7 +391,7 @@ pub enum Cmd {
         #[arg(long, env = "ZED_PKG_NAME")]
         name: Option<String>,
     },
-    /// Add a dependency (@org.project.name or org/name, then an optional @semver-req) and install it
+    /// Add a dependency (@org.project.name, com.example.project.name or org/name, then an optional @semver-req) and install it
     Add { spec: String },
     /// Inspect and exercise the fallback sources for this project's packages
     Mirror {
@@ -419,7 +421,7 @@ pub enum Cmd {
         /// Use only verified cached Go archives.
         #[arg(long, env = "ZED_PKG_GO_OFFLINE", requires = "ecosystem")]
         go_offline: bool,
-        /// Package specs (`@org.project.name` or `org/name`, then an optional `@requirement`). When no manifest exists,
+        /// Package specs (`@org.project.name`, `com.example.project.name` or `org/name`, then an optional `@requirement`). When no manifest exists,
         /// these become direct dependencies in a generated consumer manifest
         /// by default. A human-authored manifest is never edited here; use
         /// `zed add` to persist dependencies in an authored project.
@@ -527,7 +529,7 @@ pub enum Cmd {
     /// .zpkg.lock so `zed install --frozen` can restore them exactly.
     #[command(alias = "un")]
     Uninstall {
-        /// Packages to unmaterialize (`@org.project.name` or `org/name`). Omit to uninstall all
+        /// Packages to unmaterialize (`@org.project.name`, `com.example.project.name` or `org/name`). Omit to uninstall all
         /// packages currently pinned by the lockfile.
         #[arg(value_name = "PACKAGE")]
         specs: Vec<String>,
@@ -628,7 +630,7 @@ pub enum Cmd {
     /// Explain why a package is installed: every path that reaches it
     /// (`npm explain`, `cargo tree --invert`)
     Why {
-        /// Package to explain (`@org.project.name` or `org/name`)
+        /// Package to explain (`@org.project.name`, `com.example.project.name` or `org/name`)
         #[arg(value_name = "PACKAGE")]
         package: String,
         /// Emit deterministic machine-readable output
@@ -660,7 +662,7 @@ pub enum Cmd {
     /// Mark a published version as yanked: hidden from fresh resolution,
     /// still downloadable for existing lockfiles. --undo restores it.
     Yank {
-        /// @org.project.name@version or org/name@version
+        /// @org.project.name@version, com.example.project.name@version or org/name@version
         spec: String,
         #[arg(long, env = "ZED_PKG_YANK_UNDO")]
         undo: bool,
@@ -778,15 +780,26 @@ pub enum Cmd {
 
 #[derive(Debug, Subcommand)]
 pub enum AttolangCmd {
+    /// Use the exact installed Zed store entries through ATTO_HOME/deps
+    Deps,
+    /// Copy installed Atto libraries into .zed/atto for a portable build
+    Vendor,
     /// Plan built-in library sources from a common-source v1 inventory
     Layers {
         inventory: PathBuf,
-        #[arg(long, env = "ZED_PKG_ATTOLANG_PROFILE", value_parser = ["core", "alloc", "std"])]
+        #[arg(long, env = "ZED_PKG_ATTOLANG_PROFILE", value_parser = ["core", "alloc", "std", "actor", "alloc+actor", "std+actor"])]
         profile: String,
     },
     /// Export installed AttoLang package paths as ATTO_PATH (or JSON)
     Paths {
         /// Emit a machine-readable object containing env, paths, and value
+        #[arg(long, env = "ZED_PKG_ATTOLANG_JSON")]
+        json: bool,
+    },
+    /// Print the environment in which Python, Node.js, Java and Go find the
+    /// packages of .atto.foreign.toml
+    Foreign {
+        /// Emit a JSON object instead of shell commands
         #[arg(long, env = "ZED_PKG_ATTOLANG_JSON")]
         json: bool,
     },
@@ -999,6 +1012,36 @@ pub enum AuthCmd {
     /// Revoke remote sessions when possible and always delete local tokens
     #[command(alias = "logout")]
     Signout,
+    /// Get a registry token that you allow in the browser, with a passkey or an
+    /// authenticator code. It lasts for some days and can only do what you allow
+    Web {
+        /// What the token may do: upload, yank, claim or read
+        #[arg(
+            long,
+            env = "ZED_PKG_AUTH_SCOPE",
+            value_delimiter = ',',
+            default_value = "upload,yank"
+        )]
+        scope: Vec<String>,
+        /// Days until the token ends, up to 365
+        #[arg(long, env = "ZED_PKG_AUTH_DAYS", default_value_t = 30)]
+        days: u32,
+        /// Only for this organization, instead of all of yours
+        #[arg(long, env = "ZED_PKG_ORG")]
+        org: Option<String>,
+        /// Name of the token in your list on the website
+        #[arg(long, env = "ZED_PKG_NAME")]
+        name: Option<String>,
+        /// Website of another registry, such as https://app.example.com
+        #[arg(long, env = "ZED_PKG_AUTH_SITE")]
+        site: Option<String>,
+        /// Only print the address, and open no browser
+        #[arg(long, env = "ZED_PKG_AUTH_NO_BROWSER")]
+        no_browser: bool,
+        /// Print the token to stdout and save nothing, to pipe it into a secret store
+        #[arg(long, env = "ZED_PKG_AUTH_PRINT_TOKEN")]
+        print_token: bool,
+    },
     /// Save a legacy opaque registry token
     ImportToken,
     /// Show the locally authenticated identity and token expiry
@@ -1046,7 +1089,7 @@ pub enum MirrorCmd {
     /// exercised is a fallback that does not work, and the moment you find
     /// out is the moment you needed it.
     Check {
-        /// Check only this package (`@org.project.name` or `org/name`)
+        /// Check only this package (`@org.project.name`, `com.example.project.name` or `org/name`)
         #[arg(long, value_name = "PACKAGE", env = "ZED_PKG_MIRROR_PACKAGE")]
         package: Option<String>,
         #[arg(
@@ -1093,14 +1136,14 @@ pub enum KeyCmd {
         #[arg(long, env = "ZED_PKG_ORG")]
         org: String,
     },
-    /// Print the public half of one key, ready to paste into `.zpkg.toml`
+    /// Print the public half of one key
     Show {
         #[arg(long, env = "ZED_PKG_ORG")]
         org: String,
         #[arg(long, value_name = "ID", env = "ZED_PKG_KEY_ID")]
         key_id: String,
     },
-    /// Upload the org's public key set to the registry
+    /// Register the public half. At zpkg.net an owner does it on the website
     Enroll {
         #[arg(long, env = "ZED_PKG_ORG")]
         org: String,
@@ -1664,7 +1707,7 @@ mod tests {
     // In particular, do NOT add `--yes` or `--no-verify` to that typed
     // parser simply to satisfy this assertion: doing so could silently
     // change update confirmation or checksum-verification policy.
-    const NON_CLAP_FLAG_ENVS: [&str; 28] = [
+    const NON_CLAP_FLAG_ENVS: [&str; 29] = [
         "CLASSPATH",
         "COMSPEC",
         "IN_NIX_SHELL",
@@ -1693,6 +1736,7 @@ mod tests {
         // `oci_command::dispatch` routes directly to `ores-clis-core`.
         "ZED_PKG_UPDATE_NON_INTERACTIVE",
         "ZED_PKG_UPDATE_NO_VERIFY",
+        "ZED_PKG_UPDATE_ROLLBACK",
         "ZED_PKG_UPDATE_VERIFY",
         "ZED_PKG_UPDATE_YES",
     ];
@@ -1751,6 +1795,7 @@ mod tests {
             ("yes", "ZED_PKG_UPDATE_YES"),
             ("verify", "ZED_PKG_UPDATE_VERIFY"),
             ("no-verify", "ZED_PKG_UPDATE_NO_VERIFY"),
+            ("rollback", "ZED_PKG_UPDATE_ROLLBACK"),
         ] {
             assert!(
                 updater

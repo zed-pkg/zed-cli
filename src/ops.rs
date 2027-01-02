@@ -1,3 +1,8 @@
+#[path = "atto_receipt.rs"]
+mod atto_receipt;
+
+pub(super) const RECEIPT_REQUIRED: bool = atto_receipt::POLICY.is_some();
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::BufRead;
@@ -1725,7 +1730,72 @@ fn install_with_frozen_policy(
         target,
         validate_manifest_requirements,
         allow_ecosystem_mismatch,
+        None,
     )
+}
+
+pub(crate) fn edit_atto(
+    project: &Path,
+    cfg: &Config,
+    kind: &str,
+    spec: &str,
+    add: bool,
+) -> Result<()> {
+    if RECEIPT_REQUIRED {
+        bail!("Atto receipt profile requires --frozen");
+    }
+    for name in [MANIFEST_FILE, ".gitmodules"] {
+        let path = project.join(name);
+        if path.try_exists()? || path.is_symlink() {
+            bail!("Atto edits require an Atto-only project without {name}");
+        }
+    }
+    if find_workspace(project).is_some() || !crate::local_overrides::read(project)?.is_empty() {
+        bail!("Atto edits require a registry graph without workspace or local path overrides");
+    }
+    crate::atto_lock::check_edit(project)?;
+    apply_atto_edit(
+        project,
+        cfg,
+        kind,
+        spec,
+        add,
+        ProjectTransaction::begin(project)?,
+    )
+}
+
+fn apply_atto_edit(
+    project: &Path,
+    cfg: &Config,
+    kind: &str,
+    spec: &str,
+    add: bool,
+    mut transaction: ProjectTransaction,
+) -> Result<()> {
+    crate::atto_manifest::edit_member(project, kind, spec, add, &mut transaction)?;
+    let permissions = InstallPermissions {
+        local_registry: LocalRegistryMode::Off,
+        ..InstallPermissions::default()
+    };
+    let prepared = crate::install_graph::prepare(project, cfg, permissions.local_registry)?;
+    let store = Store::new(&cfg.home);
+    let _guard = store.install_lock()?;
+    crate::config::with_resolved_requirements(project, prepared.exact_requirements(), || {
+        install_locked(
+            project,
+            cfg,
+            &store,
+            false,
+            InstallMode::Copy,
+            Adapter::None,
+            &permissions,
+            None,
+            true,
+            false,
+            Some(transaction),
+        )
+        .map(|_| ())
+    })
 }
 
 /// A frozen install checks that every manifest requirement is pinned by the
@@ -1750,8 +1820,7 @@ fn validate_frozen_manifest_requirements(
         let entry = lock
             .find_by_name(key)
             .with_context(|| format!("--frozen: `{key}` is not in {LOCKFILE_FILE}"))?;
-        let req = Requirement::parse(req_str);
-        if !req.matches(&entry.version) {
+        if !crate::versions::satisfies(key, req_str, &entry.version) {
             bail!(
                 "--frozen: lockfile pins {key}@{} which no longer satisfies `{req_str}`",
                 entry.version
@@ -1764,19 +1833,23 @@ fn validate_frozen_manifest_requirements(
 /// The publisher keys known for every org in a resolution, so the lockfile can
 /// pin whichever one signed.
 ///
-/// Read from the local trust cache rather than fetched: the cache was just
-/// refreshed by the same resolution that produced `resolved`, and going back
-/// to the network here would add a round trip per org for information already
-/// in hand.
+/// The client that resolved the packages knows them already. While the
+/// registry is down, those that it gave earlier count.
 fn publisher_keys_for(
     cfg: &Config,
+    registry: &dyn Registry,
     resolved: &BTreeMap<String, VersionMetadata>,
 ) -> BTreeMap<String, Vec<zed_interfaces::signing::PublisherKeyV1>> {
     let cache = crate::publisher_keys::TrustCache::new(&cfg.home);
     let mut out = BTreeMap::new();
     for vm in resolved.values() {
-        out.entry(vm.org.clone())
-            .or_insert_with(|| cache.keys_for(&vm.org));
+        out.entry(vm.org.clone()).or_insert_with(|| {
+            registry
+                .signing_keys(&vm.org)
+                .ok()
+                .filter(|keys| !keys.is_empty())
+                .unwrap_or_else(|| cache.keys_for(&vm.org))
+        });
     }
     out
 }
@@ -1805,16 +1878,9 @@ fn write_resolved_lockfile(
         // canonical registry over TLS. The lockfile is the only thing that
         // survives into a later install with the registry unreachable, so
         // anything not recorded here is unavailable exactly when it matters.
-        let pinned = vm
-            .signatures
-            .first()
-            .and_then(|signature| {
-                signing_keys
-                    .get(&vm.org)?
-                    .iter()
-                    .find(|key| key.key_id == signature.key_id)
-            })
-            .cloned();
+        let locked = previous.find_by_name(&vm.key());
+        let (signed_by, signing_key) =
+            crate::signature_check::pin(vm, signing_keys.get(&vm.org), locked);
         lock.upsert(LockedPackage {
             org: vm.org.clone(),
             project: vm.project.clone(),
@@ -1827,9 +1893,10 @@ fn write_resolved_lockfile(
             vcs_commit: vm.vcs_commit.clone(),
             source: registry.to_string(),
             mirrors: vm.mirrors.clone(),
-            signed_by: pinned.as_ref().map(|key| key.key_id.clone()),
-            signing_key: pinned.map(|key| key.public_key_multibase),
-            unverified: crate::source_fallback::is_unverified(vm, previous.find_by_name(&vm.key())),
+            signed_by,
+            signing_key,
+            owner_id: vm.owner_id.clone(),
+            unverified: crate::source_fallback::is_unverified(vm, locked),
         });
     }
     fs::write(lock_path, lock.to_toml_string()?)?;
@@ -1878,6 +1945,7 @@ fn locked_version_metadata(locked: &LockedPackage) -> VersionMetadata {
         mirrors: locked.mirrors.clone(),
         signatures: Vec::new(),
         registry_received_at: None,
+        owner_id: locked.owner_id.clone(),
     }
 }
 
@@ -1898,6 +1966,7 @@ fn frozen_local_metadata_preserves_lock_identity_and_provenance() {
         mirrors: Vec::new(),
         signed_by: None,
         signing_key: None,
+        owner_id: None,
         unverified: false,
     };
     let metadata = locked_version_metadata(&locked);
@@ -1928,9 +1997,22 @@ fn install_locked(
     target: Option<&str>,
     validate_manifest_requirements: bool,
     allow_ecosystem_mismatch: bool,
+    edit: Option<ProjectTransaction>,
 ) -> Result<InstallOutcome> {
+    if atto_receipt::POLICY.is_some()
+        && (!frozen
+            || permissions.allow_build
+            || permissions.allow_native_deps
+            || permissions.allow_install_hooks)
+    {
+        bail!("Atto receipt profile requires --frozen without build, native or hook permissions");
+    }
     let mode = effective_install_mode(mode);
+    if atto_receipt::POLICY.is_some() && !matches!(mode, InstallMode::Copy) {
+        bail!("Atto receipt profile requires --install-mode copy");
+    }
     let manifest = read_manifest(project)?;
+    let atto_pins = crate::atto_manifest::version_overrides(project)?;
     let raw_local_overrides = crate::local_overrides::read(project)?;
     if frozen && !raw_local_overrides.is_empty() {
         bail!(
@@ -1996,6 +2078,15 @@ fn install_locked(
             &workspace_links,
             validate_manifest_requirements,
         )?;
+        if let Some(directory) = atto_receipt::POLICY {
+            atto_receipt::admit(
+                Path::new(directory),
+                &text,
+                lock.packages.len(),
+                !workspace_links.is_empty(),
+            )
+            .map_err(|reason| anyhow::anyhow!(reason))?;
+        }
         for locked in &lock.packages {
             if !locked.has_valid_name() {
                 bail!(
@@ -2004,7 +2095,9 @@ fn install_locked(
                 );
             }
             require_sha256(&locked.sha256)?;
-            let vm = if store.has(&locked.sha256) || store.cached_artifact(&locked.sha256).is_file()
+            let vm = if RECEIPT_REQUIRED
+                || store.has(&locked.sha256)
+                || store.cached_artifact(&locked.sha256).is_file()
             {
                 // The lock already carries every immutable field needed
                 // to authenticate locally cached bytes. Avoid turning an
@@ -2024,6 +2117,14 @@ fn install_locked(
                 vm
             };
             validate_version_metadata(&vm)?;
+            if atto_receipt::POLICY.is_some()
+                && (vm.org != locked.org
+                    || vm.project != locked.project
+                    || vm.name != locked.name
+                    || vm.version != locked.version)
+            {
+                bail!("Atto registry identity differs from frozen lock");
+            }
             resolved.insert(locked.full_name(), vm);
         }
     } else {
@@ -2034,6 +2135,10 @@ fn install_locked(
         }
         while let Some((org, name, req_str)) = queue.pop_front() {
             let key = crate::names::join(&org, &name);
+            let req_str = atto_pins
+                .get(&key)
+                .map(|v| format!("={v}"))
+                .unwrap_or(req_str);
 
             if let Some(local_dir) = local_overrides.get(&key) {
                 if workspace_member_for_dependency(&manifest, workspace.as_ref(), &key).is_some() {
@@ -2062,7 +2167,7 @@ fn install_locked(
                         local_manifest.package.version
                     );
                 }
-                if !workspace_links.contains_key(&key) {
+                if *local_dir != project_root && !workspace_links.contains_key(&key) {
                     workspace_links.insert(key.clone(), local_dir.clone());
                     for (sub_key, sub_req) in local_manifest.dependencies {
                         let (sub_org, sub_name) = split_key(&sub_key)?;
@@ -2146,7 +2251,7 @@ fn install_locked(
                 }
             }
             if let Some(existing) = resolved.get(&key) {
-                if req.matches(&existing.version) {
+                if crate::versions::satisfies(&key, &req_str, &existing.version) {
                     continue;
                 }
                 bail!(
@@ -2162,16 +2267,21 @@ fn install_locked(
             // fails with a message that says so. Installs pinned by an
             // existing lockfile keep working because --frozen skips
             // resolution entirely.
+            crate::versions::warn_unreadable(&key, &req_str, &pkg.versions);
             let mut candidates = pkg.versions.clone();
             let mut skipped_yanked: Vec<String> = Vec::new();
             let vm = loop {
-                let resolved = version::resolve(&req, &candidates).map(str::to_string);
+                let resolved =
+                    crate::versions::resolve(&key, &req_str, &candidates).map(str::to_string);
                 let Some(version) = resolved else {
                     if !skipped_yanked.is_empty() {
                         bail!(
-                            "the only version(s) of {key} satisfying `{req_str}` are yanked \
-                             ({}); existing lockfiles keep working via `zed install --frozen`",
-                            skipped_yanked.join(", ")
+                            "`{req_str}`: {}",
+                            crate::versions::withdrawn(
+                                &key,
+                                &skipped_yanked,
+                                pkg.latest.as_deref()
+                            )
                         );
                     }
                     bail!(
@@ -2196,9 +2306,9 @@ fn install_locked(
             }
         }
         let unused: Vec<&str> = local_overrides
-            .keys()
-            .filter(|key| !workspace_links.contains_key(*key))
-            .map(String::as_str)
+            .iter()
+            .filter(|(key, folder)| !workspace_links.contains_key(*key) && **folder != project_root)
+            .map(|(key, _)| key.as_str())
             .collect();
         if !unused.is_empty() {
             bail!(
@@ -2209,6 +2319,21 @@ fn install_locked(
     }
 
     note_missing_dependencies(resolved.values());
+
+    // Before anything in the project changes. A frozen install writes no lock
+    // and takes only what is locked.
+    let signing_keys = if frozen {
+        BTreeMap::new()
+    } else {
+        let keys = publisher_keys_for(cfg, reg.as_ref(), &resolved);
+        if let Some(previous) = fs::read_to_string(&lock_path)
+            .ok()
+            .and_then(|text| Lockfile::parse(&text).ok())
+        {
+            crate::signature_check::compare_with_lock(&previous, &cfg.registry, &resolved, &keys)?;
+        }
+        keys
+    };
 
     // Resolve and validate every package's install metadata before touching the
     // consumer project. Native host packages are installed as one graph-wide
@@ -2224,8 +2349,15 @@ fn install_locked(
         manifest.effective_native_dependencies(root_target)?,
     ));
 
+    let projection = atto_receipt::POLICY
+        .map(|policy| tempfile::tempdir().map(|temp| (policy, temp)))
+        .transpose()?;
     for (key, vm) in &resolved {
-        let dir = ensure_artifact(reg.as_ref(), store, vm)?;
+        let dir = if let Some((policy, temp)) = &projection {
+            atto_receipt::stage(Path::new(policy), key, &vm.sha256, temp.path(), store)?
+        } else {
+            ensure_artifact(reg.as_ref(), store, vm)?
+        };
         let package_manifest = read_artifact_manifest(&dir, vm)?;
         let (native_dependencies, hooks) =
             package_install_metadata(package_manifest.as_ref(), resolved_target.as_deref())?;
@@ -2316,7 +2448,17 @@ fn install_locked(
             modules.display()
         ),
     )?;
-    let mut transaction = ProjectTransaction::begin(project)?;
+    let editing = edit.is_some();
+    let linked = editing && crate::atto_lock::uses_links(project)?;
+    let mut transaction = match edit {
+        Some(transaction) => transaction,
+        None => ProjectTransaction::begin(project)?,
+    };
+    transaction.backup(&project.join(".zed/paths.json"))?;
+    if editing {
+        transaction.backup(&project.join(crate::atto_lock::FILE))?;
+        transaction.backup(&project.join(".zed/atto"))?;
+    }
     eprintln!(
         "transaction {}: staging install rollback data",
         transaction.id()
@@ -2330,7 +2472,7 @@ fn install_locked(
             transaction.backup(
                 &project
                     .join("node_modules")
-                    .join(format!("@{}", locked.org))
+                    .join(crate::names::npm_scope(&locked.org))
                     .join(&*locked.folder_name()?),
             )?;
         }
@@ -2423,6 +2565,9 @@ fn install_locked(
         crate::atto_manifest::check_name(&link_src, &key)?;
         let dest = modules.join(&vm.org).join(&*vm.folder_name()?);
         link_or_copy(&link_src, &dest, mode)?;
+        if let Some(policy) = atto_receipt::POLICY {
+            atto_receipt::tree(Path::new(policy), &key, &vm.sha256, &dest)?;
+        }
         if let Some(pm) = &pkg_manifest {
             for (bin_name, rel_target) in &pm.bin {
                 bins.insert(bin_name.clone(), dest.join(rel_target));
@@ -2443,7 +2588,7 @@ fn install_locked(
                 used_node_adapter = true;
                 let node_dest = project
                     .join("node_modules")
-                    .join(format!("@{}", vm.org))
+                    .join(crate::names::npm_scope(&vm.org))
                     .join(&*vm.folder_name()?);
                 transaction.backup(&node_dest)?;
                 link_or_copy(&link_src, &node_dest, mode)?;
@@ -2593,7 +2738,7 @@ fn install_locked(
                 used_node_adapter = true;
                 let node_dest = project
                     .join("node_modules")
-                    .join(format!("@{org}"))
+                    .join(crate::names::npm_scope(&org))
                     .join(&name);
                 transaction.backup(&node_dest)?;
                 link_or_copy(&link_source, &node_dest, workspace_mode)?;
@@ -2646,7 +2791,13 @@ fn install_locked(
         jars.sort();
         let classpath_file = project.join(".zed").join("classpath");
         fs::create_dir_all(classpath_file.parent().context("classpath parent")?)?;
-        fs::write(&classpath_file, jars.join(":") + "\n")?;
+        fs::write(
+            &classpath_file,
+            std::env::join_paths(&jars)?
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("non-UTF-8 classpath"))?
+                + "\n",
+        )?;
         println!(
             "wrote {} ({} jars); use: java -cp \"$(cat .zed/classpath)\" ...",
             classpath_file.display(),
@@ -2681,13 +2832,12 @@ fn install_locked(
         )
     };
     interactive::confirm(cfg.interactive, &transaction_summary)?;
-    write_resolved_lockfile(
-        &lock_path,
-        frozen,
-        &resolved,
-        &cfg.registry,
-        &publisher_keys_for(cfg, &resolved),
-    )?;
+    write_resolved_lockfile(&lock_path, frozen, &resolved, &cfg.registry, &signing_keys)?;
+    crate::atto_lock::record_overrides(project, frozen, &atto_pins, &mut std::io::stderr())?;
+    if editing {
+        crate::atto_lock::finish_edit(project, linked, store)?;
+        crate::foreign::edit(project, &cfg.home, &mut transaction)?;
+    }
     store.record_project(project, shas)?;
     transaction.commit()?;
 
@@ -2836,7 +2986,7 @@ pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Resul
             transaction.backup(
                 &project
                     .join("node_modules")
-                    .join(format!("@{org}"))
+                    .join(crate::names::npm_scope(&org))
                     .join(&*name),
             )?;
         }
@@ -2922,7 +3072,13 @@ pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Resul
             jars.dedup();
             let classpath = project.join(".zed").join("classpath");
             fs::create_dir_all(classpath.parent().context("classpath parent")?)?;
-            fs::write(classpath, jars.join(":") + "\n")?;
+            fs::write(
+                classpath,
+                std::env::join_paths(&jars)?
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("non-UTF-8 classpath"))?
+                    + "\n",
+            )?;
         }
     }
 
@@ -3129,6 +3285,7 @@ fn install_build_dependencies(
         None,
         true,
         true,
+        None,
     )?;
     Ok(Some(deps_dir.join(MODULES_DIR)))
 }
@@ -3146,7 +3303,7 @@ fn configure_lifecycle_command(
     native_dependencies: &NativeDependencies,
     native_outcome: &NativeInstallOutcome,
 ) -> Result<()> {
-    command
+    crate::child_env::without_zed_secrets(command)
         .current_dir(work)
         .env("ZED_INSTALL_PHASE", phase)
         .env("ZED_INSTALL_PACKAGE", key)
@@ -3828,6 +3985,9 @@ pub(crate) fn run(project: &Path, command: &str, args: &[String]) -> Result<i32>
     };
     #[cfg(not(windows))]
     let mut child = Command::new(program);
+    if hoisted.is_some() {
+        crate::child_env::without_zed_secrets(&mut child);
+    }
     let status = child
         .args(args)
         .env("PATH", &new_path)
@@ -4063,10 +4223,7 @@ pub(crate) fn add(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
                 )
             })?;
             // Caret-range a semver-ish latest; pin an opaque tag exactly.
-            match version::parse_version(&latest) {
-                Some(_) => format!("^{latest}"),
-                None => latest,
-            }
+            crate::versions::requirement_for_latest(&crate::names::join(&org, &name), &latest)
         }
     };
     let mut manifest = read_manifest(project)?;
@@ -4170,6 +4327,7 @@ pub(crate) fn remove(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
 pub(crate) fn pack_cmd(project: &Path, out: Option<&Path>) -> Result<Vec<pack::PackagedTarget>> {
     let manifest = read_manifest(project)?;
     let packages = pack::pack_all(project, &manifest, out)?;
+    crate::atto_publish::check_packages(&packages)?;
     for package in &packages {
         println!(
             "packed {}@{}{}",
@@ -4201,15 +4359,15 @@ pub fn build_publish_meta(
     build_signed_publish_meta(manifest, packed, commit, None).0
 }
 
-/// Publish metadata, plus the signed document mirrors will serve when the
-/// manifest declares a signing key this machine holds.
+/// Publish metadata, plus the signed document that mirrors will serve when
+/// there is a `key` to sign with.
 ///
 /// The signature covers the resolved mirror set, so it can only be computed
 /// after the mirrors are resolved. The timestamp is chosen by the publisher
 /// rather than the server for the same structural reason: a signature can only
 /// cover fields its signer knows at signing time.
 ///
-/// An unsigned publish is a supported outcome, not a failure. It costs the
+/// An org without a registered key may publish unsigned. It costs the
 /// package the ability to have its *ranges* resolved while the registry is
 /// down; frozen installs from any mirror keep working either way, because
 /// those are decided by the lockfile digest.
@@ -4217,7 +4375,7 @@ pub(crate) fn build_signed_publish_meta(
     manifest: &Manifest,
     packed: &PackResult,
     commit: Option<String>,
-    key_store: Option<&crate::publisher_keys::KeyStore>,
+    key: Option<&crate::publisher_keys::StoredPrivateKey>,
 ) -> (
     PublishMeta,
     Option<zed_interfaces::signing::SignedVersionV1>,
@@ -4236,19 +4394,7 @@ pub(crate) fn build_signed_publish_meta(
         signatures: Vec::new(),
     };
 
-    let signed = key_store.and_then(|store| {
-        let key = manifest.signing.signing_key().ok().flatten()?;
-        let stored = match store.load(&manifest.package.org, &key.key_id) {
-            Ok(stored) => stored,
-            Err(error) => {
-                eprintln!(
-                    "warning: {MANIFEST_FILE} declares signing key `{}` but this machine cannot \
-                     load it ({error:#}); publishing unsigned",
-                    key.key_id
-                );
-                return None;
-            }
-        };
+    let signed = key.and_then(|stored| {
         let attestation = zed_interfaces::signing::VersionAttestationV1 {
             org: manifest.package.org.clone(),
             project: manifest.package.project.clone(),
@@ -4263,7 +4409,7 @@ pub(crate) fn build_signed_publish_meta(
             mirrors,
         };
         let preimage = zed_interfaces::signing::version_attestation_preimage(&attestation).ok()?;
-        let signature = match crate::publisher_keys::sign_preimage(&stored, &preimage) {
+        let signature = match crate::publisher_keys::sign_preimage(stored, &preimage) {
             Ok(signature) => signature,
             Err(error) => {
                 eprintln!("warning: signing failed ({error:#}); publishing unsigned");
@@ -4302,6 +4448,7 @@ pub(crate) fn publish(
     };
 
     let packages = pack_cmd(project, None)?;
+    crate::install_graph::refuse_cycles(project, cfg, &packages)?;
 
     if dry_run {
         for package in &packages {
@@ -4345,11 +4492,25 @@ pub(crate) fn publish(
     let hermetic_registry = cfg.registry.starts_with("file://")
         || crate::source_fallback::is_loopback_registry(&cfg.registry);
     for package in &packages {
+        let org = &package.manifest.package.org;
+        let named = package.manifest.signing.key_id.as_deref();
+        let key = crate::signature_check::key_for_publish(
+            &key_store,
+            org,
+            named.filter(|key_id| !key_id.is_empty()),
+            &match reg.signing_keys(org) {
+                // The registry is down, and the package can still go to GitHub.
+                Err(error) if crate::registry::is_outage(&error) => {
+                    crate::publisher_keys::TrustCache::new(&cfg.home).keys_for(org)
+                }
+                answer => answer?,
+            },
+        )?;
         let (meta, signed) = build_signed_publish_meta(
             &package.manifest,
             &package.packed,
             commit.clone(),
-            Some(&key_store),
+            key.as_ref(),
         );
         let identity = &package.manifest.package;
         // Multi-package releases cannot be a single HTTP transaction. Make
@@ -4396,15 +4557,17 @@ pub(crate) fn publish(
                         );
                         published_registry = true;
                     }
+                    Err(error) if hermetic_registry || crate::registry::is_refusal(&error) => {
+                        return Err(error).with_context(|| {
+                            format!("{}@{} was not published", identity.key(), identity.version)
+                        });
+                    }
                     Err(error) => {
                         eprintln!(
                             "warning: registry publish failed for {}@{} ({error}); trying GitHub Release",
                             identity.key(),
                             identity.version
                         );
-                        if hermetic_registry {
-                            return Err(error);
-                        }
                     }
                 }
             }
@@ -4625,8 +4788,10 @@ pub fn login(cfg: &Config) -> Result<()> {
 }
 
 pub fn org_claim(cfg: &Config, slug: &str) -> Result<()> {
-    if !zed_interfaces::manifest::is_slug(slug) {
-        bail!("invalid org slug `{slug}` (lowercase letters, digits, hyphens)");
+    if !zed_interfaces::is_package_owner(slug) {
+        bail!(
+            "invalid org `{slug}` (lowercase letters, digits, hyphens, or a domain with its ending first, such as `com.example`)"
+        );
     }
     let reg = cfg.open_registry()?;
     let token = cfg.resolve_token()?;
@@ -4642,8 +4807,10 @@ pub fn org_claim(cfg: &Config, slug: &str) -> Result<()> {
 /// `zed org audit <slug>` — print the org's audit trail, newest first
 /// (owner-scoped; zed-docs issue #7 governance).
 pub fn org_audit(cfg: &Config, slug: &str, limit: Option<u64>) -> Result<()> {
-    if !zed_interfaces::manifest::is_slug(slug) {
-        bail!("invalid org slug `{slug}` (lowercase letters, digits, hyphens)");
+    if !zed_interfaces::is_package_owner(slug) {
+        bail!(
+            "invalid org `{slug}` (lowercase letters, digits, hyphens, or a domain with its ending first, such as `com.example`)"
+        );
     }
     let reg = cfg.open_registry()?;
     let token = cfg.resolve_token()?;

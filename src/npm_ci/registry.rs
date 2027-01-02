@@ -59,7 +59,10 @@ fn extra_certificates() -> Result<Vec<Certificate>> {
     let Some(path) = std::env::var_os("NODE_EXTRA_CA_CERTS").filter(|path| !path.is_empty()) else {
         return Ok(Vec::new());
     };
-    let read = || Ok::<_, anyhow::Error>(Certificate::from_pem_bundle(&std::fs::read(&path)?)?);
+    let read = || -> Result<Vec<Certificate>> {
+        let data = std::fs::read(&path)?;
+        Ok(Certificate::from_pem_bundle(&data)?)
+    };
     read().with_context(|| format!("NODE_EXTRA_CA_CERTS: {}", path.display()))
 }
 

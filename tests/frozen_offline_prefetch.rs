@@ -77,6 +77,7 @@ url = "https://example.invalid/offline/tool"
         mirrors: Vec::new(),
         signatures: Vec::new(),
         registry_received_at: None,
+        owner_id: None,
     };
     fs::write(
         version_dir.join("1.0.0.json"),
@@ -99,6 +100,7 @@ url = "https://example.invalid/offline/tool"
         mirrors: Vec::new(),
         signed_by: None,
         signing_key: None,
+        owner_id: None,
         unverified: false,
     });
     fs::write(project.join(LOCKFILE_FILE), lock.to_toml_string().unwrap()).unwrap();

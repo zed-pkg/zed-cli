@@ -36,7 +36,7 @@ pub(super) fn of(manifest: &Value, package: &str) -> Vec<Bin> {
             .iter()
             .filter_map(|(name, file)| bin(name, file.as_str()?))
             .collect(),
-        _ => Vec::new(),
+        Value::Null | Value::Number(_) | Value::Bool(_) | Value::Array(_) => Vec::new(),
     }
 }
 
@@ -51,17 +51,18 @@ pub(super) struct Offer {
 /// package wins, and those that the project itself asks for come first.
 pub(super) fn links(mut offers: Vec<Offer>) -> BTreeMap<(String, String), PathBuf> {
     offers.sort_by(|a, b| (!a.direct, &a.slot).cmp(&(!b.direct, &b.slot)));
-    let mut links = BTreeMap::new();
-    for offer in offers {
-        let holder = container(&offer.slot).to_owned();
-        let package = Path::new("..").join(&offer.slot[child(&holder, "").len()..]);
-        for bin in offer.bins {
+    offers
+        .into_iter()
+        .fold(BTreeMap::new(), |mut links, offer| {
+            let holder = container(&offer.slot).to_owned();
+            let package = Path::new("..").join(&offer.slot[child(&holder, "").len()..]);
+            for bin in offer.bins {
+                links
+                    .entry((holder.clone(), bin.name))
+                    .or_insert_with(|| package.join(bin.file));
+            }
             links
-                .entry((holder.clone(), bin.name))
-                .or_insert_with(|| package.join(bin.file));
-        }
-    }
-    links
+        })
 }
 
 /// Make a command's file executable, and repair a first line with a Windows

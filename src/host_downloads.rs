@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 use zed_interfaces::binary_artifact::{BINARY_ARCHIVE_ROOT, BINARY_DESCRIPTOR_PATH};
+use zed_interfaces::is_package_owner;
 use zed_interfaces::manifest::is_slug;
 use zed_lock::{LockClass, LockManager, LockRequest};
 
@@ -294,7 +295,10 @@ impl HostDownloadsLayout {
 
 impl HostPackageCoordinate {
     pub fn new(org: &str, project: Option<&str>, package: &str, version: &str) -> Result<Self> {
-        ensure!(is_slug(org), "invalid host package organization '{org}'");
+        ensure!(
+            is_package_owner(org),
+            "invalid host package organization '{org}'"
+        );
         ensure!(is_slug(package), "invalid host package name '{package}'");
         if let Some(project) = project {
             ensure!(is_slug(project), "invalid host project name '{project}'");

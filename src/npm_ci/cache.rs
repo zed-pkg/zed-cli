@@ -69,14 +69,17 @@ fn cache_dir(offline: bool) -> Result<OwnedFd> {
         "ZED_NATIVE_CACHE requires an absolute, non-root directory"
     );
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut root = openat(CWD, "/", flags, Mode::empty())?;
-    for component in path.components().skip(1) {
-        let Component::Normal(name) = component else {
-            anyhow::bail!("invalid ZED_NATIVE_CACHE path");
-        };
-        root = openat(&root, name, flags, Mode::empty())
-            .context("missing or unsafe ZED_NATIVE_CACHE directory")?;
-    }
+    let root = openat(CWD, "/", flags, Mode::empty())?;
+    let root = path
+        .components()
+        .skip(1)
+        .try_fold(root, |root, component| {
+            let Component::Normal(name) = component else {
+                anyhow::bail!("invalid ZED_NATIVE_CACHE path");
+            };
+            openat(&root, name, flags, Mode::empty())
+                .context("missing or unsafe ZED_NATIVE_CACHE directory")
+        })?;
     private_directory(&root)?;
     let npm = directory(root, "npm", offline)?;
     private_directory(&npm)?;
@@ -116,9 +119,9 @@ fn publish(dir: &OwnedFd, name: &str, data: &[u8]) -> Result<()> {
     // complete file won, including when the competing file is corrupt.
     let tmp = format!(".pending-{:016x}", RandomState::new().hash_one(name));
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
-    let mut file = File::from(openat(dir, tmp.as_str(), flags, Mode::RUSR | Mode::WUSR)?);
+    let file = File::from(openat(dir, tmp.as_str(), flags, Mode::RUSR | Mode::WUSR)?);
     let result = (|| -> Result<()> {
-        file.write_all(data)?;
+        (&file).write_all(data)?;
         file.sync_all()?;
         match linkat(dir, tmp.as_str(), dir, name, AtFlags::empty()) {
             Ok(()) | Err(Errno::EXIST) => Ok(()),
