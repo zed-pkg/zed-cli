@@ -1,3 +1,6 @@
+#[path = "download_identity.rs"]
+mod download_identity;
+
 use crate::names::Named;
 use crate::native_artifact_source::is_other_registry;
 use std::collections::BTreeMap;
@@ -1112,17 +1115,31 @@ impl HttpRegistry {
     ) -> Result<()> {
         let url = self.artifact_download_url(raw_url, sha256)?;
         let display_url = redacted_url(&url);
-        let response =
-            self.download_client
-                .get(url)
-                .send()
-                .map_err(|error| ArtifactRequestError {
-                    status: error.status().map(|status| status.as_u16()),
-                    message: format!(
-                        "artifact download request to {display_url} failed: {}",
-                        error.without_url()
-                    ),
-                })?;
+        // The first request with a proof must never follow redirects. Replay
+        // the original GET without it through the existing redirect policy.
+        let result = match download_identity::proof(&url) {
+            Some(proof) => {
+                let first = self
+                    .client
+                    .get(url.clone())
+                    .header("x-zpkg-install", proof)
+                    .send();
+                match first {
+                    Ok(response) if response.status().is_redirection() => {
+                        self.download_client.get(url).send()
+                    }
+                    other => other,
+                }
+            }
+            None => self.download_client.get(url).send(),
+        };
+        let response = result.map_err(|error| ArtifactRequestError {
+            status: error.status().map(|status| status.as_u16()),
+            message: format!(
+                "artifact download request to {display_url} failed: {}",
+                error.without_url()
+            ),
+        })?;
         let status = response.status();
         if !status.is_success() {
             return Err(ArtifactRequestError {
