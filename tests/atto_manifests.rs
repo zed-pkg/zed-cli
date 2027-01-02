@@ -1501,6 +1501,7 @@ fn plain_install_keeps_atto_authority_beside_package_json() {
         assert_eq!(fs::read(root.join(".atto.lock")).unwrap(), lock);
         assert_eq!(fs::read(root.join(".zpkg.lock")).unwrap(), manager);
         assert!(!root.join("node_modules").exists(), "{marker}");
+        assert!(!root.join(".zed/node_path").exists(), "{marker}");
         assert!(!root.join("package-lock.json").exists(), "{marker}");
 
         world.write(
