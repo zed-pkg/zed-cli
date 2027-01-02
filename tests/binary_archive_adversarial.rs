@@ -90,7 +90,8 @@ fn read_entries(path: &Path) -> Vec<Entry> {
         entries.push(Entry {
             name: file.name().expect("read ZIP entry name").into_owned(),
             bytes,
-            mode: file.unix_mode().unwrap_or(0o644) & 0o777,
+            // Not `unix_mode`: it leaves the mode out of an archive made on Windows.
+            mode: (file.external_attributes() >> 16) & 0o777,
             compression: file.compression(),
         });
     }

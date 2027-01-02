@@ -104,8 +104,13 @@ pub fn verify_binary_zip(
             !raw_name.contains('\\'),
             "ZIP entry `{raw_name}` uses a backslash path separator"
         );
-        let enclosed = entry
-            .enclosed_name()
+        let enclosed = entry.enclosed_name();
+        if enclosed.is_none() {
+            // On Windows the crate also refuses names that are only not
+            // portable. Say so, as on other systems.
+            validate_refused_name_is_portable(raw_name)?;
+        }
+        let enclosed = enclosed
             .with_context(|| format!("ZIP entry `{raw_name}` escapes the archive root"))?;
         let normalized = enclosed.to_string_lossy().replace('\\', "/");
         if entry.is_dir() && normalized.trim_end_matches('/') == BINARY_ARCHIVE_ROOT {
