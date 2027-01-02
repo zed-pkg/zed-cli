@@ -11,5 +11,5 @@
       "release": ["contents"]
     }
   },
-  "policy": "Legacy workflow blobs are frozen exactly. Any changed or newly added workflow must satisfy scripts/audit-github-actions.py before it can merge. Write permissions are forbidden globally and allowed only for the exact workflow/job/permission tuples listed above. Remove legacy entries after those workflows are fully hardened."
+  "policy": "Legacy workflow blobs are frozen exactly. Any changed or newly added workflow must satisfy scripts/audit-github-actions.ts before it can merge. Write permissions are forbidden globally and allowed only for the exact workflow/job/permission tuples listed above. Remove legacy entries after those workflows are fully hardened."
 }
