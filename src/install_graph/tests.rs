@@ -15,7 +15,7 @@ use super::resolver::normalize_concurrency;
 use super::*;
 use crate::pack::pack;
 
-fn test_config(registry: &Path, home: &Path) -> Config {
+pub(super) fn test_config(registry: &Path, home: &Path) -> Config {
     Config {
         registry: format!("file://{}", registry.display()),
         home: home.to_path_buf(),
@@ -30,7 +30,12 @@ fn test_config(registry: &Path, home: &Path) -> Config {
     }
 }
 
-fn manifest_text(org: &str, name: &str, version: &str, dependencies: &[(&str, &str)]) -> String {
+pub(super) fn manifest_text(
+    org: &str,
+    name: &str,
+    version: &str,
+    dependencies: &[(&str, &str)],
+) -> String {
     let mut text = format!(
         r#"[package]
 org = "{org}"
@@ -65,7 +70,10 @@ fn publish_fixture(
     fs::write(source.join(MANIFEST_FILE), &manifest_text).unwrap();
     fs::write(
         source.join("payload.txt"),
-        format!("{org}/{name}@{version}\n"),
+        format!(
+            "{package}@{version}\n",
+            package = crate::names::join(org, name)
+        ),
     )
     .unwrap();
     let manifest = Manifest::parse(&manifest_text).unwrap();
@@ -88,6 +96,7 @@ fn publish_fixture(
     fs::create_dir_all(package_dir.join("versions")).unwrap();
     let version_metadata = VersionMetadata {
         org: org.to_string(),
+        project: None,
         name: name.to_string(),
         version: version.to_string(),
         sha256: packed.sha256.clone(),
@@ -100,6 +109,8 @@ fn publish_fixture(
         yanked: false,
         mirrors: Vec::new(),
         signatures: Vec::new(),
+        registry_received_at: None,
+        owner_id: None,
     };
     fs::write(
         package_dir.join("versions").join(format!("{version}.json")),
@@ -108,6 +119,7 @@ fn publish_fixture(
     .unwrap();
     let package_metadata = PackageMetadata {
         org: org.to_string(),
+        project: None,
         name: name.to_string(),
         description: Some(format!("fixture {name}")),
         vcs: Vcs::Git,
@@ -602,6 +614,7 @@ fn frozen_prefetch_installs_every_locked_artifact_without_a_manifest() {
         let version = published_version(&registry, "test", name, "1.0.0");
         lock.upsert(LockedPackage {
             org: version.org,
+            project: None,
             name: version.name,
             version: version.version,
             sha256: version.sha256,
@@ -613,6 +626,8 @@ fn frozen_prefetch_installs_every_locked_artifact_without_a_manifest() {
             mirrors: Vec::new(),
             signed_by: None,
             signing_key: None,
+            owner_id: None,
+            unverified: false,
         });
     }
     fs::write(project.join(LOCKFILE_FILE), lock.to_toml_string().unwrap()).unwrap();

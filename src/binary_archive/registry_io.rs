@@ -81,9 +81,8 @@ pub fn publish_binary_zip_with_route(
     }
     if dry_run {
         println!(
-            "dry run: verified binary ZIP for {}/{}@{} target {} (sha256 {}, {} bytes); would upload to {}",
-            identity.org,
-            identity.name,
+            "dry run: verified binary ZIP for {}@{} target {} (sha256 {}, {} bytes); would upload to {}",
+            identity.key(),
             identity.version,
             result.descriptor.platform.target,
             meta.sha256,
@@ -98,7 +97,7 @@ pub fn publish_binary_zip_with_route(
         registry.as_ref(),
         route,
         &identity.org,
-        &identity.name,
+        &identity.wire_name(),
         &identity.version,
         &result.descriptor.platform.target,
     ) {
@@ -106,17 +105,18 @@ pub fn publish_binary_zip_with_route(
             validate_resolved_binary_metadata(
                 &existing,
                 &identity.org,
-                &identity.name,
+                &identity.wire_name(),
                 &identity.version,
                 &result.descriptor.platform.target,
             )?;
             if resolved_metadata_matches_publish(&existing, &meta, &qualified_meta)? {
                 println!(
-                    "already published {}/{}@{} with identical binary ZIP sha256; skipping",
-                    identity.org, identity.name, identity.version
+                    "already published {}@{} with identical binary ZIP sha256; skipping",
+                    identity.key(), identity.version
                 );
                 return Ok(Some(PublishResponse {
                     org: identity.org.clone(),
+                    project: identity.project.clone(),
                     name: identity.name.clone(),
                     version: identity.version.clone(),
                     sha256: meta.sha256,
@@ -124,18 +124,16 @@ pub fn publish_binary_zip_with_route(
             }
             match route {
                 BinaryRegistryRoute::Legacy => bail!(
-                    "{}/{}@{} already has an immutable artifact (format {}, sha256 {}); the legacy registry route stores one artifact per version, so publish target `{}` with `--artifact-route qualified` rather than encoding it in SemVer metadata",
-                    identity.org,
-                    identity.name,
+                    "{}@{} already has an immutable artifact (format {}, sha256 {}); the legacy registry route stores one artifact per version, so publish target `{}` with `--artifact-route qualified` rather than encoding it in SemVer metadata",
+                    identity.key(),
                     identity.version,
                     existing.format_name(),
                     existing.sha256(),
                     result.descriptor.platform.target
                 ),
                 BinaryRegistryRoute::Qualified => bail!(
-                    "{}/{}@{} target `{}` already has a different immutable {} artifact (sha256 {})",
-                    identity.org,
-                    identity.name,
+                    "{}@{} target `{}` already has a different immutable {} artifact (sha256 {})",
+                    identity.key(),
                     identity.version,
                     result.descriptor.platform.target,
                     existing.format_name(),
@@ -152,9 +150,8 @@ pub fn publish_binary_zip_with_route(
     interactive::confirm(
         cfg.interactive,
         &format!(
-            "publish binary ZIP {}/{}@{} for {} (sha256 {}) to {}",
-            identity.org,
-            identity.name,
+            "publish binary ZIP {}@{} for {} (sha256 {}) to {}",
+            identity.key(),
             identity.version,
             result.descriptor.platform.target,
             meta.sha256,
@@ -179,7 +176,7 @@ pub fn publish_binary_zip_with_route(
                 registry.as_ref(),
                 route,
                 &identity.org,
-                &identity.name,
+                &identity.wire_name(),
                 &identity.version,
                 &result.descriptor.platform.target,
             ) {
@@ -187,7 +184,7 @@ pub fn publish_binary_zip_with_route(
                     validate_resolved_binary_metadata(
                         &existing,
                         &identity.org,
-                        &identity.name,
+                        &identity.wire_name(),
                         &identity.version,
                         &result.descriptor.platform.target,
                     )?;
@@ -199,6 +196,7 @@ pub fn publish_binary_zip_with_route(
                     );
                     PublishResponse {
                         org: identity.org.clone(),
+                        project: identity.project.clone(),
                         name: identity.name.clone(),
                         version: identity.version.clone(),
                         sha256: meta.sha256.clone(),
@@ -210,7 +208,7 @@ pub fn publish_binary_zip_with_route(
     };
     ensure!(
         response.org == identity.org
-            && response.name == identity.name
+            && response.wire_name() == identity.wire_name()
             && response.version == identity.version
             && response.sha256 == meta.sha256,
         "registry publish response does not match the uploaded binary artifact identity"
@@ -312,11 +310,9 @@ pub fn download_binary_zip_with_route(
     );
     let verified = verify_binary_zip(&temporary_path, None)?;
     ensure!(
-        verified.manifest.package.org == org
-            && verified.manifest.package.name == name
+        verified.manifest.package.is(&org, &name)
             && verified.manifest.package.version == version,
-        "downloaded binary ZIP package identity does not match {org}/{name}@{version}"
-    );
+        "downloaded binary ZIP package identity does not match {package}@{version}", package = crate::names::join(&org, &name));
     if let Some(target) = expected_target {
         ensure!(
             verified.descriptor.platform.target == target,
@@ -387,7 +383,7 @@ fn publish_binary_version(
             validate_resolved_binary_metadata(
                 &resolved,
                 &meta.manifest.package.org,
-                &meta.manifest.package.name,
+                &meta.manifest.package.wire_name(),
                 &meta.manifest.package.version,
                 &qualified_meta.platform.target,
             )?;
@@ -397,6 +393,7 @@ fn publish_binary_version(
             );
             Ok(PublishResponse {
                 org: meta.manifest.package.org.clone(),
+                project: meta.manifest.package.project.clone(),
                 name: meta.manifest.package.name.clone(),
                 version: meta.manifest.package.version.clone(),
                 sha256: meta.sha256.clone(),
@@ -418,9 +415,8 @@ fn validate_resolved_binary_metadata(
             ensure_version_identity(metadata, org, name, version)?;
             ensure!(
                 metadata.format == ArtifactFormat::Zip,
-                "{org}/{name}@{version} is {}, not a binary ZIP artifact",
-                metadata.format.extension()
-            );
+                "{package}@{version} is {}, not a binary ZIP artifact",
+                metadata.format.extension(), package = crate::names::join(org, name));
         }
         ResolvedBinaryMetadata::Qualified(metadata) => {
             metadata.validate()?;

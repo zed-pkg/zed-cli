@@ -27,6 +27,7 @@ use zed_lock::{LockClass, LockGuard, LockManager, LockRequest};
 
 use crate::cli::{Adapter, InstallMode};
 use crate::config::{self, Config};
+use crate::local_registry::{self, LocalRegistryMode};
 use crate::manifestless;
 use crate::ops;
 
@@ -111,17 +112,14 @@ pub fn install_with_permissions(
                 initial.root.display()
             );
         }
-        return manifestless::install(
+        return manifestless::install_with_permissions(
             requested_root,
             cfg,
             specs,
             frozen,
             mode,
             adapter,
-            permissions.allow_build,
-            permissions.allow_native_deps,
-            permissions.allow_install_hooks,
-            permissions.native_manager.as_deref(),
+            permissions,
             target,
             true,
             allow_ecosystem_mismatch,
@@ -130,17 +128,14 @@ pub fn install_with_permissions(
 
     if initial.has_manifest {
         if specs.is_empty() || !is_generated_manifest_path(&initial.root)? {
-            return manifestless::install(
+            return manifestless::install_with_permissions(
                 requested_root,
                 cfg,
                 specs,
                 frozen,
                 mode,
                 adapter,
-                permissions.allow_build,
-                permissions.allow_native_deps,
-                permissions.allow_install_hooks,
-                permissions.native_manager.as_deref(),
+                permissions,
                 target,
                 false,
                 allow_ecosystem_mismatch,
@@ -226,7 +221,7 @@ pub fn install_with_permissions(
 /// person replaces the inferred identity and removes the marker. Installation
 /// remains useful immediately; accidental registry publication fails closed.
 pub fn ensure_publishable(project: &Path) -> Result<()> {
-    let manifest = config::read_manifest(project)?;
+    let manifest = config::read_publish_manifest(project)?;
     if is_non_publishable_generated(&manifest) {
         bail!(
             "{} is an auto-generated local consumer manifest and cannot be published; edit [package] identity/repository metadata and remove the `{GENERATED_MARKER}` keyword first",
@@ -248,7 +243,7 @@ fn create_manifest_and_install(
     target: Option<&str>,
     allow_ecosystem_mismatch: bool,
 ) -> Result<ops::InstallOutcome> {
-    let dependencies = resolve_direct_dependencies(cfg, specs)?;
+    let dependencies = resolve_direct_dependencies(cfg, specs, permissions.local_registry)?;
     let inferred_target = target
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -342,7 +337,7 @@ fn install_with_generated_manifest(
         );
     }
 
-    let additions = resolve_direct_dependencies(cfg, specs)?;
+    let additions = resolve_direct_dependencies(cfg, specs, permissions.local_registry)?;
     for (key, requirement) in additions {
         if let Some(existing) = manifest.dependencies.get(&key)
             && existing != &requirement
@@ -395,9 +390,13 @@ fn install_with_generated_manifest(
     }
 }
 
-fn resolve_direct_dependencies(cfg: &Config, specs: &[String]) -> Result<BTreeMap<String, String>> {
+fn resolve_direct_dependencies(
+    cfg: &Config,
+    specs: &[String],
+    local_mode: LocalRegistryMode,
+) -> Result<BTreeMap<String, String>> {
     let parsed = parse_requested_specs(specs)?;
-    let registry = if parsed.values().any(Option::is_none) {
+    let registry = if parsed.values().any(Option::is_none) && !local_mode.requires_local() {
         Some(cfg.open_registry()?)
     } else {
         None
@@ -407,22 +406,19 @@ fn resolve_direct_dependencies(cfg: &Config, specs: &[String]) -> Result<BTreeMa
     for (key, explicit) in parsed {
         let requirement = match explicit {
             Some(requirement) => requirement,
+            None if local_mode.requires_local() => {
+                local_registry::requirement_for_unversioned_only(cfg, &key)?
+            }
             None => {
-                let (org, name) = key
-                    .split_once('/')
-                    .expect("validated dependency identity contains slash");
+                let (org, name) = crate::names::parse(&key)?;
                 let package = registry
                     .as_ref()
                     .expect("registry exists when an unversioned spec exists")
-                    .get_package(org, name)?;
+                    .get_package(org, &name)?;
                 let latest = package
                     .latest
                     .with_context(|| format!("{key} has no published versions"))?;
-                if version::parse_version(&latest).is_some() {
-                    format!("^{latest}")
-                } else {
-                    latest
-                }
+                crate::versions::requirement_for_latest(&key, &latest)
             }
         };
         dependencies.insert(key, requirement);
@@ -448,29 +444,8 @@ fn parse_requested_specs(specs: &[String]) -> Result<BTreeMap<String, Option<Str
 }
 
 fn split_dependency_spec(spec: &str) -> Result<(String, Option<String>)> {
-    let trimmed = spec.trim();
-    if trimmed.is_empty() {
-        bail!("dependency spec cannot be empty");
-    }
-    let (key, requirement) = match trimmed.rsplit_once('@') {
-        Some((key, requirement)) if key.contains('/') => {
-            if requirement.trim().is_empty() {
-                bail!("empty requirement in package spec `{spec}`");
-            }
-            (key, Some(requirement.trim().to_string()))
-        }
-        _ => (trimmed, None),
-    };
-    let (org, name) = key
-        .split_once('/')
-        .filter(|(org, name)| !org.is_empty() && !name.is_empty())
-        .with_context(|| {
-            format!("invalid package spec `{spec}` (expected org/name[@requirement])")
-        })?;
-    if name.contains('/') {
-        bail!("invalid package spec `{spec}` (expected exactly org/name[@requirement])");
-    }
-    Ok((format!("{org}/{name}"), requirement))
+    let (key, requirement) = crate::names::parse_spec(spec)?;
+    Ok((key.to_string(), requirement.map(str::to_string)))
 }
 
 fn generated_manifest(
@@ -488,6 +463,7 @@ fn generated_manifest(
     let mut manifest = Manifest {
         package: PackageSection {
             org: GENERATED_ORG.to_string(),
+            project: None,
             name: name.clone(),
             version: GENERATED_VERSION.to_string(),
             version_scheme: VersionScheme::Semver,
@@ -501,6 +477,7 @@ fn generated_manifest(
             language: Default::default(),
             ecosystem: Default::default(),
             artifacts: Default::default(),
+            kind: None,
         },
         workspace: None,
         dependencies,
@@ -518,6 +495,7 @@ fn generated_manifest(
         targets: Default::default(),
         signing: Default::default(),
         mirrors: Vec::new(),
+        tool_dependencies: BTreeMap::new(),
     };
     manifest.install.dir = Some(GENERATED_INSTALL_DIR.to_string());
     manifest.install.target = target.map(str::to_owned);
@@ -527,6 +505,9 @@ fn generated_manifest(
 
 fn is_generated_manifest_path(project: &Path) -> Result<bool> {
     let path = project.join(MANIFEST_FILE);
+    if !path.is_file() {
+        return Ok(false);
+    }
     let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let manifest = Manifest::parse(&text).with_context(|| format!("invalid {}", path.display()))?;
     Ok(is_generated_consumer(&manifest))
@@ -698,7 +679,7 @@ fn select_project(requested: &Path) -> ProjectSelection {
 fn manifest_ancestor(start: &Path) -> Option<PathBuf> {
     let mut current = Some(start);
     while let Some(dir) = current {
-        if dir.join(MANIFEST_FILE).is_file() {
+        if crate::atto_manifest::has_manifest(dir) {
             return Some(dir.to_path_buf());
         }
         current = dir.parent();

@@ -268,6 +268,7 @@ fn build_package(scratch: &Path, name: &str) -> Result<PublishedPackage> {
         name: name.to_string(),
         package: PackageMetadata {
             org: ORG.to_string(),
+            project: None,
             name: name.to_string(),
             description: Some(format!("fixture {name}")),
             vcs: Vcs::Git,
@@ -281,6 +282,7 @@ fn build_package(scratch: &Path, name: &str) -> Result<PublishedPackage> {
         },
         version: VersionMetadata {
             org: ORG.to_string(),
+            project: None,
             name: name.to_string(),
             version: VERSION.to_string(),
             sha256: packed.sha256,
@@ -293,6 +295,8 @@ fn build_package(scratch: &Path, name: &str) -> Result<PublishedPackage> {
             yanked: false,
             mirrors: Vec::new(),
             signatures: Vec::new(),
+            registry_received_at: None,
+            owner_id: None,
         },
         artifact,
     })

@@ -1,0 +1,25 @@
+name: Locked Cargo acquisition and installation
+on:
+  pull_request:
+    paths:
+      - src/bin/zed-cargo-vendor.rs
+      - scripts/check-cargo-vendor.py
+      - .github/workflows/cargo-vendor.yml
+      - Cargo.toml
+      - Cargo.lock
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: cargo build --locked --bin zed-cargo-vendor
+      - run: python3 scripts/check-cargo-vendor.py target/debug/zed-cargo-vendor

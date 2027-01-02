@@ -1,6 +1,13 @@
+#[path = "download_identity.rs"]
+mod download_identity;
+
+use crate::names::Named;
+use crate::native_artifact_source::is_other_registry;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use semver::{Version, VersionReq};
@@ -9,11 +16,13 @@ use zed_interfaces::binary_artifact::{
     BINARY_ARTIFACT_METADATA_SCHEMA_V1, BinaryArchiveFormatV1, BinaryArtifactMetadataV1,
     BinaryArtifactPublishMetaV1, BinarySourceProvenanceV1,
 };
+use zed_interfaces::lockfile::LockedPackage;
 use zed_interfaces::manifest::is_slug;
 use zed_interfaces::registry::{
     self, AuditLogResponse, ClaimOrgResponse, PackageMetadata, PublishMeta, PublishResponse,
     SearchResponse, VersionMetadata, YankResponse,
 };
+use zed_interfaces::signing::PublisherKeyV1;
 
 /// Hard ceiling on artifact download size (bytes); the registry-reported
 /// size is advisory and attacker-influencable, so a static cap backs it up.
@@ -62,8 +71,9 @@ fn validate_binary_route_identity(
     target: &str,
 ) -> Result<()> {
     ensure!(
-        is_slug(org) && is_slug(name),
-        "invalid binary registry package identity `{org}/{name}`"
+        crate::names::is_pair(org, name),
+        "invalid binary registry package identity `{package}`",
+        package = crate::names::join(org, name)
     );
     ensure!(
         !version.is_empty()
@@ -101,8 +111,21 @@ fn validate_binary_route_identity(
 /// registry (hermetic tests, `zed test-local`, air-gapped mirrors); anything
 /// else goes over HTTP to a `zed-api-server`.
 pub trait Registry {
+    /// The record for a version the lockfile already pins.
+    ///
+    /// A client that has a backup source answers from the lockfile itself when
+    /// the registry is down, so the backup only ever supplies bytes that match
+    /// the locked hash.
+    fn get_locked_version(&self, locked: &LockedPackage) -> Result<VersionMetadata> {
+        self.get_version(&locked.org, &locked.wire_name(), &locked.version)
+    }
     fn get_package(&self, org: &str, name: &str) -> Result<PackageMetadata>;
     fn get_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata>;
+    /// The keys that an org signs with, also those that have ended. Empty when
+    /// it has none, or when this kind of registry knows no keys.
+    fn signing_keys(&self, _org: &str) -> Result<Vec<PublisherKeyV1>> {
+        Ok(Vec::new())
+    }
     fn download(&self, version: &VersionMetadata, dest: &Path) -> Result<()>;
     fn publish(
         &self,
@@ -158,15 +181,87 @@ pub trait Registry {
     ) -> Result<AuditLogResponse>;
 }
 
-const LEGACY_PUBLIC_REGISTRY_URL: &str = "https://registry.zpkg.net";
-const CANONICAL_PUBLIC_REGISTRY_URL: &str = "https://zpkg.net";
+/// An upload or another request the registry did not satisfy.
+#[derive(Debug)]
+struct ArtifactRequestError {
+    message: String,
+    /// `None` when there was no answer at all.
+    status: Option<u16>,
+}
 
-fn canonical_registry_url(url: &str) -> &str {
-    if url.trim_end_matches('/') == LEGACY_PUBLIC_REGISTRY_URL {
-        CANONICAL_PUBLIC_REGISTRY_URL
+impl std::fmt::Display for ArtifactRequestError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ArtifactRequestError {}
+
+/// The HTTP status behind an error: `Some(None)` means no answer at all, and
+/// `None` means the error did not come from talking to the registry.
+fn registry_status(error: &anyhow::Error) -> Option<Option<u16>> {
+    error.chain().find_map(|cause| {
+        if let Some(error) = cause.downcast_ref::<ArtifactRequestError>() {
+            return Some(error.status);
+        }
+        match cause.downcast_ref::<zed_client::Error>()? {
+            zed_client::Error::Api { status, .. } => Some(Some(*status)),
+            zed_client::Error::Http(error) if error.is_decode() => None,
+            zed_client::Error::Http(error) => Some(error.status().map(|status| status.as_u16())),
+            _ => None,
+        }
+    })
+}
+
+/// The registry is down: no connection, or a gateway answered 502, 503 or 504.
+/// Only then may a backup source be used.
+pub fn is_outage(error: &anyhow::Error) -> bool {
+    matches!(registry_status(error), Some(None | Some(502..=504)))
+}
+
+/// The registry answered and the answer was no: not found, blocked, not
+/// allowed. No backup may overrule that.
+pub fn is_final_answer(error: &anyhow::Error) -> bool {
+    matches!(registry_status(error), Some(Some(status))
+        if (400..500).contains(&status) && !matches!(status, 408 | 429))
+}
+
+/// The registry looked at this package and will not have it. Publishing it
+/// elsewhere instead would only hide that. Being signed out (401) or sending
+/// more than one server takes (413) says nothing about the package.
+pub fn is_refusal(error: &anyhow::Error) -> bool {
+    matches!(registry_status(error), Some(Some(403 | 409 | 422)))
+}
+
+/// The website's address, which older defaults and lockfiles name as the
+/// registry. No registry answers there.
+pub const WEBSITE_URL: &str = "https://zpkg.net";
+const PUBLIC_REGISTRY_URL: &str = "https://registry.zpkg.net";
+
+pub fn canonical_registry_url(url: &str) -> &str {
+    if is_public_registry(url) {
+        PUBLIC_REGISTRY_URL
     } else {
         url
     }
+}
+
+/// Compares the parsed address, so another spelling of it, such as one that
+/// names port 443, does not count as another registry.
+pub fn is_public_registry(url: &str) -> bool {
+    reqwest::Url::parse(url.trim()).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.port_or_known_default() == Some(443)
+            && matches!(
+                url.host_str().map(|host| host.trim_end_matches('.')),
+                Some("zpkg.net" | "registry.zpkg.net")
+            )
+            && url.path().trim_matches('/').is_empty()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
 }
 
 pub fn registry_for(url: &str) -> Result<Box<dyn Registry>> {
@@ -183,19 +278,28 @@ pub fn registry_for(url: &str) -> Result<Box<dyn Registry>> {
 
 #[cfg(test)]
 #[test]
-fn legacy_public_registry_alias_uses_the_canonical_zpkg_edge() {
-    assert_eq!(
-        canonical_registry_url("https://registry.zpkg.net"),
-        "https://zpkg.net"
-    );
-    assert_eq!(
-        canonical_registry_url("https://registry.zpkg.net/"),
-        "https://zpkg.net"
-    );
-    assert_eq!(
-        canonical_registry_url("https://registry.example.test"),
-        "https://registry.example.test"
-    );
+fn the_website_stands_for_the_public_registry() {
+    for url in [
+        "https://zpkg.net",
+        "https://zpkg.net/",
+        "https://registry.zpkg.net",
+        "https://registry.zpkg.net/",
+        "https://zpkg.net:443",
+        "https://ZPKG.net./",
+        "https://registry.zpkg.net:443/",
+    ] {
+        assert_eq!(canonical_registry_url(url), "https://registry.zpkg.net");
+    }
+    for url in [
+        "https://registry.example.test",
+        "https://zpkg.net.example.test",
+        "https://zpkg.net:8443",
+        "https://zpkg.net/mirror",
+        "https://user@zpkg.net",
+        "http://zpkg.net",
+    ] {
+        assert_eq!(canonical_registry_url(url), url);
+    }
 }
 
 /// Pick the highest stable version satisfying `req`.
@@ -272,16 +376,20 @@ impl FileRegistry {
         version_path: &Path,
     ) -> Result<PublishResponse> {
         let org = &meta.manifest.package.org;
-        let name = &meta.manifest.package.name;
+        let name = &meta.manifest.package.wire_name();
         let version = &meta.manifest.package.version;
 
         let dest = self.artifact_file(&meta.sha256, meta.format);
         fs::create_dir_all(dest.parent().context("artifacts dir")?)?;
         fs::copy(artifact, &dest)?;
 
+        // A signature covers the time and the mirrors. Without one they are left
+        // out, so that the same package always gives the same files.
+        let signed = Some(meta).filter(|meta| !meta.signatures.is_empty());
         let vm = VersionMetadata {
             org: org.clone(),
-            name: name.clone(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             version: version.clone(),
             sha256: meta.sha256.clone(),
             size: meta.size,
@@ -289,17 +397,22 @@ impl FileRegistry {
             vcs_tag: meta.vcs_tag.clone(),
             vcs_commit: meta.vcs_commit.clone(),
             download_url: file_url_for_path(&dest)?,
-            published_at: "1970-01-01T00:00:00Z".to_string(),
+            published_at: signed
+                .and_then(|meta| meta.published_at.clone())
+                .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string()),
             yanked: false,
-            mirrors: Vec::new(),
-            signatures: Vec::new(),
+            mirrors: signed.map_or_else(Vec::new, |meta| meta.mirrors.clone()),
+            signatures: meta.signatures.clone(),
+            registry_received_at: None,
+            owner_id: None,
         };
         fs::create_dir_all(version_path.parent().context("versions dir")?)?;
         fs::write(version_path, serde_json::to_string_pretty(&vm)?)?;
 
         let mut pkg = self.get_package(org, name).unwrap_or(PackageMetadata {
             org: org.clone(),
-            name: name.clone(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             description: meta.manifest.package.description.clone(),
             vcs: meta.manifest.package.repository.vcs,
             repo_url: meta.manifest.package.repository.url.clone(),
@@ -325,7 +438,8 @@ impl FileRegistry {
 
         Ok(PublishResponse {
             org: org.clone(),
-            name: name.clone(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             version: version.clone(),
             sha256: meta.sha256.clone(),
         })
@@ -516,15 +630,22 @@ fn sync_registry_parent(_path: &Path) -> Result<()> {
 impl Registry for FileRegistry {
     fn get_package(&self, org: &str, name: &str) -> Result<PackageMetadata> {
         let path = self.package_json(org, name);
-        let text = fs::read_to_string(&path)
-            .with_context(|| format!("package {org}/{name} not found in file registry"))?;
+        let text = fs::read_to_string(&path).with_context(|| {
+            format!(
+                "package {package} not found in file registry",
+                package = crate::names::join(org, name)
+            )
+        })?;
         Ok(serde_json::from_str(&text)?)
     }
 
     fn get_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata> {
         let path = self.version_json(org, name, version);
         let text = fs::read_to_string(&path).with_context(|| {
-            format!("version {org}/{name}@{version} not found in file registry")
+            format!(
+                "version {package}@{version} not found in file registry",
+                package = crate::names::join(org, name)
+            )
         })?;
         Ok(serde_json::from_str(&text)?)
     }
@@ -544,7 +665,7 @@ impl Registry for FileRegistry {
         _token: Option<&str>,
     ) -> Result<PublishResponse> {
         let org = &meta.manifest.package.org;
-        let name = &meta.manifest.package.name;
+        let name = &meta.manifest.package.wire_name();
         let version = &meta.manifest.package.version;
         let vpath = self.version_json(org, name, version);
         self.publish_at(meta, artifact, &vpath)
@@ -562,8 +683,9 @@ impl Registry for FileRegistry {
         let path = self.binary_artifact_json(org, name, version, target, format);
         let text = fs::read_to_string(&path).with_context(|| {
             format!(
-                "binary artifact {org}/{name}@{version} for {target}/{} not found in file registry",
-                format.as_str()
+                "binary artifact {package}@{version} for {target}/{} not found in file registry",
+                format.as_str(),
+                package = crate::names::join(org, name)
             )
         })?;
         let metadata: BinaryArtifactMetadataV1 = serde_json::from_str(&text)?;
@@ -598,13 +720,13 @@ impl Registry for FileRegistry {
         let package = &meta.manifest.package;
         validate_binary_route_identity(
             &package.org,
-            &package.name,
+            &package.wire_name(),
             &package.version,
             &meta.platform.target,
         )?;
         let path = self.binary_artifact_json(
             &package.org,
-            &package.name,
+            &package.wire_name(),
             &package.version,
             &meta.platform.target,
             meta.format,
@@ -613,7 +735,7 @@ impl Registry for FileRegistry {
         let metadata = BinaryArtifactMetadataV1 {
             schema: BINARY_ARTIFACT_METADATA_SCHEMA_V1.to_owned(),
             org: package.org.clone(),
-            name: package.name.clone(),
+            name: package.wire_name().into_owned(),
             version: package.version.clone(),
             platform: meta.platform.clone(),
             format: meta.format,
@@ -658,14 +780,19 @@ impl Registry for FileRegistry {
         _token: Option<&str>,
     ) -> Result<YankResponse> {
         let vpath = self.version_json(org, name, version);
-        let text = fs::read_to_string(&vpath)
-            .with_context(|| format!("version {org}/{name}@{version} not found"))?;
+        let text = fs::read_to_string(&vpath).with_context(|| {
+            format!(
+                "version {package}@{version} not found",
+                package = crate::names::join(org, name)
+            )
+        })?;
         let mut vm: VersionMetadata = serde_json::from_str(&text)?;
         vm.yanked = yanked;
         fs::write(&vpath, serde_json::to_string_pretty(&vm)?)?;
         Ok(YankResponse {
             org: org.to_string(),
-            name: name.to_string(),
+            project: crate::names::levels(name).0,
+            name: crate::names::levels(name).1,
             version: version.to_string(),
             yanked,
         })
@@ -704,15 +831,15 @@ impl Registry for FileRegistry {
                         continue;
                     };
                     let haystack = format!(
-                        "{}/{} {}",
-                        meta.org,
-                        meta.name,
+                        "{} {}",
+                        meta.key(),
                         meta.description.as_deref().unwrap_or_default()
                     )
                     .to_lowercase();
                     if haystack.contains(&query_lower) {
                         items.push(zed_interfaces::registry::PackageSummary {
                             org: meta.org,
+                            project: meta.project,
                             name: meta.name,
                             description: meta.description,
                             latest: meta.latest,
@@ -738,12 +865,30 @@ fn same_url_origin(left: &reqwest::Url, right: &reqwest::Url) -> bool {
         && left.port_or_known_default() == right.port_or_known_default()
 }
 
-fn url_is_loopback(url: &reqwest::Url) -> bool {
-    matches!(url.host_str(), Some(host) if host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost"))
+/// Only `localhost` and loopback addresses. Some systems look up other names
+/// under `.localhost` in DNS.
+pub(crate) fn url_is_loopback(url: &reqwest::Url) -> bool {
+    matches!(url.host_str(), Some(host) if host.eq_ignore_ascii_case("localhost"))
         || url
             .host_str()
+            .map(|host| host.trim_matches(['[', ']']))
             .and_then(|host| host.parse::<std::net::IpAddr>().ok())
             .is_some_and(|address| address.is_loopback())
+}
+
+/// A client for this address. What goes to this machine must not pass through
+/// a proxy that the environment names.
+pub(crate) fn client_for(url: &reqwest::Url) -> reqwest::blocking::ClientBuilder {
+    let builder = reqwest::blocking::Client::builder()
+        .user_agent(concat!("zed-cli/", env!("CARGO_PKG_VERSION")))
+        // Authenticated API requests must never replay bearer headers
+        // or multipart bodies through a redirect.
+        .redirect(reqwest::redirect::Policy::none());
+    if url_is_loopback(url) {
+        builder.no_proxy()
+    } else {
+        builder
+    }
 }
 
 fn ensure_url_has_no_userinfo(url: &reqwest::Url) -> Result<()> {
@@ -767,6 +912,8 @@ pub struct HttpRegistry {
     // artifacts, audit reads, and the stricter 1 GiB download path.
     client: reqwest::blocking::Client,
     download_client: reqwest::blocking::Client,
+    /// The signing keys of each org that this client has asked about.
+    keys: Mutex<BTreeMap<String, Vec<PublisherKeyV1>>>,
 }
 
 impl HttpRegistry {
@@ -789,12 +936,8 @@ impl HttpRegistry {
         Ok(Self {
             base,
             shared,
-            client: reqwest::blocking::Client::builder()
-                .user_agent(concat!("zed-cli/", env!("CARGO_PKG_VERSION")))
-                // Authenticated API requests must never replay bearer headers
-                // or multipart bodies through a redirect.
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
+            client: client_for(&parsed).build()?,
+            keys: Mutex::default(),
             download_client: reqwest::blocking::Client::builder()
                 .user_agent(concat!("zed-cli/", env!("CARGO_PKG_VERSION")))
                 .redirect(reqwest::redirect::Policy::custom(move |attempt| {
@@ -834,9 +977,48 @@ impl HttpRegistry {
     fn shared_with_token(&self, token: Option<&str>) -> Result<zed_client::Client> {
         let client = zed_client::Client::new(self.base.clone()).map_err(anyhow::Error::new)?;
         Ok(match token {
-            Some(token) => client.with_token(token),
+            Some(token) => {
+                // Our own rule has decided, so the client's may not refuse.
+                self.ensure_token_may_travel()?;
+                client.with_insecure_transport(true).with_token(token)
+            }
             None => client,
         })
+    }
+
+    /// The signing keys enrolled for an organization. An error is not the same
+    /// as an organization without keys.
+    pub fn org_keys(&self, org: &str) -> Result<Vec<PublisherKeyV1>> {
+        let response = self
+            .client
+            .get(self.url(&registry::org_keys_path(org)))
+            .send()?;
+        let answer: registry::OrgKeysResponse = Self::check(response)?.json()?;
+        Ok(answer.keys)
+    }
+
+    fn unchecked_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata> {
+        let mut version = self
+            .shared
+            .get_version(org, name, version)
+            .map_err(anyhow::Error::new)?;
+        use_exact_name(&mut version.name);
+        check_same_package(&version, org, name)?;
+        Ok(version)
+    }
+
+    fn know_keys(&self, org: &str, keys: Vec<PublisherKeyV1>) {
+        if let Ok(mut known) = self.keys.lock() {
+            known.insert(org.to_owned(), keys);
+        }
+    }
+
+    /// Replace the signing keys of an organization.
+    pub fn set_org_keys(&self, org: &str, keys: Vec<PublisherKeyV1>, token: &str) -> Result<()> {
+        let request = self.client.put(self.url(&registry::org_keys_path(org)));
+        let request = self.authorize(request, token)?;
+        Self::check(request.json(&registry::OrgKeysRequest { keys }).send()?)?;
+        Ok(())
     }
 
     fn url(&self, path: &str) -> String {
@@ -853,17 +1035,36 @@ impl HttpRegistry {
         let mut limited = response.take(MAX_REGISTRY_ERROR_BYTES.saturating_add(1));
         limited.read_to_end(&mut body)?;
         let complete = body.len() as u64 <= MAX_REGISTRY_ERROR_BYTES;
-        if complete
+        let message = if complete
             && let Ok(err) = serde_json::from_slice::<zed_interfaces::registry::ApiError>(&body)
         {
-            Err(anyhow!(
-                "registry error ({status}): {}: {}",
-                err.code,
-                err.message
-            ))
+            format!("registry error ({status}): {}: {}", err.code, err.message)
         } else {
-            Err(anyhow!("registry error ({status})"))
+            format!("registry error ({status})")
+        };
+        Err(ArtifactRequestError {
+            message,
+            status: Some(status.as_u16()),
         }
+        .into())
+    }
+
+    fn authorize(
+        &self,
+        request: reqwest::blocking::RequestBuilder,
+        token: &str,
+    ) -> Result<reqwest::blocking::RequestBuilder> {
+        self.ensure_token_may_travel()?;
+        Ok(request.bearer_auth(token))
+    }
+
+    /// A token may only travel over https or stay on this machine.
+    fn ensure_token_may_travel(&self) -> Result<()> {
+        let base = reqwest::Url::parse(&self.base).context("registry URL is valid")?;
+        if base.scheme() != "https" && !url_is_loopback(&base) {
+            bail!("refusing to send a token to {base}: the registry address must use https");
+        }
+        Ok(())
     }
 
     /// The registry hands us a `download_url` (possibly a presigned S3/R2
@@ -914,17 +1115,41 @@ impl HttpRegistry {
     ) -> Result<()> {
         let url = self.artifact_download_url(raw_url, sha256)?;
         let display_url = redacted_url(&url);
-        let response = self.download_client.get(url).send().map_err(|error| {
-            anyhow!(
+        // The first request with a proof must never follow redirects. Replay
+        // the original GET without it through the existing redirect policy.
+        let result = match download_identity::proof(&url) {
+            Some(proof) => {
+                let first = self
+                    .client
+                    .get(url.clone())
+                    .header("x-zpkg-install", proof)
+                    .send();
+                match first {
+                    Ok(response) if response.status().is_redirection() => {
+                        self.download_client.get(url).send()
+                    }
+                    other => other,
+                }
+            }
+            None => self.download_client.get(url).send(),
+        };
+        let response = result.map_err(|error| ArtifactRequestError {
+            status: error.status().map(|status| status.as_u16()),
+            message: format!(
                 "artifact download request to {display_url} failed: {}",
                 error.without_url()
-            )
+            ),
         })?;
         let status = response.status();
-        ensure!(
-            status.is_success(),
-            "artifact download request to {display_url} failed with HTTP {status}"
-        );
+        if !status.is_success() {
+            return Err(ArtifactRequestError {
+                status: Some(status.as_u16()),
+                message: format!(
+                    "artifact download request to {display_url} failed with HTTP {status}"
+                ),
+            }
+            .into());
+        }
         fs::create_dir_all(dest.parent().context("dest has parent")?)?;
         // Bound what we write to disk: the declared size (when sane) plus
         // slack, backed by the global cap. Callers perform exact digest and
@@ -949,17 +1174,73 @@ impl HttpRegistry {
     }
 }
 
+/// The registry answers with the encoded name of another registry's package.
+fn use_exact_name(name: &mut String) {
+    if let Some(exact) = zed_interfaces::other_registry::decode_other_registry_name(name) {
+        *name = exact;
+    }
+}
+
+/// Some registries answer to several spellings of a name. A pin or a block on
+/// one of them must not miss the package, so take only the one asked for.
+fn check_same_package(answer: &impl Named, org: &str, name: &str) -> Result<()> {
+    if !answer.is(org, name) {
+        bail!(
+            "asked for `{}`, and the registry answered with `{}`; refusing it",
+            crate::names::join(org, name),
+            answer.key()
+        );
+    }
+    Ok(())
+}
+
 impl Registry for HttpRegistry {
     fn get_package(&self, org: &str, name: &str) -> Result<PackageMetadata> {
-        self.shared
+        let mut package = self
+            .shared
             .get_package(org, name)
-            .map_err(anyhow::Error::new)
+            .map_err(anyhow::Error::new)?;
+        use_exact_name(&mut package.name);
+        check_same_package(&package, org, name)?;
+        if !is_other_registry(org) {
+            self.know_keys(org, package.signing_keys.clone());
+        }
+        Ok(package)
+    }
+
+    /// Its hash is compared with the lockfile, so nobody has to vouch for it.
+    fn get_locked_version(&self, locked: &LockedPackage) -> Result<VersionMetadata> {
+        self.unchecked_version(&locked.org, &locked.wire_name(), &locked.version)
     }
 
     fn get_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata> {
-        self.shared
-            .get_version(org, name, version)
-            .map_err(anyhow::Error::new)
+        let version = self.unchecked_version(org, name, version)?;
+        crate::signature_check::check(&version, &self.signing_keys(org)?)?;
+        Ok(version)
+    }
+
+    fn signing_keys(&self, org: &str) -> Result<Vec<PublisherKeyV1>> {
+        if is_other_registry(org) {
+            return Ok(Vec::new());
+        }
+        let known = self
+            .keys
+            .lock()
+            .ok()
+            .and_then(|keys| keys.get(org).cloned());
+        if let Some(keys) = known {
+            return Ok(keys);
+        }
+        let keys = match self.org_keys(org) {
+            Ok(keys) => keys,
+            // A registry that has no keys at all does not know this address.
+            Err(error) if registry_status(&error) == Some(Some(404)) => Vec::new(),
+            Err(error) => {
+                return Err(error.context(format!("asking for the signing keys of {org}")));
+            }
+        };
+        self.know_keys(org, keys.clone());
+        Ok(keys)
     }
 
     fn download(&self, version: &VersionMetadata, dest: &Path) -> Result<()> {
@@ -980,12 +1261,12 @@ impl Registry for HttpRegistry {
             .client
             .put(self.url(&registry::version_path(
                 &manifest.org,
-                &manifest.name,
+                &manifest.wire_name(),
                 &manifest.version,
             )))
             .multipart(form);
         if let Some(token) = token {
-            request = request.bearer_auth(token);
+            request = self.authorize(request, token)?;
         }
         Ok(Self::check(request.send()?)?.json()?)
     }
@@ -1034,7 +1315,7 @@ impl Registry for HttpRegistry {
         let package = &meta.manifest.package;
         validate_binary_route_identity(
             &package.org,
-            &package.name,
+            &package.wire_name(),
             &package.version,
             &meta.platform.target,
         )?;
@@ -1045,14 +1326,14 @@ impl Registry for HttpRegistry {
             .client
             .put(self.url(&registry::binary_artifact_path(
                 &package.org,
-                &package.name,
+                &package.wire_name(),
                 &package.version,
                 &meta.platform.target,
                 meta.format,
             )))
             .multipart(form);
         if let Some(token) = token {
-            request = request.bearer_auth(token);
+            request = self.authorize(request, token)?;
         }
         let metadata: BinaryArtifactMetadataV1 = Self::check(request.send()?)?.json()?;
         metadata.validate()?;
@@ -1093,7 +1374,7 @@ impl Registry for HttpRegistry {
             request = request.query(&[("limit", limit.to_string())]);
         }
         if let Some(token) = token {
-            request = request.bearer_auth(token);
+            request = self.authorize(request, token)?;
         }
         Ok(Self::check(request.send()?)?.json()?)
     }
@@ -1106,6 +1387,89 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{HttpRegistry, Registry, file_registry_path, file_url_for_path};
+
+    #[test]
+    fn unreadable_signing_keys_are_an_error_and_not_an_empty_list() {
+        for (answer, readable) in [
+            ("HTTP/1.1 200 OK", Some(r#"{"keys":[]}"#)),
+            ("HTTP/1.1 200 OK", None),
+            ("HTTP/1.1 503 Service Unavailable", None),
+            ("HTTP/1.1 404 Not Found", None),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0_u8; 4096]).unwrap();
+                let body = readable.unwrap_or(r#"{"message":"later"}"#);
+                write!(
+                    stream,
+                    "{answer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            let registry = HttpRegistry::new(format!("http://{address}")).unwrap();
+            let keys = registry.org_keys("acme");
+            assert_eq!(keys.is_ok(), readable.is_some(), "{answer}: {keys:?}");
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_token_never_travels_in_the_clear() {
+        let token = "keep-me-secret";
+        // Reserved for documentation; nothing answers there.
+        let registry = HttpRegistry::new("http://192.0.2.1".into()).unwrap();
+        let package = serde_json::json!({
+            "org": "acme", "name": "kit", "version": "1.0.0",
+            "repository": {"vcs": "git", "url": "https://github.com/acme/kit"},
+        });
+        let meta = serde_json::from_value(serde_json::json!({
+            "manifest": {"package": package},
+            "sha256": "0".repeat(64), "size": 1, "vcs_tag": "v1.0.0",
+        }))
+        .unwrap();
+        let artifact = tempfile::NamedTempFile::new().unwrap();
+        for error in [
+            registry.audit_log("acme", None, Some(token)).unwrap_err(),
+            registry.claim_org("acme", Some(token)).unwrap_err(),
+            registry
+                .yank("acme", "kit", "1.0.0", true, Some(token))
+                .unwrap_err(),
+            registry
+                .set_org_keys("acme", Vec::new(), token)
+                .unwrap_err(),
+            registry
+                .publish(&meta, artifact.path(), Some(token))
+                .unwrap_err(),
+        ] {
+            let error = format!("{error:#}");
+            assert!(error.contains("must use https"), "{error}");
+            assert!(!error.contains(token), "{error}");
+        }
+
+        for (base, allowed) in [
+            ("http://registry.example.test", false),
+            ("http://localhost.example.test", false),
+            ("http://registry.localhost", false),
+            ("http://registry", false),
+            ("http://registry.internal", false),
+            ("http://10.0.0.1", false),
+            ("https://registry.example.test", true),
+            ("http://127.0.0.1:8080", true),
+            ("http://[::1]:8080", true),
+            ("http://localhost:8080", true),
+        ] {
+            let registry = HttpRegistry::new(base.into()).unwrap();
+            let request = registry.client.get(base);
+            assert_eq!(
+                registry.authorize(request, token).is_ok(),
+                allowed,
+                "{base}"
+            );
+        }
+    }
 
     #[test]
     fn remote_file_registry_authority_is_rejected() {
@@ -1153,7 +1517,7 @@ mod tests {
             assert!(
                 request
                     .to_ascii_lowercase()
-                    .contains("user-agent: zed-client-rust/0.1.0")
+                    .contains("user-agent: zed-client-rust/0.1.1")
             );
             write!(
                 stream,
@@ -1363,6 +1727,7 @@ tool = "bin/tool"
         let registry = HttpRegistry::new(format!("http://{object_address}")).unwrap();
         let metadata = zed_interfaces::registry::VersionMetadata {
             org: "acme".to_owned(),
+            project: None,
             name: "tool".to_owned(),
             version: "1.2.3".to_owned(),
             sha256: "a".repeat(64),
@@ -1375,6 +1740,8 @@ tool = "bin/tool"
             yanked: false,
             mirrors: Vec::new(),
             signatures: Vec::new(),
+            registry_received_at: None,
+            owner_id: None,
         };
         let output = tempfile::tempdir().unwrap().path().join("artifact.zip");
         let error = registry.download(&metadata, &output).unwrap_err();

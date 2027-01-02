@@ -71,7 +71,7 @@ jobs:
   browser:
     name: Generate and review in ${{ matrix.browser }}
     needs: integrity-portability
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false

@@ -209,6 +209,19 @@ type = "bool"
 default = "true"
 help = "Retry public R2 and GitHub when an HTTP registry is unreachable. Loopback and file:// registries stay hermetic."
 
+[flags.allow_unverified_github]
+env = "ZED_PKG_ALLOW_UNVERIFIED_GITHUB"
+aliases = ["allow-unverified-github"]
+type = "bool"
+default = "false"
+help = "While the registry is down, also accept unlocked packages with the version and hash GitHub reports."
+
+[flags.allow_project_code]
+env = "ZED_PKG_ALLOW_PROJECT_CODE"
+aliases = ["allow-project-code"]
+type = "bool"
+help = "Run the project's own hooks and conformance checker without asking; false never runs them."
+
 [flags.allow_ecosystem_mismatch]
 env = "ZED_PKG_ALLOW_ECOSYSTEM_MISMATCH"
 aliases = ["allow-ecosystem-mismatch"]
@@ -350,6 +363,40 @@ type = "bool"
 default = "false"
 help = "Read one password line from stdin."
 
+[flags.auth_scope]
+env = "ZED_PKG_AUTH_SCOPE"
+aliases = ["scope"]
+type = "string"
+default = "upload,yank"
+help = "What a token allowed in the browser may do."
+
+[flags.auth_days]
+env = "ZED_PKG_AUTH_DAYS"
+aliases = ["days"]
+type = "integer"
+default = "30"
+help = "Days until a token allowed in the browser ends."
+
+[flags.auth_site]
+env = "ZED_PKG_AUTH_SITE"
+aliases = ["site"]
+type = "string"
+help = "Website of the registry, for zed auth web."
+
+[flags.auth_no_browser]
+env = "ZED_PKG_AUTH_NO_BROWSER"
+aliases = ["no-browser"]
+type = "bool"
+default = "false"
+help = "Print the address and open no browser."
+
+[flags.auth_print_token]
+env = "ZED_PKG_AUTH_PRINT_TOKEN"
+aliases = ["print-token"]
+type = "bool"
+default = "false"
+help = "Print the token and save nothing."
+
 [flags.env_config]
 env = "ZED_PKG_ENV_CONFIG"
 aliases = ["config"]
@@ -413,6 +460,32 @@ help = "Remove a dependency."
 aliases = ["i"]
 help = "Install dependencies."
 
+[commands.install.flags.ecosystem]
+env = "ZED_PKG_INSTALL_ECOSYSTEM"
+aliases = ["ecosystem"]
+type = "string"
+help = "Use a locked npm, rust or go manifest, or select auto."
+
+[commands.install.flags.install_bin]
+env = "ZED_PKG_INSTALL_BIN"
+aliases = ["install-bin"]
+type = "string"
+help = "Build one trusted Rust or Go executable."
+
+[commands.install.flags.go_offline]
+env = "ZED_PKG_GO_OFFLINE"
+aliases = ["go-offline"]
+type = "bool"
+default = "false"
+help = "Use only verified cached Go archives."
+
+[commands.install.flags.npm]
+env = "ZED_PKG_NPM"
+aliases = ["npm"]
+type = "bool"
+default = "false"
+help = "Install the npm packages of package-lock.json without running scripts."
+
 [commands.install.flags.local_registry]
 env = "ZED_PKG_LOCAL_REGISTRY"
 aliases = ["local-registry"]
@@ -436,7 +509,7 @@ help = "Register or refresh a project directory containing .zpkg.toml."
 [commands.local.commands.register.flags.local_register_priority]
 env = "ZED_PKG_LOCAL_REGISTER_PRIORITY"
 aliases = ["priority"]
-type = "int"
+type = "integer"
 help = "Tie-breaking priority between checkouts of one package; higher wins."
 
 [commands.local.commands.register.flags.local_register_disabled]
@@ -508,14 +581,14 @@ help = "Discover and register every project beneath a directory."
 [commands.local.commands.scan.flags.local_scan_max_depth]
 env = "ZED_PKG_LOCAL_SCAN_MAX_DEPTH"
 aliases = ["max-depth"]
-type = "int"
+type = "integer"
 default = "6"
 help = "How deep to descend below the scanned root."
 
 [commands.local.commands.scan.flags.local_scan_priority]
 env = "ZED_PKG_LOCAL_SCAN_PRIORITY"
 aliases = ["priority"]
-type = "int"
+type = "integer"
 help = "Priority applied to every registration this scan creates."
 
 [commands.local.commands.scan.flags.local_scan_dry_run]
@@ -667,6 +740,16 @@ help = "Generate Bash or Zsh completion from the typed CLI model."
 
 [commands.build]
 help = "Run dependency build hooks."
+
+[commands.exec]
+help = "Execute an installed Rust or Go command in a trusted project."
+allow_unknown = true
+
+[commands.exec.flags.exec_ecosystem]
+env = "ZED_PKG_EXEC_ECOSYSTEM"
+aliases = ["ecosystem"]
+type = "string"
+help = "Disambiguate executable names with rust or go."
 
 [commands.run]
 help = "Run a dependency executable."
@@ -853,6 +936,50 @@ help = "Roundtrip-test a package."
 aliases = ["update"]
 help = "Update the zed binary."
 
+# Keep updater flags scoped to self-update: a top-level option would
+# accidentally alter security-sensitive command parsing for other commands.
+[commands.self-update.flags.check]
+env = "ZED_PKG_UPDATE_CHECK"
+type = "bool"
+default = "false"
+help = "Check for an available update without installing."
+
+[commands.self-update.flags.skip_checksum]
+env = "ZED_PKG_UPDATE_SKIP_CHECKSUM"
+type = "bool"
+default = "false"
+help = "Skip the release checksum verification only where the updater explicitly permits it."
+
+[commands.self-update.flags.non_interactive]
+env = "ZED_PKG_UPDATE_NON_INTERACTIVE"
+type = "bool"
+default = "false"
+help = "Do not prompt for interactive input."
+
+[commands.self-update.flags.yes]
+env = "ZED_PKG_UPDATE_YES"
+type = "bool"
+default = "false"
+help = "Explicitly confirm the update operation."
+
+[commands.self-update.flags.verify]
+env = "ZED_PKG_UPDATE_VERIFY"
+type = "bool"
+default = "false"
+help = "Request signature and checksum verification."
+
+[commands.self-update.flags.no_verify]
+env = "ZED_PKG_UPDATE_NO_VERIFY"
+type = "bool"
+default = "false"
+help = "Legacy updater option; must remain gated by the hardened updater, not enabled by the flags contract."
+
+[commands.self-update.flags.rollback]
+env = "ZED_PKG_UPDATE_ROLLBACK"
+type = "bool"
+default = "false"
+help = "Put back the version of zed that the last update replaced."
+
 [commands.self-update.flags.force]
 env = "ZED_PKG_UPDATE_FORCE"
 aliases = ["force"]
@@ -895,6 +1022,9 @@ help = "Rotate authentication tokens."
 
 [commands.auth.commands.token]
 help = "Print the current access token."
+
+[commands.auth.commands.web]
+help = "Get a token that you allow in the browser."
 
 [commands.auth.commands.import-token]
 help = "Save a legacy opaque registry token."
@@ -1062,3 +1192,42 @@ help = "Runtime environment key ZED_PKG_MAX_REGISTRY_BYTES."
 env = "ZED_PKG_MAX_UNPACKED_BYTES"
 type = "string"
 help = "Runtime environment key ZED_PKG_MAX_UNPACKED_BYTES."
+
+[commands.attolang]
+aliases = ["oreslang"]
+help = "AttoLang package import path interoperability."
+
+[commands.attolang.commands.deps]
+help = "Use verified version links in the Atto dependency folder."
+
+[commands.attolang.commands.vendor]
+help = "Copy verified dependencies into .zed/atto."
+
+[commands.attolang.commands.paths]
+help = "Export installed AttoLang import roots from .zed/paths.json."
+
+[commands.attolang.commands.paths.flags.json]
+env = "ZED_PKG_ATTOLANG_JSON"
+aliases = ["json"]
+type = "bool"
+default = "false"
+help = "Emit machine-readable ATTO_PATH projection."
+
+[commands.attolang.commands.foreign]
+help = "Print the environment in which other languages find the packages of .atto.foreign.toml."
+
+[commands.attolang.commands.foreign.flags.json]
+env = "ZED_PKG_ATTOLANG_JSON"
+aliases = ["json"]
+type = "bool"
+default = "false"
+help = "Emit a JSON object instead of shell commands."
+
+[commands.attolang.commands.layers]
+help = "Plan Atto built-in library sources from the v1 inventory."
+
+[commands.attolang.commands.layers.flags.profile]
+env = "ZED_PKG_ATTOLANG_PROFILE"
+aliases = ["profile"]
+type = "string"
+help = "Select core, alloc, std, actor, alloc+actor or std+actor."

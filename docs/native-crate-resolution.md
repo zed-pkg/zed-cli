@@ -1,0 +1,11 @@
+# Native crates.io resolution on Linux
+
+From a standalone Rust package, set `ZED_CARGO_RESOLVER=native` and run `zed add rust:itoa@1.0.18`. This explicitly chooses the public crates.io sparse index, independent of Cargo configuration. Unset the variable to use the regular Cargo resolver.
+
+The native profile accepts lowercase crate names, exact stable releases, and exact direct pins. For each new transitive dependency Zed chooses the highest compatible stable, non-yanked version on first encounter. It rechecks existing checksums against the index and keeps locked versions. The graph is limited to 128 crates and 32 levels. If a later requirement conflicts, the resolver retries new choices in descending order for up to 64 attempts per direct dependency. It keeps earlier pins fixed. The index cache is limited to 128 names and 32 MiB per edit.
+
+Different compatibility lines can coexist, including rand_core 0.5 and 0.6. Zed qualifies ambiguous package names with exact versions in Cargo.lock and merges features separately for each version. A requirement matching several selected versions is refused. Integrity and unsupported metadata errors stop resolution immediately. Use Cargo for general dependency solving, renamed dependencies, weak forwarding, implicit optional features or workspace features.
+
+The resolver unions feature requests for a shared version, including default features, local aliases, explicit `dep:name` activation and strong `child/feature` forwarding. Dependency edges can disable defaults. For example, `zed add rust:quote@1.0.40` forwards the proc-macro feature to proc-macro2. Cargo still handles compilation and target-specific feature isolation. Start with no dependencies or an exact matching v3/v4 lock in the supported layout. The embedded resolver refuses stale pins, yanked new versions, unsupported graphs and offline index requests. It never retries through Cargo. It preserves the project's manifest text around the edit and rewrites the lock in canonical package order.
+
+The index supplies SHA-256 pins over HTTPS. Acquisition and verification of archive bytes happen separately during installation or build. Cargo still compiles trusted project code. Workspaces, patches, target-specific dependencies and feature selection are outside this profile.

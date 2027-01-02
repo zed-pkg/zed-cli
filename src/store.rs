@@ -461,31 +461,53 @@ impl Store {
     }
 }
 
-/// Bind the digest to an anonymous, process-owned snapshot. Reopening the
-/// caller's path after verification would allow replacement or in-place writes
-/// to change the bytes that are ultimately published under the expected hash.
-fn snapshot_verified_archive(archive: &Path, expected_sha256: &str) -> Result<fs::File> {
-    let mut source = fs::File::open(archive)?;
-    let mut snapshot = tempfile::tempfile()?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let count = source.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        snapshot.write_all(&buffer[..count])?;
-        hasher.update(&buffer[..count]);
+/// Hash only bytes successfully written to the anonymous snapshot.
+struct ArchiveSnapshot {
+    file: fs::File,
+    digest: Sha256,
+}
+
+impl Write for ArchiveSnapshot {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.file.write(bytes)?;
+        self.digest.update(&bytes[..written]);
+        Ok(written)
     }
-    let actual = hex::encode(hasher.finalize());
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// Keep verification and extraction on the same private file. Bound the
+/// copy by the initial size so a growing input cannot fill the staging disk.
+fn snapshot_verified_archive(archive: &Path, expected_sha256: &str) -> Result<fs::File> {
+    let source = fs::File::open(archive)?;
+    let metadata = source.metadata()?;
+    if !metadata.is_file() {
+        bail!("expected a regular archive file: {}", archive.display());
+    }
+    let mut snapshot = ArchiveSnapshot {
+        file: tempfile::tempfile()?,
+        digest: Sha256::new(),
+    };
+    let size = metadata.len();
+    let copied = std::io::copy(&mut source.take(size.saturating_add(1)), &mut snapshot)?;
+    if copied != size {
+        bail!(
+            "archive size changed during verification: {}",
+            archive.display()
+        );
+    }
+    let actual = hex::encode(snapshot.digest.finalize());
     if actual != expected_sha256 {
         bail!(
             "artifact hash mismatch: expected {expected_sha256}, got {actual} ({})",
             archive.display()
         );
     }
-    snapshot.rewind()?;
-    Ok(snapshot)
+    snapshot.file.rewind()?;
+    Ok(snapshot.file)
 }
 
 /// Self-update extracts a release archive it just downloaded over TLS from
@@ -659,54 +681,7 @@ mod tests {
 
     use super::*;
 
-    fn write_snapshot_fixture(path: &Path, payload: &[u8], zip_format: bool) {
-        if zip_format {
-            let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
-            zip.start_file("pkg/source.atto", zip::write::SimpleFileOptions::default())
-                .unwrap();
-            zip.write_all(payload).unwrap();
-            zip.finish().unwrap();
-        } else {
-            let encoder = flate2::write::GzEncoder::new(
-                fs::File::create(path).unwrap(),
-                flate2::Compression::default(),
-            );
-            let mut tar = tar::Builder::new(encoder);
-            let mut header = tar::Header::new_gnu();
-            header.set_size(payload.len() as u64);
-            header.set_mode(0o644);
-            header.set_cksum();
-            tar.append_data(&mut header, "pkg/source.atto", payload)
-                .unwrap();
-            tar.into_inner().unwrap().finish().unwrap();
-        }
-    }
-
-    #[test]
-    fn verified_snapshot_survives_source_replacement_and_in_place_writes() {
-        for zip_format in [false, true] {
-            for replace_path in [false, true] {
-                let temp = tempfile::tempdir().unwrap();
-                let archive = temp.path().join("artifact");
-                let output = temp.path().join("output");
-                fs::create_dir(&output).unwrap();
-                write_snapshot_fixture(&archive, b"verified", zip_format);
-                let (digest, _) = crate::pack::sha256_file(&archive).unwrap();
-                let snapshot = snapshot_verified_archive(&archive, &digest).unwrap();
-                if replace_path {
-                    fs::remove_file(&archive).unwrap();
-                }
-                write_snapshot_fixture(&archive, b"tampered", zip_format);
-                assert_ne!(crate::pack::sha256_file(&archive).unwrap().0, digest);
-                extract_archive_from_file(snapshot, &archive, &output).unwrap();
-                assert_eq!(
-                    fs::read(output.join("pkg/source.atto")).unwrap(),
-                    b"verified"
-                );
-                assert!(snapshot_verified_archive(&archive, &digest).is_err());
-            }
-        }
-    }
+    mod snapshot;
 
     #[test]
     fn install_process_lock_blocks_without_polling_until_owner_release() {

@@ -15,6 +15,8 @@
 //! replacing Zed directory-derived keys with the native package identities from
 //! each dependency's `pubspec.yaml`. The hook is a no-op for every other
 //! adapter and is shared by normal and manifestless frozen installs.
+//!
+//! `.atto.lock` names the digest of the final `.zpkg.lock`, so it comes last.
 
 use std::path::Path;
 
@@ -42,9 +44,10 @@ impl std::error::Error for GitLockFinalizeError {}
 mod implementation;
 
 pub use implementation::{
-    InstallOutcome, InstallPermissions, WorkspaceInfo, build_cmd, build_publish_meta, cache_clean,
-    find, gc, login, org_audit, org_claim, run, split_key, store_prune, store_status, yank,
+    InstallOutcome, InstallPermissions, WorkspaceInfo, build_publish_meta, cache_clean, find, gc,
+    login, org_audit, org_claim, split_key, store_prune, store_status, yank,
 };
+pub(crate) use implementation::{build_cmd, declared_folders, edit_atto, run};
 
 pub(crate) use implementation::{
     detect_adapter, detect_native_manifest_target, detect_structure_target, detect_target,
@@ -237,7 +240,11 @@ fn warn_publish_ignore_sources(project: &Path, manifest: &Manifest) -> Result<()
 }
 
 fn with_pack_guard<T>(project: &Path, action: impl FnOnce() -> Result<T>) -> Result<T> {
-    let manifest = config::read_manifest(project)?;
+    let manifest = config::read_publish_manifest(project)?;
+    let namespaces = crate::atto_manifest::public_namespaces(project)?;
+    if !namespaces.is_empty() {
+        println!("public namespaces: {}", namespaces.join(", "));
+    }
     warn_publish_ignore_sources(project, &manifest)?;
     let manifest = crate::pack_guard::harden_manifest(manifest);
     let manifest = crate::pack_inputs::harden_manifest(manifest);
@@ -258,11 +265,14 @@ pub fn init(
     })
 }
 
-pub fn pack_cmd(project: &Path, out: Option<&Path>) -> Result<Vec<crate::pack::PackagedTarget>> {
+pub(crate) fn pack_cmd(
+    project: &Path,
+    out: Option<&Path>,
+) -> Result<Vec<crate::pack::PackagedTarget>> {
     with_pack_guard(project, || implementation::pack_cmd(project, out))
 }
 
-pub fn publish(
+pub(crate) fn publish(
     project: &Path,
     cfg: &Config,
     dry_run: bool,
@@ -274,7 +284,7 @@ pub fn publish(
     })
 }
 
-pub fn add(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
+pub(crate) fn add(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
     crate::project_lock::with_lock(project, "add Zed dependency", || {
         crate::git_submodules::preflight_gitmodules_metadata(project)?;
         crate::git_submodules::preflight_mutation(project)?;
@@ -283,7 +293,7 @@ pub fn add(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
     })
 }
 
-pub fn remove(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
+pub(crate) fn remove(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
     crate::project_lock::with_lock(project, "remove Zed dependency", || {
         crate::git_submodules::preflight_gitmodules_metadata(project)?;
         crate::git_submodules::preflight_mutation(project)?;
@@ -293,7 +303,7 @@ pub fn remove(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn install(
+pub(crate) fn install(
     project: &Path,
     cfg: &Config,
     frozen: bool,
@@ -320,7 +330,7 @@ pub fn install(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn install_with_permissions(
+pub(crate) fn install_with_permissions(
     project: &Path,
     cfg: &Config,
     frozen: bool,
@@ -338,13 +348,18 @@ pub fn install_with_permissions(
     crate::project_lock::with_lock(project, operation, || {
         crate::git_submodules::preflight_gitmodules_metadata(project)?;
         let git_lock = crate::git_submodules::prepare_install(project, frozen)?;
+        if implementation::RECEIPT_REQUIRED && !frozen {
+            anyhow::bail!("Atto receipt profile requires --frozen");
+        }
         let outcome = if frozen {
-            crate::install_graph::prefetch_with_mode(
-                project,
-                cfg,
-                true,
-                permissions.local_registry,
-            )?;
+            if !implementation::RECEIPT_REQUIRED {
+                crate::install_graph::prefetch_with_mode(
+                    project,
+                    cfg,
+                    true,
+                    permissions.local_registry,
+                )?;
+            }
             implementation::install_with_permissions(
                 project,
                 cfg,
@@ -373,6 +388,12 @@ pub fn install_with_permissions(
         crate::dart_wiring::rewrite_if_present(project)
             .context("finalizing Dart package-manager wiring")?;
         git_lock.finish(project).context(GitLockFinalizeError)?;
+        crate::atto_lock::refresh(project, frozen, &cfg.home).context("writing .atto.lock")?;
+        if !implementation::RECEIPT_REQUIRED {
+            crate::foreign::report(crate::foreign::refresh(project, &cfg.home, frozen)?)?;
+        } else {
+            crate::foreign::require_empty(project)?;
+        }
         Ok(outcome)
     })
 }
@@ -390,6 +411,9 @@ pub(crate) fn install_frozen_lock_only_with_permissions(
     crate::project_lock::with_lock(project, "restore manifestless frozen Zed graph", || {
         crate::git_submodules::preflight_gitmodules_metadata(project)?;
         let git_lock = crate::git_submodules::prepare_install(project, true)?;
+        if implementation::RECEIPT_REQUIRED {
+            anyhow::bail!("Atto receipt profile requires a project manifest");
+        }
         crate::install_graph::prefetch_with_mode(project, cfg, true, permissions.local_registry)?;
         let outcome = implementation::install_frozen_lock_only_with_permissions(
             project,
@@ -407,9 +431,13 @@ pub(crate) fn install_frozen_lock_only_with_permissions(
     })
 }
 
-pub fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Result<()> {
+pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Result<()> {
     crate::project_lock::with_lock(project, "uninstall Zed dependency graph", || {
-        implementation::uninstall(project, cfg, specs)
+        implementation::uninstall(project, cfg, specs)?;
+        if specs.is_empty() {
+            crate::foreign::remove(project)?;
+        }
+        crate::atto_lock::remove_uninstalled(project)
     })
 }
 

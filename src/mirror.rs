@@ -25,6 +25,8 @@
 //! requires a publisher signature, because there is no pin yet to check the
 //! answer against. See [`crate::publisher_keys`].
 
+use crate::names::Named;
+use crate::registry::url_is_loopback;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -198,7 +200,7 @@ impl MirrorClient {
             |document: &SignedVersionV1| {
                 document.validate().map_err(|error| anyhow!(error))?;
                 if document.payload.org != coord.org
-                    || document.payload.name != coord.name
+                    || document.payload.wire_name() != coord.name
                     || document.payload.version != coord.version
                 {
                     // A mirror answering with a *different* package's signed
@@ -223,10 +225,10 @@ impl MirrorClient {
             mirrors,
             |mirror| mirror.serves.index,
             |mirror| mirror.package_index_urls(org, name),
-            &format!("{org}/{name}"),
+            &crate::names::join(org, name),
             |document: &SignedIndexV1| {
                 document.validate().map_err(|error| anyhow!(error))?;
-                if document.payload.org != org || document.payload.name != name {
+                if !document.payload.is(org, name) {
                     bail!("signed index is for a different package");
                 }
                 Ok(())
@@ -514,14 +516,6 @@ fn local_path(url: &str) -> Option<std::path::PathBuf> {
     parsed.to_file_path().ok()
 }
 
-fn url_is_loopback(url: &reqwest::Url) -> bool {
-    matches!(url.host_str(), Some(host) if host.eq_ignore_ascii_case("localhost"))
-        || url
-            .host_str()
-            .and_then(|host| host.parse::<std::net::IpAddr>().ok())
-            .is_some_and(|address| address.is_loopback())
-}
-
 /// A mirror URL must be public and anonymous. Userinfo is rejected outright:
 /// a credential in a mirror URL is a credential in a lockfile, and lockfiles
 /// get committed.
@@ -593,7 +587,7 @@ mod tests {
     fn coord() -> MirrorCoordinateV1<'static> {
         MirrorCoordinateV1 {
             org: "acme",
-            name: "http-kit",
+            name: "http-kit".into(),
             version: "1.2.0",
             sha256: "aa".repeat(32).leak(),
             format: ArtifactFormat::TarGz,

@@ -24,6 +24,8 @@ use zed_interfaces::version::{self, VersionScheme};
 
 use crate::cli::{Adapter, InstallMode};
 use crate::config::{self, Config};
+use crate::local_registry::{self, LocalRegistryMode};
+use crate::names::Named;
 use crate::ops;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +90,6 @@ pub fn install(
     allow_no_manifest: bool,
     allow_ecosystem_mismatch: bool,
 ) -> Result<ops::InstallOutcome> {
-    let selection = select_project(requested_root);
     let permissions = ops::InstallPermissions {
         allow_build,
         allow_native_deps,
@@ -96,9 +97,44 @@ pub fn install(
         native_manager: native_manager.map(str::to_owned),
         local_registry: crate::local_registry::LocalRegistryMode::from_env()?,
     };
+    install_with_permissions(
+        requested_root,
+        cfg,
+        specs,
+        frozen,
+        mode,
+        adapter,
+        &permissions,
+        target,
+        allow_no_manifest,
+        allow_ecosystem_mismatch,
+    )
+}
+
+/// Preserve the complete explicit CLI installation policy across the legacy
+/// manifestless facade. Reconstructing it from the environment silently
+/// changes --local-registry=off/only back to auto.
+#[allow(clippy::too_many_arguments)]
+pub fn install_with_permissions(
+    requested_root: &Path,
+    cfg: &Config,
+    specs: &[String],
+    frozen: bool,
+    mode: InstallMode,
+    adapter: Adapter,
+    permissions: &ops::InstallPermissions,
+    target: Option<&str>,
+    allow_no_manifest: bool,
+    allow_ecosystem_mismatch: bool,
+) -> Result<ops::InstallOutcome> {
+    let selection = select_project(requested_root);
 
     if selection.has_manifest {
         if !specs.is_empty() {
+            crate::atto_manifest::refuse_edit(
+                &selection.root,
+                "add the package to [dependencies] and run `zed install`",
+            )?;
             bail!(
                 "package operands on `zed install` are only supported when no {MANIFEST_FILE} exists; use `zed add <org>/<name>[@requirement]` to persist a dependency in this project"
             );
@@ -109,7 +145,7 @@ pub fn install(
             frozen,
             mode,
             adapter,
-            &permissions,
+            permissions,
             target,
             allow_ecosystem_mismatch,
         );
@@ -139,7 +175,9 @@ pub fn install(
     let lock_only = matches!(&requested, RequestedDependencies::Locked(_));
     let dependencies = match requested {
         RequestedDependencies::Locked(dependencies) => dependencies,
-        RequestedDependencies::Specs(specs) => resolve_requested_specs(cfg, &specs)?,
+        RequestedDependencies::Specs(specs) => {
+            resolve_requested_specs(cfg, &specs, permissions.local_registry)?
+        }
     };
 
     let manifest = synthetic_manifest(&selection.root, dependencies);
@@ -147,30 +185,35 @@ pub fn install(
     eprintln!(
         "manifestless install: {MANIFEST_FILE} will not be created; the normal installer will write {LOCKFILE_FILE} and the inferred dependency outputs"
     );
-    config::with_manifest_override(&selection.root, manifest_text, || {
-        if lock_only {
-            ops::install_frozen_lock_only_with_permissions(
-                &selection.root,
-                cfg,
-                mode,
-                adapter,
-                &permissions,
-                inferred_target.as_deref(),
-                allow_ecosystem_mismatch,
-            )
-        } else {
-            ops::install_with_permissions(
-                &selection.root,
-                cfg,
-                frozen,
-                mode,
-                adapter,
-                &permissions,
-                inferred_target.as_deref(),
-                allow_ecosystem_mismatch,
-            )
-        }
-    })
+    config::with_manifest_override_for_local_mode(
+        &selection.root,
+        manifest_text,
+        permissions.local_registry,
+        || {
+            if lock_only {
+                ops::install_frozen_lock_only_with_permissions(
+                    &selection.root,
+                    cfg,
+                    mode,
+                    adapter,
+                    permissions,
+                    inferred_target.as_deref(),
+                    allow_ecosystem_mismatch,
+                )
+            } else {
+                ops::install_with_permissions(
+                    &selection.root,
+                    cfg,
+                    frozen,
+                    mode,
+                    adapter,
+                    permissions,
+                    inferred_target.as_deref(),
+                    allow_ecosystem_mismatch,
+                )
+            }
+        },
+    )
 }
 
 fn requested_dependencies(
@@ -216,8 +259,9 @@ fn parse_requested_specs(specs: &[String]) -> Result<BTreeMap<String, Option<Str
 fn resolve_requested_specs(
     cfg: &Config,
     specs: &BTreeMap<String, Option<String>>,
+    local_mode: LocalRegistryMode,
 ) -> Result<BTreeMap<String, String>> {
-    let registry = if specs.values().any(Option::is_none) {
+    let registry = if specs.values().any(Option::is_none) && !local_mode.requires_local() {
         Some(cfg.open_registry()?)
     } else {
         None
@@ -226,22 +270,19 @@ fn resolve_requested_specs(
     for (key, explicit) in specs {
         let requirement = match explicit {
             Some(requirement) => requirement.clone(),
+            None if local_mode.requires_local() => {
+                local_registry::requirement_for_unversioned_only(cfg, key)?
+            }
             None => {
-                let (org, name) = key
-                    .split_once('/')
-                    .expect("validated dependency key contains a slash");
+                let (org, name) = crate::names::parse(key)?;
                 let package = registry
                     .as_ref()
                     .expect("registry exists when an unversioned spec exists")
-                    .get_package(org, name)?;
+                    .get_package(org, &name)?;
                 let latest = package
                     .latest
                     .with_context(|| format!("{key} has no published versions"))?;
-                if version::parse_version(&latest).is_some() {
-                    format!("^{latest}")
-                } else {
-                    latest
-                }
+                crate::versions::requirement_for_latest(key, &latest)
             }
         };
         dependencies.insert(key.clone(), requirement);
@@ -250,29 +291,8 @@ fn resolve_requested_specs(
 }
 
 fn split_dependency_spec(spec: &str) -> Result<(String, Option<String>)> {
-    let trimmed = spec.trim();
-    if trimmed.is_empty() {
-        bail!("dependency spec cannot be empty");
-    }
-    let (key, requirement) = match trimmed.rsplit_once('@') {
-        Some((key, requirement)) if key.contains('/') => {
-            if requirement.trim().is_empty() {
-                bail!("empty requirement in package spec `{spec}`");
-            }
-            (key, Some(requirement.trim().to_string()))
-        }
-        _ => (trimmed, None),
-    };
-    let (org, name) = key
-        .split_once('/')
-        .filter(|(org, name)| !org.is_empty() && !name.is_empty())
-        .with_context(|| {
-            format!("invalid package spec `{spec}` (expected org/name[@requirement])")
-        })?;
-    if name.contains('/') {
-        bail!("invalid package spec `{spec}` (expected exactly org/name[@requirement])");
-    }
-    Ok((format!("{org}/{name}"), requirement))
+    let (key, requirement) = crate::names::parse_spec(spec)?;
+    Ok((key.to_string(), requirement.map(str::to_string)))
 }
 
 fn display_requirement(requirement: Option<&str>) -> &str {
@@ -294,12 +314,7 @@ fn dependencies_from_lock(project: &Path) -> Result<BTreeMap<String, String>> {
     Ok(lock
         .packages
         .iter()
-        .map(|package| {
-            (
-                format!("{}/{}", package.org, package.name),
-                package.version.clone(),
-            )
-        })
+        .map(|package| (package.key(), package.version.clone()))
         .collect())
 }
 
@@ -313,6 +328,7 @@ fn synthetic_manifest(project: &Path, dependencies: BTreeMap<String, String>) ->
     Manifest {
         package: PackageSection {
             org: "zed-manifestless".to_string(),
+            project: None,
             name: name.clone(),
             version: "0.0.0".to_string(),
             version_scheme: VersionScheme::Semver,
@@ -328,6 +344,7 @@ fn synthetic_manifest(project: &Path, dependencies: BTreeMap<String, String>) ->
             language: Default::default(),
             ecosystem: Default::default(),
             artifacts: Default::default(),
+            kind: None,
         },
         workspace: None,
         dependencies,
@@ -345,6 +362,7 @@ fn synthetic_manifest(project: &Path, dependencies: BTreeMap<String, String>) ->
         targets: Default::default(),
         signing: Default::default(),
         mirrors: Vec::new(),
+        tool_dependencies: BTreeMap::new(),
     }
 }
 
@@ -393,7 +411,7 @@ fn select_project(requested: &Path) -> ProjectSelection {
 fn manifest_ancestor(start: &Path) -> Option<PathBuf> {
     let mut current = Some(start);
     while let Some(dir) = current {
-        if dir.join(MANIFEST_FILE).is_file() {
+        if crate::atto_manifest::has_manifest(dir) {
             return Some(dir.to_path_buf());
         }
         current = dir.parent();

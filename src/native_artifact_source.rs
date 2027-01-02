@@ -23,6 +23,7 @@ pub enum NativeArtifactSource {
     Cran,
     Jsr,
     PackagistGithub,
+    TerraformModule,
 }
 
 pub fn audited_native_source(metadata: &VersionMetadata) -> Option<NativeArtifactSource> {
@@ -30,7 +31,20 @@ pub fn audited_native_source(metadata: &VersionMetadata) -> Option<NativeArtifac
     if !source_accepts_org(source, &metadata.org) {
         return None;
     }
-    return Some(source);
+    Some(source)
+}
+
+/// Whether an org name stands for another package registry. Nobody can publish
+/// under these names, so what they hold never counts as a zed package.
+pub fn is_other_registry(org: &str) -> bool {
+    zed_interfaces::other_registry::OTHER_REGISTRIES.contains(&org)
+}
+
+/// Whether the package comes from another registry. The name decides, not the
+/// download address: an unexpected address must not turn the package into one
+/// whose `.zpkg.toml` and hooks count.
+pub fn is_from_other_registry(metadata: &VersionMetadata) -> bool {
+    is_other_registry(&metadata.org) || audited_native_source(metadata).is_some()
 }
 
 fn source_accepts_org(source: NativeArtifactSource, org: &str) -> bool {
@@ -59,8 +73,9 @@ fn source_accepts_org(source: NativeArtifactSource, org: &str) -> bool {
         NativeArtifactSource::Cran => &["cran", "r", "r-project"],
         NativeArtifactSource::Jsr => &["jsr", "deno", "bun"],
         NativeArtifactSource::PackagistGithub => &["packagist", "composer", "php"],
+        NativeArtifactSource::TerraformModule => &["terraform", "terraform-registry"],
     };
-    return aliases.contains(&normalized.as_str());
+    aliases.contains(&normalized.as_str())
 }
 
 fn raw_authority_has_explicit_port(raw_url: &str) -> bool {
@@ -68,7 +83,7 @@ fn raw_authority_has_explicit_port(raw_url: &str) -> bool {
         return false;
     };
     let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
-    return authority.contains(':');
+    authority.contains(':')
 }
 
 pub fn audited_native_download_url(raw_url: &str) -> Option<NativeArtifactSource> {
@@ -123,8 +138,24 @@ pub fn audited_native_download_url(raw_url: &str) -> Option<NativeArtifactSource
         "codeload.github.com" if is_packagist_codeload_path(path) => {
             Some(NativeArtifactSource::PackagistGithub)
         }
+        "codeload.github.com" if is_terraform_codeload_path(path) => {
+            Some(NativeArtifactSource::TerraformModule)
+        }
         _ => None,
     }
+}
+
+fn is_terraform_codeload_path(path: &str) -> bool {
+    let segments = path
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    if segments.len() != 4 || segments[2] != "tar.gz" {
+        return false;
+    }
+    is_safe_github_component(segments[0])
+        && is_safe_github_component(segments[1])
+        && is_git_commit(segments[3])
 }
 
 fn is_packagist_codeload_path(path: &str) -> bool {
@@ -132,28 +163,28 @@ fn is_packagist_codeload_path(path: &str) -> bool {
         .split('/')
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>();
-    if segments.len() != 4 || segments[2] != "legacy.zip" {
+    if segments.len() != 4 || !matches!(segments[2], "zip" | "legacy.zip") {
         return false;
     }
-    return is_safe_github_component(segments[0])
+    is_safe_github_component(segments[0])
         && is_safe_github_component(segments[1])
-        && is_git_commit(segments[3]);
+        && is_git_commit(segments[3])
 }
 
 fn is_safe_github_component(value: &str) -> bool {
-    return !value.is_empty()
+    !value.is_empty()
         && value.len() <= 100
         && !value.contains("..")
         && value.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
-        });
+        })
 }
 
 fn is_git_commit(value: &str) -> bool {
-    return matches!(value.len(), 40 | 64)
+    (matches!(value.len(), 40 | 64)
         && value
             .chars()
-            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character));
+            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character)))
 }
 
 #[cfg(test)]
@@ -218,6 +249,24 @@ mod tests {
         for (url, expected) in cases {
             assert_eq!(audited_native_download_url(url), Some(expected), "{url}");
         }
+
+        let packagist_url = format!(
+            "https://codeload.github.com/acme/widget/zip/{}",
+            "a".repeat(40)
+        );
+        assert_eq!(
+            audited_native_download_url(&packagist_url),
+            Some(NativeArtifactSource::PackagistGithub),
+        );
+
+        let terraform_url = format!(
+            "https://codeload.github.com/acme/terraform-module/tar.gz/{}",
+            "b".repeat(40)
+        );
+        assert_eq!(
+            audited_native_download_url(&terraform_url),
+            Some(NativeArtifactSource::TerraformModule),
+        );
     }
 
     #[test]
@@ -238,6 +287,7 @@ mod tests {
             "https://cran.r-project.org/web/packages/jsonlite/DESCRIPTION",
             "https://codeload.github.com/acme/widget/legacy.zip/not-a-commit",
             "https://github.com/acme/widget/archive/refs/tags/v1.0.0.zip",
+            "https://codeload.github.com/acme/widget/tar.gz/not-a-commit",
         ] {
             assert_eq!(audited_native_download_url(url), None, "{url}");
         }
@@ -247,6 +297,7 @@ mod tests {
     fn metadata_ecosystem_must_match_the_audited_download_source() {
         let mut metadata = VersionMetadata {
             org: "npm".to_string(),
+            project: None,
             name: "demo".to_string(),
             version: "1.0.0".to_string(),
             sha256: "0".repeat(64),
@@ -259,6 +310,8 @@ mod tests {
             yanked: false,
             mirrors: Vec::new(),
             signatures: Vec::new(),
+            registry_received_at: None,
+            owner_id: None,
         };
         assert_eq!(
             audited_native_source(&metadata),
@@ -267,8 +320,10 @@ mod tests {
 
         metadata.org = "maven".to_string();
         assert_eq!(audited_native_source(&metadata), None);
+        assert!(is_from_other_registry(&metadata));
 
         metadata.org = "acme".to_string();
         assert_eq!(audited_native_source(&metadata), None);
+        assert!(!is_from_other_registry(&metadata));
     }
 }

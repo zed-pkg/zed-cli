@@ -336,6 +336,7 @@ pub(super) fn generated_consumer_manifest(project: &Path) -> Manifest {
     Manifest {
         package: PackageSection {
             org: GENERATED_ORG.to_string(),
+            project: None,
             name: name.clone(),
             version: GENERATED_VERSION.to_string(),
             version_scheme: VersionScheme::Semver,
@@ -349,6 +350,7 @@ pub(super) fn generated_consumer_manifest(project: &Path) -> Manifest {
             language: Default::default(),
             ecosystem: Default::default(),
             artifacts: Default::default(),
+            kind: None,
         },
         workspace: None,
         dependencies: BTreeMap::new(),
@@ -366,6 +368,7 @@ pub(super) fn generated_consumer_manifest(project: &Path) -> Manifest {
         targets: Default::default(),
         signing: Default::default(),
         mirrors: Vec::new(),
+        tool_dependencies: BTreeMap::new(),
     }
 }
 

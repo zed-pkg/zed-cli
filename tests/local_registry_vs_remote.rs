@@ -105,6 +105,7 @@ fn publish(registry: &Path, source: &Path, staging: &Path) {
     fs::create_dir_all(package_dir.join("versions")).unwrap();
     let version = VersionMetadata {
         org: manifest.package.org.clone(),
+        project: manifest.package.project.clone(),
         name: manifest.package.name.clone(),
         version: manifest.package.version.clone(),
         sha256: packed.sha256.clone(),
@@ -112,11 +113,13 @@ fn publish(registry: &Path, source: &Path, staging: &Path) {
         format: packed.format,
         vcs_tag: format!("v{}", manifest.package.version),
         vcs_commit: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
-        download_url: format!("file://{}", artifact.display()),
+        download_url: reqwest::Url::from_file_path(&artifact).unwrap().to_string(),
         published_at: "1970-01-01T00:00:00Z".to_string(),
         yanked: false,
         mirrors: Vec::new(),
         signatures: Vec::new(),
+        registry_received_at: None,
+        owner_id: None,
     };
     fs::write(
         package_dir
@@ -127,6 +130,7 @@ fn publish(registry: &Path, source: &Path, staging: &Path) {
     .unwrap();
     let metadata = PackageMetadata {
         org: manifest.package.org.clone(),
+        project: manifest.package.project.clone(),
         name: manifest.package.name.clone(),
         description: manifest.package.description.clone(),
         vcs: manifest.package.repository.vcs,
@@ -183,7 +187,9 @@ fn world(remote_version: &str, local_version: &str, requirement: &str) -> World 
         _temp: temp,
         root,
         home,
-        registry: format!("file://{}", registry_dir.display()),
+        registry: reqwest::Url::from_file_path(&registry_dir)
+            .unwrap()
+            .to_string(),
         registry_dir,
         checkout,
         app,
@@ -368,7 +374,9 @@ fn a_checkouts_own_dependencies_keep_resolving_remotely() {
         &[(&format!("{ORG}/{NAME}"), "^1")],
     );
 
-    let registry = format!("file://{}", registry_dir.display());
+    let registry = reqwest::Url::from_file_path(&registry_dir)
+        .unwrap()
+        .to_string();
     let env = BTreeMap::new();
     assert_ok(
         &zed(

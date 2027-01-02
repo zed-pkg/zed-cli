@@ -10,10 +10,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 use zed_interfaces::binary_artifact::{BINARY_ARCHIVE_ROOT, BINARY_DESCRIPTOR_PATH};
+use zed_interfaces::is_package_owner;
 use zed_interfaces::manifest::is_slug;
 use zed_lock::{LockClass, LockManager, LockRequest};
 
 use crate::binary_archive::{VerifiedBinaryArtifact, verify_binary_zip};
+use crate::names::Named;
 
 pub const HOST_LAYOUT_SCHEMA_V1: &str = "zpkg.host-layout/v1";
 const HOST_DOWNLOAD_ORIGIN_SCHEMA_V1: &str = "zpkg.host-download-origin/v1";
@@ -186,7 +188,7 @@ impl HostDownloadsLayout {
         let coordinate = HostPackageCoordinate::new(
             &verified.manifest.package.org,
             project,
-            &verified.manifest.package.name,
+            &verified.manifest.package.wire_name(),
             &verified.manifest.package.version,
         )?;
         let target = &verified.descriptor.platform.target;
@@ -293,7 +295,10 @@ impl HostDownloadsLayout {
 
 impl HostPackageCoordinate {
     pub fn new(org: &str, project: Option<&str>, package: &str, version: &str) -> Result<Self> {
-        ensure!(is_slug(org), "invalid host package organization '{org}'");
+        ensure!(
+            is_package_owner(org),
+            "invalid host package organization '{org}'"
+        );
         ensure!(is_slug(package), "invalid host package name '{package}'");
         if let Some(project) = project {
             ensure!(is_slug(project), "invalid host project name '{project}'");

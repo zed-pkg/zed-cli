@@ -47,7 +47,7 @@ concurrency:
 
 jobs:
   portability:
-    uses: zed-pkg/.github/.github/workflows/reusable-cli-portability.yml@8771248b035486c5787e8b7eb8e1222f650ce141
+    uses: zed-pkg/.github/.github/workflows/reusable-cli-portability.yml@ec9a8c3312f356278560bfd89608a9969e1db2ad
     with:
       language: rust
       working-directory: .

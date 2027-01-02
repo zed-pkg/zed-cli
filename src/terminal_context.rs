@@ -150,7 +150,10 @@ pub fn publish_process_environment() {
     let context = current();
     for (key, value) in context.environment() {
         // SAFETY: `main` calls this during startup, before workers are created.
-        unsafe { env::set_var(key, value) };
+        #[allow(unsafe_code)]
+        unsafe {
+            env::set_var(key, value)
+        };
     }
 }
 

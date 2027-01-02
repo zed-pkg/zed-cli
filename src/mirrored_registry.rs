@@ -28,7 +28,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use zed_interfaces::binary_artifact::{
     BinaryArchiveFormatV1, BinaryArtifactMetadataV1, BinaryArtifactPublishMetaV1,
 };
+use zed_interfaces::lockfile::LockedPackage;
 use zed_interfaces::mirror::{MirrorCoordinateV1, MirrorDescriptorV1};
+use zed_interfaces::package_wire_name;
 use zed_interfaces::registry::{
     AuditLogResponse, ClaimOrgResponse, PackageMetadata, PublishMeta, PublishResponse,
     SearchResponse, VersionMetadata, YankResponse,
@@ -36,8 +38,9 @@ use zed_interfaces::registry::{
 use zed_interfaces::signing::{PublisherKeyV1, SignedVersionV1};
 
 use crate::mirror::{MirrorClient, MirrorHit, merge_mirrors, registry_mirror};
+use crate::names::Named;
 use crate::publisher_keys::{self, TrustCache};
-use crate::registry::Registry;
+use crate::registry::{Registry, is_final_answer};
 
 /// How a request was actually served. Callers report this so a degraded
 /// install is visible in a build log rather than being discovered later.
@@ -81,22 +84,25 @@ impl TrustAnchors {
     }
 
     pub fn pin(&self, org: &str, name: &str) -> Option<&PublisherKeyV1> {
-        self.pins.get(&format!("{org}/{name}"))
+        self.pins.get(&crate::names::join(org, name))
     }
 
     pub fn mirrors_for(&self, org: &str, name: &str) -> &[MirrorDescriptorV1] {
         self.mirrors
-            .get(&format!("{org}/{name}"))
+            .get(&crate::names::join(org, name))
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
 
     pub fn minimum_sequence(&self, org: &str, name: &str) -> Option<u64> {
-        self.sequences.get(&format!("{org}/{name}")).copied()
+        self.sequences.get(&crate::names::join(org, name)).copied()
     }
 
     pub fn observe_sequence(&mut self, org: &str, name: &str, sequence: u64) {
-        let entry = self.sequences.entry(format!("{org}/{name}")).or_insert(0);
+        let entry = self
+            .sequences
+            .entry(crate::names::join(org, name))
+            .or_insert(0);
         *entry = (*entry).max(sequence);
     }
 }
@@ -178,6 +184,7 @@ impl MirrorContext {
 pub fn metadata_from_lock(locked: &zed_interfaces::lockfile::LockedPackage) -> VersionMetadata {
     VersionMetadata {
         org: locked.org.clone(),
+        project: locked.project.clone(),
         name: locked.name.clone(),
         version: locked.version.clone(),
         sha256: locked.sha256.clone(),
@@ -196,6 +203,8 @@ pub fn metadata_from_lock(locked: &zed_interfaces::lockfile::LockedPackage) -> V
         yanked: false,
         mirrors: locked.mirrors.clone(),
         signatures: Vec::new(),
+        registry_received_at: None,
+        owner_id: locked.owner_id.clone(),
     }
 }
 
@@ -290,23 +299,26 @@ impl MirroredRegistry {
         )
         .with_context(|| {
             format!(
-                "refusing mirror-served metadata for {org}/{name}@{}",
-                document.payload.version
+                "refusing mirror-served metadata for {package}@{}",
+                document.payload.version,
+                package = crate::names::join(org, name)
             )
         })?;
         let payload = &document.payload;
         self.note(Some(format!(
-            "{org}/{name}@{}: metadata verified against publisher key `{}`{}",
+            "{package}@{}: metadata verified against publisher key `{}`{}",
             payload.version,
             verified.key.key_id,
             if verified.was_pinned {
                 " (pinned in .zpkg.lock)"
             } else {
                 ""
-            }
+            },
+            package = crate::names::join(org, name)
         )));
         Ok(VersionMetadata {
             org: payload.org.clone(),
+            project: payload.project.clone(),
             name: payload.name.clone(),
             version: payload.version.clone(),
             sha256: payload.sha256.clone(),
@@ -323,6 +335,8 @@ impl MirroredRegistry {
             yanked: false,
             mirrors: payload.mirrors.clone(),
             signatures: document.signatures.clone(),
+            registry_received_at: None,
+            owner_id: None,
         })
     }
 }
@@ -341,7 +355,9 @@ impl Registry for MirroredRegistry {
                 }
                 Ok(metadata)
             }
-            Err(registry_error) if self.policy.allows_metadata() => {
+            Err(registry_error)
+                if self.policy.allows_metadata() && !is_final_answer(&registry_error) =>
+            {
                 let mirrors = self.mirrors_for(org, name, &[]);
                 let (document, hit) = self
                     .client
@@ -359,17 +375,26 @@ impl Registry for MirroredRegistry {
                     &trusted,
                     self.anchors.pin(org, name),
                 )
-                .with_context(|| format!("refusing mirror-served index for {org}/{name}"))?;
+                .with_context(|| {
+                    format!(
+                        "refusing mirror-served index for {package}",
+                        package = crate::names::join(org, name)
+                    )
+                })?;
                 if let Some(floor) = self.anchors.minimum_sequence(org, name)
                     && document.payload.sequence < floor
                 {
                     bail!(
-                        "mirror served index sequence {} for {org}/{name}, but this project has \
+                        "mirror served index sequence {} for {package}, but this project has \
                          already seen {floor}; refusing a rollback",
-                        document.payload.sequence
+                        document.payload.sequence,
+                        package = crate::names::join(org, name)
                     );
                 }
-                self.note(hit.fallback_note(&format!("{org}/{name} index")));
+                self.note(hit.fallback_note(&format!(
+                    "{package} index",
+                    package = crate::names::join(org, name)
+                )));
                 let versions = document
                     .payload
                     .versions
@@ -379,7 +404,8 @@ impl Registry for MirroredRegistry {
                     .collect::<Vec<_>>();
                 Ok(PackageMetadata {
                     org: org.to_owned(),
-                    name: name.to_owned(),
+                    project: crate::names::levels(name).0,
+                    name: crate::names::levels(name).1,
                     description: None,
                     vcs: zed_interfaces::vcs::Vcs::default(),
                     repo_url: String::new(),
@@ -398,7 +424,9 @@ impl Registry for MirroredRegistry {
     fn get_version(&self, org: &str, name: &str, version: &str) -> Result<VersionMetadata> {
         match self.inner.get_version(org, name, version) {
             Ok(metadata) => Ok(metadata),
-            Err(registry_error) if self.policy.allows_metadata() => {
+            Err(registry_error)
+                if self.policy.allows_metadata() && !is_final_answer(&registry_error) =>
+            {
                 let mirrors = self.mirrors_for(org, name, &[]);
                 // The coordinate is not fully known yet — the digest is what
                 // we are asking for — so only the coordinate-addressed mirror
@@ -406,7 +434,7 @@ impl Registry for MirroredRegistry {
                 // `version_metadata_urls` uses.
                 let coord = MirrorCoordinateV1 {
                     org,
-                    name,
+                    name: name.into(),
                     version,
                     sha256: "",
                     format: Default::default(),
@@ -418,26 +446,42 @@ impl Registry for MirroredRegistry {
                     .map_err(|mirror_error| {
                         anyhow!("{registry_error:#}\n\nfalling back to mirrors also failed:\n{mirror_error:#}")
                     })?;
-                self.note(hit.fallback_note(&format!("{org}/{name}@{version} metadata")));
+                self.note(hit.fallback_note(&format!(
+                    "{package}@{version} metadata",
+                    package = crate::names::join(org, name)
+                )));
                 self.verify_signed_version(&document, org, name)
             }
             Err(error) => Err(error),
         }
     }
 
+    fn signing_keys(&self, org: &str) -> Result<Vec<PublisherKeyV1>> {
+        self.inner.signing_keys(org)
+    }
+
+    fn get_locked_version(&self, locked: &LockedPackage) -> Result<VersionMetadata> {
+        match self.inner.get_locked_version(locked) {
+            Err(error) if self.policy.allows_metadata() && !is_final_answer(&error) => {
+                self.get_version(&locked.org, &locked.wire_name(), &locked.version)
+            }
+            answer => answer,
+        }
+    }
+
     fn download(&self, version: &VersionMetadata, dest: &Path) -> Result<()> {
         let registry_error = match self.inner.download(version, dest) {
             Ok(()) => return Ok(()),
-            Err(error) if self.policy.allows_artifacts() => error,
+            Err(error) if self.policy.allows_artifacts() && !is_final_answer(&error) => error,
             Err(error) => return Err(error),
         };
-        let mirrors = self.mirrors_for(&version.org, &version.name, &version.mirrors);
+        let mirrors = self.mirrors_for(&version.org, &version.wire_name(), &version.mirrors);
         if mirrors.is_empty() {
             return Err(registry_error);
         }
         let coord = MirrorCoordinateV1 {
             org: &version.org,
-            name: &version.name,
+            name: package_wire_name(version.project.as_deref(), &version.name),
             version: &version.version,
             sha256: &version.sha256,
             format: version.format,
@@ -451,10 +495,7 @@ impl Registry for MirroredRegistry {
                     "{registry_error:#}\n\nfalling back to mirrors also failed:\n{mirror_error:#}"
                 )
             })?;
-        self.note(hit.fallback_note(&format!(
-            "{}/{}@{}",
-            version.org, version.name, version.version
-        )));
+        self.note(hit.fallback_note(&format!("{}@{}", version.key(), version.version)));
         Ok(())
     }
 

@@ -189,11 +189,16 @@ fn an_invalid_package_identity_is_refused() {
 #[test]
 fn duplicate_paths_are_refused() {
     let fx = fixture();
-    fx.write_index(
-        r#"{"schema":"zed.local-registry.v1","entries":[
-             {"org":"acme","name":"widget","version":"1.0.0","path":"/tmp/widget"},
-             {"org":"acme","name":"other","version":"1.0.0","path":"/tmp/widget"}]}"#,
-    );
+    let path = if cfg!(windows) {
+        "C:/tmp/widget"
+    } else {
+        "/tmp/widget"
+    };
+    fx.write_index(&format!(
+        r#"{{"schema":"zed.local-registry.v1","entries":[
+             {{"org":"acme","name":"widget","version":"1.0.0","path":"{path}"}},
+             {{"org":"acme","name":"other","version":"1.0.0","path":"{path}"}}]}}"#
+    ));
     let output = fx.run(&["local", "list"]);
     assert!(!output.status.success());
     assert!(

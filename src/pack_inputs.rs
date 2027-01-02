@@ -147,6 +147,7 @@ struct ArtifactView {
     source: PathBuf,
     excludes: GlobSet,
     always: GlobSet,
+    atto: Option<crate::atto_pack::Filter>,
 }
 
 impl ArtifactView {
@@ -165,6 +166,7 @@ impl ArtifactView {
             .collect::<Vec<_>>();
 
         Ok(Self {
+            atto: crate::atto_pack::Filter::read(&source)?,
             label,
             source,
             excludes: glob_set(&excludes)?,
@@ -181,6 +183,7 @@ impl ArtifactView {
 
     fn includes_relative(&self, relative: &Path) -> bool {
         !relative.as_os_str().is_empty()
+            && self.atto.as_ref().is_none_or(|atto| atto.keeps(relative))
             && (self.always.is_match(relative) || !self.excludes.is_match(relative))
     }
 }

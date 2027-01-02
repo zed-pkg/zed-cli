@@ -81,6 +81,8 @@ fn normalize_boolean_environment() -> Result<()> {
         "ZED_PKG_NO_MIRRORS",
         "ZED_PKG_TRUST_MIRROR_METADATA",
         "ZED_PKG_SOURCE_FALLBACK",
+        "ZED_PKG_ALLOW_UNVERIFIED_GITHUB",
+        "ZED_PKG_ALLOW_PROJECT_CODE",
         "ZED_PKG_FROZEN",
         "ZED_PKG_ALLOW_BUILD",
     ] {
@@ -100,7 +102,10 @@ fn normalize_boolean_environment() -> Result<()> {
         if raw != normalized {
             // SAFETY: modular global dispatch runs at process startup before
             // worker threads, matching the existing graph/fetch boundary.
-            unsafe { env::set_var(key, normalized) };
+            #[allow(unsafe_code)]
+            unsafe {
+                env::set_var(key, normalized)
+            };
         }
     }
     Ok(())

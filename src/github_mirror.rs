@@ -13,6 +13,7 @@ use zed_interfaces::source::{
     github_release_sidecar_names, parse_github_identity,
 };
 
+use crate::names::Named;
 use crate::pack::PackResult;
 use crate::source_fallback::SourceFallbackConfig;
 
@@ -51,7 +52,7 @@ pub fn mirror_packed_release(
     ensure_remote_git_tag(&client, token, &identity, vcs_tag, vcs_commit)?;
     let release = ensure_release(&client, token, &identity, vcs_tag, vcs_commit)?;
     let org = manifest.package.org.as_str();
-    let name = manifest.package.name.as_str();
+    let name = &*manifest.package.wire_name();
     let version = manifest.package.version.as_str();
     let ext = packed.format.extension();
     let asset = github_release_asset_names(org, name, version, ext)
@@ -114,6 +115,7 @@ fn github_version_metadata(
 ) -> VersionMetadata {
     VersionMetadata {
         org: manifest.package.org.clone(),
+        project: manifest.package.project.clone(),
         name: manifest.package.name.clone(),
         version: manifest.package.version.clone(),
         sha256: packed.sha256.clone(),
@@ -126,6 +128,8 @@ fn github_version_metadata(
         yanked: false,
         mirrors: Vec::new(),
         signatures: Vec::new(),
+        registry_received_at: None,
+        owner_id: None,
     }
 }
 

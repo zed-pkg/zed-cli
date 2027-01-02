@@ -1,6 +1,6 @@
 # Zed as the default package manager for AttoLang — GA scorecard
 
-**Status:** proposed acceptance criteria, not a claim that AttoLang packaging or all backends are production-ready. Public language name: **AttoLang**, formerly Oreslang. Existing `.ores` source files, `.ores.pkg.toml` root manifests and compatibility CLI paths remain supported until a separately reviewed migration. Canonical Zed package state remains `.zpkg.toml` and `.zpkg.lock`.
+These proposed criteria describe what remains to qualify AttoLang packaging for general availability. Existing `.ores` source files, `.ores.pkg.toml` root manifests and compatibility CLI paths remain supported until a separately reviewed migration. Zed records its own graph in `.zpkg.toml` and `.zpkg.lock`. Atto package manifests declare member intent, and the compiler reads `.atto.lock`. Test both the project vendor directory and opted-in `ATTO_HOME/deps` links.
 
 ## End-to-end install contract
 
@@ -15,9 +15,9 @@ For a real published AttoLang library with at least one direct and one transitiv
 
 ## Toolchain and compatibility matrix
 
-At minimum test Java/GraalVM, LLVM, .NET NativeAOT, Wasm and Forge/Cranelift as separate lanes. Each lane distinguishes source syntax admission, compile success, native/guest execution, and signed artifact verification. A source-only conformance model is **not** compiler-backed guest proof.
+Run `atto-source.java` and `atto-source.graal` independently. Track JVM execution separately from GraalVM Native Image. Give LLVM, .NET NativeAOT, Wasm, Forge and Cranelift their own results. Each lane distinguishes source syntax admission, compile success, native/guest execution, and signed artifact verification. A source-only conformance model is **not** compiler-backed guest proof.
 
-AttoLang's canonical library sources should be byte-identical across backends. Compatibility tests cover the old `.ores` extension and `.ores.pkg.toml` semantics without adding an independent compiler resolver. Rust, TypeScript and Dart Zed interfaces must expose the same reviewed language/ecosystem identity.
+Pin `atto-common-source` and compare the selected library files by digest across backends. Check `core`, `alloc` and `std` separately and exercise the actor option where supported. Compatibility tests cover the old `.ores` extension and `.ores.pkg.toml` semantics without adding an independent compiler resolver. Rust, TypeScript and Dart Zed interfaces must expose the same reviewed language/ecosystem identity.
 
 ## Quality, correctness, and performance scorecard
 
@@ -28,7 +28,7 @@ AttoLang's canonical library sources should be byte-identical across backends. C
 - **Developer UX:** unambiguous diagnostics for hash mismatch, unsupported backend, missing compiler, lock mismatch, untrusted build hook, registry 429/5xx, and import-root resolution. Machine-readable JSON output retains stable error classes.
 - **Evidence:** exact PR head and source tree, binary/toolchain digests, nonempty executed steps, executed negative tests, host vs guest separation and independent review. Zero-step CI = `NOT_EXECUTED`.
 
-## Current implementation dependencies
+## Related work
 
 - Real read-only AttoLang package-path bridge: zed-cli **PR #543**.
 - Canonical language/ecosystem plus Oreslang compatibility alias: zed-interfaces **PR #183**, tracking issue **#182**.

@@ -14,6 +14,7 @@ use zed_interfaces::{
 };
 
 use crate::config::read_manifest;
+use crate::names::Named;
 use crate::pack::{self, PackagedTarget};
 use crate::store::require_sha256;
 
@@ -115,6 +116,10 @@ pub fn build_plan(
     let temporary_output = tempfile::tempdir().context("create OCI planning directory")?;
     let packages = pack::pack_all(project, &root_manifest, Some(temporary_output.path()))?;
     let selected = select_packaged_target(packages, target.as_deref())?;
+    selected
+        .manifest
+        .package
+        .require_two_levels("the OCI package format")?;
     let package = OciPackageIdentity {
         org: selected.manifest.package.org.clone(),
         name: selected.manifest.package.name.clone(),
@@ -313,13 +318,12 @@ fn load_and_validate_lock(project: &Path, manifest: &Manifest) -> Result<Option<
         .iter()
         .chain(manifest.build_dependencies.iter())
     {
-        let (org, name) = split_dependency_key(key)?;
-        let locked = lock.find(org, name).ok_or_else(|| {
+        let locked = lock.find_by_name(key).ok_or_else(|| {
             anyhow::anyhow!(
                 "frozen OCI plan requires `{key}` in {LOCKFILE_FILE}; run `zed install` to refresh the lock"
             )
         })?;
-        if !Requirement::parse(requirement).matches(&locked.version) {
+        if !crate::versions::satisfies(key, requirement, &locked.version) {
             bail!(
                 "frozen OCI plan rejected lock drift: `{key}` requires `{requirement}` but {LOCKFILE_FILE} pins `{}`",
                 locked.version
@@ -336,7 +340,7 @@ fn load_and_validate_lock(project: &Path, manifest: &Manifest) -> Result<Option<
 fn validate_locked_packages(lock: &Lockfile) -> Result<()> {
     let mut identities = BTreeSet::new();
     for package in &lock.packages {
-        let identity = format!("{}/{}", package.org, package.name);
+        let identity = package.key();
         if !identities.insert(identity.clone()) {
             bail!("{LOCKFILE_FILE} contains duplicate package `{identity}`");
         }
@@ -445,16 +449,6 @@ fn sha256_digest(bytes: &[u8]) -> Result<OciDigest> {
 fn sha256_digest_from_hex(hex_digest: &str) -> Result<OciDigest> {
     require_sha256(hex_digest)?;
     OciDigest::parse(format!("sha256:{hex_digest}")).map_err(|error| anyhow::anyhow!(error))
-}
-
-fn split_dependency_key(key: &str) -> Result<(&str, &str)> {
-    let Some((org, name)) = key.split_once('/') else {
-        bail!("invalid dependency key `{key}`; expected org/name");
-    };
-    if org.is_empty() || name.is_empty() || name.contains('/') {
-        bail!("invalid dependency key `{key}`; expected org/name");
-    }
-    Ok((org, name))
 }
 
 fn manifest_bytes_len(layers: &[OciLayer], kind: OciLayerKind) -> u64 {

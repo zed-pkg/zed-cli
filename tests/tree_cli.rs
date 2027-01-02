@@ -227,7 +227,7 @@ fn why_is_honest_when_nothing_depends_on_the_package() {
     let bad = zed(project.path(), &["why", "widget"]);
     assert!(!bad.status.success());
     assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("expected `org/name`"),
+        String::from_utf8_lossy(&bad.stderr).contains("`org/name`"),
         "{}",
         String::from_utf8_lossy(&bad.stderr)
     );

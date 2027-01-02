@@ -43,6 +43,7 @@ use zed_interfaces::version::Requirement;
 use zed_lock::{LockClass, LockManager, LockRequest};
 
 use crate::config::{Config, read_manifest};
+use crate::names::Named;
 
 /// Directory under `ZED_PKG_HOME` that holds the shared local-project index.
 pub const LOCAL_REGISTRY_DIR: &str = "local-registry";
@@ -227,9 +228,9 @@ fn default_true() -> bool {
 }
 
 impl LocalEntry {
-    /// `org/name` for this entry.
+    /// `org/name` or `@org.project.name` for this entry.
     pub fn key(&self) -> String {
-        format!("{}/{}", self.org, self.name)
+        crate::names::join(&self.org, &self.name)
     }
 
     /// Stable short handle derived from the canonical path. Convenient for
@@ -300,7 +301,7 @@ impl LocalIndex {
         let mut seen: BTreeMap<&str, ()> = BTreeMap::new();
         for entry in &self.entries {
             ensure!(
-                is_slug(&entry.org) && is_slug(&entry.name),
+                crate::names::is_pair(&entry.org, &entry.name),
                 "local registry entry `{}` has an invalid package identity `{}/{}`",
                 entry.path,
                 entry.org,
@@ -971,10 +972,11 @@ fn project_shares_volume(project: &Path, entry: &LocalEntry) -> bool {
         entry.volume.mount_point.as_deref(),
     ) {
         (Some(here), Some(there)) => here == there && project_volume.kind == entry.volume.kind,
-        _ => device_id_of(project)
+        (None, None) => device_id_of(project)
             .zip(device_id_of(&entry.path_buf()))
-            .map(|(here, there)| here == there)
-            .unwrap_or(false),
+            .is_some_and(|(here, there)| here == there),
+        // Only one side sits on an identified mount, so they can be separated.
+        (Some(_), None) | (None, Some(_)) => false,
     }
 }
 
@@ -1401,6 +1403,18 @@ pub fn select(
     })
 }
 
+/// Derive an exact requirement from a live local registration without any
+/// remote version lookup. Missing, unhealthy and ambiguous registrations fail
+/// closed before a generated manifest or lock can be committed.
+pub fn requirement_for_unversioned_only(cfg: &Config, key: &str) -> Result<String> {
+    let index = load(cfg).context("loading the sole permitted package authority")?;
+    let (selection, _skipped) = select_with(&index, key, |_| true)?;
+    let selection = selection.with_context(|| {
+        format!("--local-registry=only: no registered local project satisfies {key}; register one with `zed local register <path>`")
+    })?;
+    Ok(format!("={}", selection.manifest.package.version))
+}
+
 /// [`select`] against an arbitrary acceptance rule.
 ///
 /// The dependency solver accumulates several constraints on one package before
@@ -1521,7 +1535,7 @@ pub fn register(
         let now = epoch_seconds();
         let entry = LocalEntry {
             org: manifest.package.org.clone(),
-            name: manifest.package.name.clone(),
+            name: manifest.package.wire_name().into_owned(),
             version: manifest.package.version.clone(),
             path: path.clone(),
             priority: priority.unwrap_or_else(|| {
@@ -1597,15 +1611,12 @@ pub fn parse_selector(raw: &str) -> Result<Selector> {
     if raw.len() == 16 && raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Ok(Selector::Id(raw.to_ascii_lowercase()));
     }
-    if let Some((org, name)) = raw.split_once('/')
-        && is_slug(org)
-        && is_slug(name)
-    {
-        return Ok(Selector::Key(format!("{org}/{name}")));
+    if crate::names::split(raw).is_some() {
+        return Ok(Selector::Key(raw.to_string()));
     }
     bail!(
         "`{raw}` is neither an existing directory, a 16-character entry id, \
-         nor an `org/name` package key"
+         nor a package name like `@org.project.name`"
     )
 }
 
@@ -2239,7 +2250,10 @@ mod tests {
         // The mount point exists but nothing is mounted on it — what Linux
         // leaves behind after an unmount. The leftover directory is empty, so
         // there is no readable checkout to contradict the verdict.
+        #[cfg(unix)]
         let missing_checkout = mount.join("widget");
+        // Only Unix exposes the device ids that tell the two apart.
+        #[cfg(unix)]
         assert!(!volume_is_present(
             &VolumeInfo {
                 kind: VolumeKind::Removable,
@@ -2301,6 +2315,8 @@ mod tests {
         assert!(state.label().contains("not mounted"), "{}", state.label());
     }
 
+    // Host and container paths in this rule are Unix paths.
+    #[cfg(unix)]
     #[test]
     fn path_map_rewrites_both_directions_with_longest_prefix_wins() {
         let map = PathMap::parse("/host/codes=/work,/host/codes/vendor=/vendor").unwrap();
@@ -2329,6 +2345,8 @@ mod tests {
         );
     }
 
+    // Creating a symlink needs extra privileges on Windows.
+    #[cfg(unix)]
     #[test]
     fn path_map_rules_canonicalize_the_side_that_exists_here() {
         let temp = tempfile::tempdir().unwrap();
@@ -2358,6 +2376,8 @@ mod tests {
         assert!(PathMap::parse("").unwrap().is_empty());
     }
 
+    // Host and container paths in this rule are Unix paths.
+    #[cfg(unix)]
     #[test]
     fn a_host_shaped_index_is_read_and_written_through_the_path_map() {
         let temp = tempfile::tempdir().unwrap();
@@ -2394,6 +2414,8 @@ mod tests {
         assert!(health(&index.entries[0]).0.is_selectable());
     }
 
+    // Host and container paths in this rule are Unix paths.
+    #[cfg(unix)]
     #[test]
     fn a_host_shaped_index_without_a_map_simply_does_not_resolve_here() {
         let temp = tempfile::tempdir().unwrap();

@@ -23,13 +23,53 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// jj and Sapling repos are used colocated with git, so git commands answer
-/// for them; fossil and pijul are not yet verifiable (use
-/// `zed publish --skip-vcs-checks` until support lands).
+// In jj a normal checkout has an empty working-copy commit above the
+// revision to release. Snapshot once before testing emptiness. Never resolve a
+// tag through a bookmark, a change ID, a remote or a user-supplied revset.
+fn jj_clean(dir: &Path) -> Result<bool> {
+    let value = run(
+        dir,
+        "jj",
+        &[
+            "log",
+            "--no-graph",
+            "-r",
+            "@",
+            "-T",
+            "empty && parents.len() == 1 && !conflict && !parents.any(|p| p.conflict())",
+        ],
+    )?;
+    Ok(value == "true")
+}
+
+fn jj_tag_commit(dir: &Path, tag: &str) -> Result<Option<String>> {
+    let name = format!("exact:{tag}");
+    let value = run(
+        dir,
+        "jj",
+        &[
+            "tag",
+            "list",
+            "-T",
+            r#"if(!remote && normal_target, normal_target.commit_id() ++ "\n")"#,
+            "--",
+            &name,
+        ],
+    )?;
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if !matches!(value.len(), 40 | 64) || !value.bytes().all(|c| c.is_ascii_hexdigit()) {
+        bail!("expected a single immutable jj tag target");
+    }
+    Ok(Some(value))
+}
+
 pub fn ensure_clean(vcs: Vcs, dir: &Path) -> Result<()> {
     let dirty = match vcs {
+        Vcs::Jj => !jj_clean(dir)?,
         v if v.uses_git_tags() => !run(dir, "git", &["status", "--porcelain"])?.is_empty(),
-        Vcs::Hg => !run(dir, "hg", &["status", "-q"])?.is_empty(),
+        Vcs::Hg => !run(dir, "hg", &["status", "-mardu"])?.is_empty(),
         Vcs::Fossil => !run(dir, "fossil", &["changes"])?.is_empty(),
         Vcs::Pijul => bail!("pijul worktree checks are not supported yet; use --skip-vcs-checks"),
         other => bail!("worktree checks for {other} are not supported yet; use --skip-vcs-checks"),
@@ -53,14 +93,24 @@ fn hg_tag_commit(dir: &Path, tag: &str) -> Result<Option<String>> {
 
 /// Commit id the tag points at, if the tag exists.
 pub fn tag_commit(vcs: Vcs, dir: &Path, tag: &str) -> Result<Option<String>> {
+    if tag.is_empty() || tag.chars().any(char::is_control) {
+        bail!("a tag must be non-empty and contain no control characters");
+    }
     match vcs {
+        Vcs::Jj => jj_tag_commit(dir, tag),
         v if v.uses_git_tags() => {
+            run(
+                dir,
+                "git",
+                &["check-ref-format", &format!("refs/tags/{tag}")],
+            )?;
             let spec = format!("refs/tags/{tag}^{{commit}}");
             match run(dir, "git", &["rev-parse", "-q", "--verify", &spec]) {
                 Ok(commit) if !commit.is_empty() => Ok(Some(commit)),
                 _ => Ok(None),
             }
         }
+        Vcs::Hg if tag == "tip" => bail!("Mercurial tip is not a release tag"),
         Vcs::Hg => hg_tag_commit(dir, tag),
         Vcs::Fossil | Vcs::Pijul => {
             bail!("tag verification for {vcs} is not supported yet; use --skip-vcs-checks")
@@ -71,8 +121,26 @@ pub fn tag_commit(vcs: Vcs, dir: &Path, tag: &str) -> Result<Option<String>> {
 
 pub fn head_commit(vcs: Vcs, dir: &Path) -> Result<String> {
     match vcs {
+        Vcs::Jj => run(
+            dir,
+            "jj",
+            &[
+                "log",
+                "--no-graph",
+                "-r",
+                "@",
+                "-T",
+                r#"if(empty && parents.len() == 1 && !conflict, parents.map(|p| p.commit_id()).join(""), commit_id)"#,
+            ],
+        ),
         v if v.uses_git_tags() => run(dir, "git", &["rev-parse", "HEAD"]),
-        Vcs::Hg => run(dir, "hg", &["log", "-r", ".", "-T", "{node}"]),
+        Vcs::Hg => {
+            let value = run(dir, "hg", &["parents", "-T", "{node}\n"])?;
+            if value.lines().count() != 1 {
+                bail!("publish from one Mercurial parent");
+            }
+            Ok(value)
+        }
         Vcs::Fossil | Vcs::Pijul => {
             bail!("head lookup for {vcs} is not supported yet; use --skip-vcs-checks")
         }

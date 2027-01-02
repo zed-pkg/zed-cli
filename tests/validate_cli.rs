@@ -4,7 +4,7 @@ use std::process::{Command, Output};
 
 const VALID: &str = "tests/fixtures/validate/valid";
 const SUBMODULE: &str = "tests/fixtures/validate/git-submodule";
-const INTERFACE_REVISION: &str = "0c2ffa7be791a44c8aa2a69ab4b1ea87aab4729c";
+const INTERFACE_REVISION: &str = "f76ec6dc607bb16d517a444538bd848909211a5a";
 
 fn zed() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_zed"))
@@ -198,7 +198,12 @@ command = "printf 'post-pack\\n' >> lifecycle.log"
 
     let output = run(
         project.path(),
-        &["pack", "--out", output_dir.path().to_str().unwrap()],
+        &[
+            "--allow-project-code",
+            "pack",
+            "--out",
+            output_dir.path().to_str().unwrap(),
+        ],
     );
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
@@ -347,7 +352,7 @@ fn lock_version_slug_and_provenance_are_runtime_validated() {
             1,
         );
     fs::write(extension_slug.path().join(".zpkg.lock"), text).unwrap();
-    assert_failure_contains(extension_slug.path(), "non-canonical Git submodule package");
+    assert_failure_contains(extension_slug.path(), "invalid package spec `ACME/subtool`");
 }
 
 #[test]

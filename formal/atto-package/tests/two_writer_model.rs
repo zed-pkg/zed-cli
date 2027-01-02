@@ -63,7 +63,9 @@ fn successors(s: State) -> Vec<(Action, State)> {
                     staged(s, writer, Stage::Tampered),
                 ));
             }
-            Stage::Matching => out.push((Action::Verify(writer), staged(s, writer, Stage::Verified))),
+            Stage::Matching => {
+                out.push((Action::Verify(writer), staged(s, writer, Stage::Verified)))
+            }
             Stage::Tampered => out.push((
                 Action::Reject(writer),
                 State {

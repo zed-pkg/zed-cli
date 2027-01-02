@@ -154,6 +154,36 @@ pub struct Globals {
     )]
     pub source_fallback: bool,
 
+    /// While the registry is down, also accept packages that are not locked,
+    /// with the version and hash GitHub reports. Nobody has verified them.
+    #[arg(
+        long,
+        global = true,
+        env = "ZED_PKG_ALLOW_UNVERIFIED_GITHUB",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = clap::builder::BoolishValueParser::new(),
+        action = clap::ArgAction::Set
+    )]
+    pub allow_unverified_github: bool,
+
+    /// Run the project's own hooks and conformance checker without asking.
+    /// `--allow-project-code=false` never runs them. Without the flag, zed
+    /// asks once per project and again when that code changes, and stops if there is no terminal, as in CI.
+    #[arg(
+        long,
+        global = true,
+        env = "ZED_PKG_ALLOW_PROJECT_CODE",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        value_parser = clap::builder::BoolishValueParser::new(),
+        action = clap::ArgAction::Set
+    )]
+    pub allow_project_code: Option<bool>,
+
     /// `host=container` path rewrites applied to local registry entries,
     /// separated by commas. With `-v /Users/me/codes:/work`, pass
     /// `--local-path-map /Users/me/codes=/work` so one shared index serves both
@@ -329,7 +359,9 @@ pub enum EnvironmentExportManagerArg {
 pub enum Cmd {
     /// Validate package manifest and lock metadata without network or filesystem mutation
     Validate {
-        /// Package manifest to validate
+        /// Package manifest to validate. An Atto manifest, such as .atto.pkg.toml,
+        /// is checked together with the others in its folder, and so are they
+        /// when there is no .zpkg.toml
         #[arg(long, env = "ZED_PKG_VALIDATE_MANIFEST", default_value = ".zpkg.toml")]
         manifest: PathBuf,
         /// Package lockfile to validate when present
@@ -342,6 +374,12 @@ pub enum Cmd {
         #[arg(long, env = "ZED_PKG_VALIDATE_JSON")]
         json: bool,
     },
+    /// AttoLang (formerly Oreslang) package import path tools
+    #[command(name = "attolang", visible_alias = "oreslang")]
+    Attolang {
+        #[command(subcommand)]
+        cmd: AttolangCmd,
+    },
     /// Create a project directory and .zpkg.toml manifest (current directory by default)
     Init {
         /// Project directory to create or initialize. Relative paths are
@@ -353,7 +391,7 @@ pub enum Cmd {
         #[arg(long, env = "ZED_PKG_NAME")]
         name: Option<String>,
     },
-    /// Add a dependency (org/name[@semver-req]) and install it
+    /// Add a dependency (@org.project.name, com.example.project.name or org/name, then an optional @semver-req) and install it
     Add { spec: String },
     /// Inspect and exercise the fallback sources for this project's packages
     Mirror {
@@ -370,7 +408,20 @@ pub enum Cmd {
     /// Resolve and install dependencies into the selected project
     #[command(alias = "i")]
     Install {
-        /// Package specs (`org/name[@requirement]`). When no manifest exists,
+        /// Install the npm packages of package-lock.json into node_modules.
+        /// Always frozen. Never runs scripts.
+        #[arg(long, env = "ZED_PKG_NPM", conflicts_with_all = ["specs", "cli", "cli_target", "cli_install_mode", "install_mode", "adapter", "allow_build", "allow_native_deps", "allow_install_hooks", "native_manager", "target", "allow_no_manifest", "allow_ecosystem_mismatch", "local_registry"])]
+        npm: bool,
+        /// Locked manifest to consume. Auto requires one unambiguous ecosystem.
+        #[arg(long, env = "ZED_PKG_INSTALL_ECOSYSTEM", value_parser = ["auto", "npm", "rust", "go"], conflicts_with_all = ["npm", "specs", "cli", "cli_target", "cli_install_mode", "install_mode", "adapter", "allow_build", "allow_native_deps", "allow_install_hooks", "native_manager", "target", "allow_no_manifest", "allow_ecosystem_mismatch", "local_registry"])]
+        ecosystem: Option<String>,
+        /// Build a trusted Rust project binary or a pinned Go command.
+        #[arg(long, env = "ZED_PKG_INSTALL_BIN", requires = "ecosystem")]
+        install_bin: Option<String>,
+        /// Use only verified cached Go archives.
+        #[arg(long, env = "ZED_PKG_GO_OFFLINE", requires = "ecosystem")]
+        go_offline: bool,
+        /// Package specs (`@org.project.name`, `com.example.project.name` or `org/name`, then an optional `@requirement`). When no manifest exists,
         /// these become direct dependencies in a generated consumer manifest
         /// by default. A human-authored manifest is never edited here; use
         /// `zed add` to persist dependencies in an authored project.
@@ -392,7 +443,8 @@ pub enum Cmd {
             default_value = "copy"
         )]
         cli_install_mode: InstallMode,
-        /// Install exactly what .zpkg.lock pins; fail on any drift
+        /// Install exactly what .zpkg.lock pins (package-lock.json in an npm
+        /// project); fail on any drift
         #[arg(long, env = "ZED_PKG_FROZEN")]
         frozen: bool,
         #[arg(
@@ -477,7 +529,7 @@ pub enum Cmd {
     /// .zpkg.lock so `zed install --frozen` can restore them exactly.
     #[command(alias = "un")]
     Uninstall {
-        /// Packages to unmaterialize (`org/name`). Omit to uninstall all
+        /// Packages to unmaterialize (`@org.project.name`, `com.example.project.name` or `org/name`). Omit to uninstall all
         /// packages currently pinned by the lockfile.
         #[arg(value_name = "PACKAGE")]
         specs: Vec<String>,
@@ -514,6 +566,9 @@ pub enum Cmd {
     /// itself consent to execute package-author build code, like
     /// `install --allow-build`.
     Build {
+        /// Build one locked rust:BIN or go:MODULE/CMD into a fresh output directory.
+        #[arg(value_name = "NATIVE", conflicts_with_all = ["force", "allow_native_deps", "allow_install_hooks", "native_manager"])]
+        native: Option<String>,
         /// Rebuild even when the build cache already has an entry
         #[arg(long, env = "ZED_PKG_FORCE")]
         force: bool,
@@ -526,6 +581,16 @@ pub enum Cmd {
         /// Pin the graph-wide native package manager.
         #[arg(long, env = "ZED_PKG_NATIVE_MANAGER")]
         native_manager: Option<String>,
+    },
+    /// Execute an installed Rust or Go command in a trusted current directory.
+    Exec {
+        /// Resolve duplicate names by choosing rust or go.
+        #[arg(long, env = "ZED_PKG_EXEC_ECOSYSTEM", value_parser = ["rust", "go"])]
+        ecosystem: Option<String>,
+        /// A single executable name, without path separators.
+        name: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
     },
     /// Run an executable a dependency exposes via [bin] (hoisted into
     /// zed_modules/.bin) or any command, with zed_modules/.bin prepended to
@@ -565,7 +630,7 @@ pub enum Cmd {
     /// Explain why a package is installed: every path that reaches it
     /// (`npm explain`, `cargo tree --invert`)
     Why {
-        /// Package to explain (`org/name`)
+        /// Package to explain (`@org.project.name`, `com.example.project.name` or `org/name`)
         #[arg(value_name = "PACKAGE")]
         package: String,
         /// Emit deterministic machine-readable output
@@ -597,7 +662,7 @@ pub enum Cmd {
     /// Mark a published version as yanked: hidden from fresh resolution,
     /// still downloadable for existing lockfiles. --undo restores it.
     Yank {
-        /// org/name@version
+        /// @org.project.name@version, com.example.project.name@version or org/name@version
         spec: String,
         #[arg(long, env = "ZED_PKG_YANK_UNDO")]
         undo: bool,
@@ -710,6 +775,33 @@ pub enum Cmd {
     Cache {
         #[command(subcommand)]
         cmd: CacheCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AttolangCmd {
+    /// Use the exact installed Zed store entries through ATTO_HOME/deps
+    Deps,
+    /// Copy installed Atto libraries into .zed/atto for a portable build
+    Vendor,
+    /// Plan built-in library sources from a common-source v1 inventory
+    Layers {
+        inventory: PathBuf,
+        #[arg(long, env = "ZED_PKG_ATTOLANG_PROFILE", value_parser = ["core", "alloc", "std", "actor", "alloc+actor", "std+actor"])]
+        profile: String,
+    },
+    /// Export installed AttoLang package paths as ATTO_PATH (or JSON)
+    Paths {
+        /// Emit a machine-readable object containing env, paths, and value
+        #[arg(long, env = "ZED_PKG_ATTOLANG_JSON")]
+        json: bool,
+    },
+    /// Print the environment in which Python, Node.js, Java and Go find the
+    /// packages of .atto.foreign.toml
+    Foreign {
+        /// Emit a JSON object instead of shell commands
+        #[arg(long, env = "ZED_PKG_ATTOLANG_JSON")]
+        json: bool,
     },
 }
 
@@ -920,6 +1012,36 @@ pub enum AuthCmd {
     /// Revoke remote sessions when possible and always delete local tokens
     #[command(alias = "logout")]
     Signout,
+    /// Get a registry token that you allow in the browser, with a passkey or an
+    /// authenticator code. It lasts for some days and can only do what you allow
+    Web {
+        /// What the token may do: upload, yank, claim or read
+        #[arg(
+            long,
+            env = "ZED_PKG_AUTH_SCOPE",
+            value_delimiter = ',',
+            default_value = "upload,yank"
+        )]
+        scope: Vec<String>,
+        /// Days until the token ends, up to 365
+        #[arg(long, env = "ZED_PKG_AUTH_DAYS", default_value_t = 30)]
+        days: u32,
+        /// Only for this organization, instead of all of yours
+        #[arg(long, env = "ZED_PKG_ORG")]
+        org: Option<String>,
+        /// Name of the token in your list on the website
+        #[arg(long, env = "ZED_PKG_NAME")]
+        name: Option<String>,
+        /// Website of another registry, such as https://app.example.com
+        #[arg(long, env = "ZED_PKG_AUTH_SITE")]
+        site: Option<String>,
+        /// Only print the address, and open no browser
+        #[arg(long, env = "ZED_PKG_AUTH_NO_BROWSER")]
+        no_browser: bool,
+        /// Print the token to stdout and save nothing, to pipe it into a secret store
+        #[arg(long, env = "ZED_PKG_AUTH_PRINT_TOKEN")]
+        print_token: bool,
+    },
     /// Save a legacy opaque registry token
     ImportToken,
     /// Show the locally authenticated identity and token expiry
@@ -967,7 +1089,7 @@ pub enum MirrorCmd {
     /// exercised is a fallback that does not work, and the moment you find
     /// out is the moment you needed it.
     Check {
-        /// Check only this package (`org/name`)
+        /// Check only this package (`@org.project.name`, `com.example.project.name` or `org/name`)
         #[arg(long, value_name = "PACKAGE", env = "ZED_PKG_MIRROR_PACKAGE")]
         package: Option<String>,
         #[arg(
@@ -1014,14 +1136,14 @@ pub enum KeyCmd {
         #[arg(long, env = "ZED_PKG_ORG")]
         org: String,
     },
-    /// Print the public half of one key, ready to paste into `.zpkg.toml`
+    /// Print the public half of one key
     Show {
         #[arg(long, env = "ZED_PKG_ORG")]
         org: String,
         #[arg(long, value_name = "ID", env = "ZED_PKG_KEY_ID")]
         key_id: String,
     },
-    /// Upload the org's public key set to the registry
+    /// Register the public half. At zpkg.net an owner does it on the website
     Enroll {
         #[arg(long, env = "ZED_PKG_ORG")]
         org: String,
@@ -1491,6 +1613,7 @@ mod tests {
         .unwrap();
         match build.cmd {
             Cmd::Build {
+                native: _,
                 force,
                 allow_native_deps,
                 allow_install_hooks,
@@ -1578,10 +1701,13 @@ mod tests {
         "XDG_CONFIG_HOME",
     ];
 
-    // `.cli-flags.toml` is shared with environment export and the dedicated
-    // OCI publisher, so these audited entries intentionally are not clap
-    // arguments on the primary `zed` command tree.
-    const NON_CLAP_FLAG_ENVS: [&str; 24] = [
+    // `.cli-flags.toml` is shared with environment export and dedicated
+    // early-dispatched commands (OCI and the hardened self-update provider).
+    // These audited entries intentionally are not options on `Cli::command()`.
+    // In particular, do NOT add `--yes` or `--no-verify` to that typed
+    // parser simply to satisfy this assertion: doing so could silently
+    // change update confirmation or checksum-verification policy.
+    const NON_CLAP_FLAG_ENVS: [&str; 29] = [
         "CLASSPATH",
         "COMSPEC",
         "IN_NIX_SHELL",
@@ -1606,6 +1732,13 @@ mod tests {
         "ZED_PKG_OCI_PUSH_JSON",
         "ZED_PKG_OCI_REGISTRY_CONFIG",
         "ZED_PKG_OCI_USERNAME",
+        // These are flags on the early-dispatched self-update provider:
+        // `oci_command::dispatch` routes directly to `ores-clis-core`.
+        "ZED_PKG_UPDATE_NON_INTERACTIVE",
+        "ZED_PKG_UPDATE_NO_VERIFY",
+        "ZED_PKG_UPDATE_ROLLBACK",
+        "ZED_PKG_UPDATE_VERIFY",
+        "ZED_PKG_UPDATE_YES",
     ];
 
     fn is_registered_env(env: &str) -> bool {
@@ -1641,6 +1774,53 @@ mod tests {
         for sub in cmd.get_subcommands() {
             collect_flag_envs(sub, envs);
         }
+    }
+
+    #[test]
+    fn updater_external_flag_scope_is_explicit_and_conflicting_options_fail() {
+        // The public help/completion tree exposes the early-dispatched
+        // updater, while the typed Cli parser does not own these options.
+        // This is a deliberate security boundary, not a stale flag map.
+        let public = crate::completion::root_command();
+        let updater = public
+            .find_subcommand("self-update")
+            .expect("self-update public command");
+        let typed = Cli::command();
+        let typed_updater = typed
+            .find_subcommand("self-update")
+            .expect("legacy typed self-update command");
+
+        for (flag, env) in [
+            ("non-interactive", "ZED_PKG_UPDATE_NON_INTERACTIVE"),
+            ("yes", "ZED_PKG_UPDATE_YES"),
+            ("verify", "ZED_PKG_UPDATE_VERIFY"),
+            ("no-verify", "ZED_PKG_UPDATE_NO_VERIFY"),
+            ("rollback", "ZED_PKG_UPDATE_ROLLBACK"),
+        ] {
+            assert!(
+                updater
+                    .get_arguments()
+                    .any(|arg| arg.get_long() == Some(flag)),
+                "missing early-dispatched updater flag: {flag}"
+            );
+            assert!(
+                !typed_updater
+                    .get_arguments()
+                    .any(|arg| arg.get_long() == Some(flag)),
+                "{flag} must remain owned by the hardened external updater"
+            );
+            assert!(
+                NON_CLAP_FLAG_ENVS.contains(&env),
+                "untracked early-dispatched updater flag: {env}"
+            );
+        }
+
+        assert!(
+            crate::completion::root_command()
+                .try_get_matches_from(["zed", "self-update", "--verify", "--no-verify"])
+                .is_err(),
+            "mutually exclusive update verification options must be rejected"
+        );
     }
 
     /// `.cli-flags.toml` is the declarative flags-2-env registry

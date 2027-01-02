@@ -33,6 +33,7 @@ use crate::cli::{Adapter, ContainerRuntime, InstallMode, R2gRegistryMode};
 use crate::config::{Config, read_manifest, write_manifest};
 use crate::interactive;
 use crate::local_registry::LocalRegistryMode;
+use crate::names::Named;
 use crate::ops::{InstallPermissions, build_publish_meta, install_with_permissions};
 use crate::pack;
 use crate::registry::registry_for;
@@ -113,7 +114,7 @@ fn prepare_registry_target(
 }
 
 pub fn run(project: &Path, cfg: &Config, opts: &R2gOptions) -> Result<()> {
-    let manifest = read_manifest(project)?;
+    let manifest = crate::config::read_publish_manifest(project)?;
     let full = manifest.full_name();
 
     // 1. A throwaway UUID-v4 workspace under the user's home directory
@@ -124,7 +125,7 @@ pub fn run(project: &Path, cfg: &Config, opts: &R2gOptions) -> Result<()> {
     let workspace = root.join(format!(
         "{}-{}-{}",
         manifest.package.org,
-        manifest.package.name,
+        manifest.package.wire_name(),
         Uuid::new_v4()
     ));
     let registry_dir = workspace.join("registry");
@@ -168,19 +169,19 @@ pub fn run(project: &Path, cfg: &Config, opts: &R2gOptions) -> Result<()> {
     let registry = registry_for(&registry_target.url)?;
     let identity = &meta.manifest.package;
     let already_published =
-        match registry.get_version(&identity.org, &identity.name, &identity.version) {
+        match registry.get_version(&identity.org, &identity.wire_name(), &identity.version) {
             Ok(existing) if existing.sha256 == meta.sha256 => {
                 println!(
-                    "r2g: already published {}/{}@{} with identical sha256; reusing it",
-                    identity.org, identity.name, identity.version
+                    "r2g: already published {}@{} with identical sha256; reusing it",
+                    identity.key(),
+                    identity.version
                 );
                 true
             }
             Ok(existing) => {
                 bail!(
-                    "{}/{}@{} already exists with sha256 {}; refusing to replace it with {}",
-                    identity.org,
-                    identity.name,
+                    "{}@{} already exists with sha256 {}; refusing to replace it with {}",
+                    identity.key(),
                     identity.version,
                     existing.sha256,
                     meta.sha256
@@ -203,6 +204,7 @@ pub fn run(project: &Path, cfg: &Config, opts: &R2gOptions) -> Result<()> {
         workspace: None,
         package: PackageSection {
             org: "zed-local".to_string(),
+            project: None,
             name: "consumer".to_string(),
             version: "0.0.0".to_string(),
             version_scheme: VersionScheme::Semver,
@@ -218,6 +220,7 @@ pub fn run(project: &Path, cfg: &Config, opts: &R2gOptions) -> Result<()> {
             language: Default::default(),
             ecosystem: Default::default(),
             artifacts: Default::default(),
+            kind: None,
         },
         dependencies,
         build_dependencies: BTreeMap::new(),
@@ -234,6 +237,7 @@ pub fn run(project: &Path, cfg: &Config, opts: &R2gOptions) -> Result<()> {
         targets: Default::default(),
         signing: Default::default(),
         mirrors: Vec::new(),
+        tool_dependencies: BTreeMap::new(),
     };
     interactive::confirm(
         cfg.interactive,
@@ -310,7 +314,7 @@ pub fn run(project: &Path, cfg: &Config, opts: &R2gOptions) -> Result<()> {
     let target = consumer_dir
         .join(modules_dir)
         .join(&manifest.package.org)
-        .join(&manifest.package.name);
+        .join(&*manifest.package.wire_name());
     if !target.join(MANIFEST_FILE).exists() {
         bail!("installed package is missing {MANIFEST_FILE}; artifact is broken");
     }
@@ -378,14 +382,25 @@ fn snapshot_configured_file_registry(configured_registry: &str, destination: &Pa
         return Ok(());
     };
     let source = PathBuf::from(source);
-    if !source.exists() {
-        return Ok(());
-    }
-    if !source.is_dir() {
-        bail!(
-            "configured file registry {} is not a directory",
-            source.display()
-        );
+    match fs::metadata(&source) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            bail!(
+                "configured file registry {} is not a directory",
+                source.display()
+            );
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            bail!(
+                "configured file registry {} does not exist",
+                source.display()
+            );
+        }
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("checking configured file registry {}", source.display())
+            });
+        }
     }
 
     let source = fs::canonicalize(&source)
@@ -475,7 +490,7 @@ fn run_on_host(consumer_dir: &Path, target: &Path, smoke: Option<&str>) -> Resul
     match smoke {
         Some(command) => {
             println!("r2g: running smoke_test: {command}");
-            let status = Command::new("sh")
+            let status = crate::child_env::without_zed_secrets(&mut Command::new("sh"))
                 .arg("-c")
                 .arg(command)
                 .current_dir(consumer_dir)
@@ -516,7 +531,7 @@ fn run_in_container(
         &consumer_host,
         modules_dir,
         &manifest.package.org,
-        &manifest.package.name,
+        &manifest.package.wire_name(),
         smoke,
     );
 
@@ -716,6 +731,24 @@ mod tests {
             b"changed only in snapshot",
         )?;
         assert_eq!(fs::read(package)?, br#"{"latest":"1.0.0"}"#);
+        Ok(())
+    }
+
+    #[test]
+    fn configured_file_registry_rejects_missing_path() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("missing-registry");
+        let destination = temp.path().join("workspace/registry");
+
+        let error = snapshot_configured_file_registry(
+            &format!("file://{}", source.display()),
+            &destination,
+        )
+        .expect_err("missing configured file registry must fail closed");
+
+        assert!(error.to_string().contains("configured file registry"));
+        assert!(error.to_string().contains("does not exist"));
+        assert!(!destination.exists());
         Ok(())
     }
 

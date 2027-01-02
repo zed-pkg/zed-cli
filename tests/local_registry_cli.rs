@@ -64,7 +64,7 @@ fn project(dir: &Path, org: &str, name: &str, version: &str, dependencies: &[(&s
 fn empty_registry(root: &Path) -> String {
     let dir = root.join("empty-registry");
     fs::create_dir_all(&dir).unwrap();
-    format!("file://{}", dir.display())
+    reqwest::Url::from_file_path(dir).unwrap().to_string()
 }
 
 struct Fixture {
@@ -94,6 +94,71 @@ impl Fixture {
     fn run(&self, cwd: &Path, args: &[&str]) -> Output {
         zed(cwd, &self.home, &self.registry, args)
     }
+}
+
+#[test]
+fn bare_local_only_installs_registered_source_without_remote_latest_lookup() {
+    let fx = fixture();
+    let library = fx.root.join("bare-source");
+    project(&library, "acme", "widget", "1.2.0", &[]);
+    assert_ok(
+        &fx.run(&fx.root, &["local", "register", "bare-source"]),
+        "register",
+    );
+    let root = fx.root.join("bare-consumer");
+    fs::create_dir_all(&root).unwrap();
+    let result = fx.run(
+        &root,
+        &["install", "acme/widget", "--local-registry", "only"],
+    );
+    assert_ok(&result, "bare local-only generated install");
+    let manifest = fs::read_to_string(root.join(".zpkg.toml")).unwrap();
+    assert!(manifest.contains("=1.2.0"), "{manifest}");
+    assert!(root.join(".zed/pkg/acme/widget").exists());
+}
+
+#[test]
+fn bare_local_only_ephemeral_install_stays_offline() {
+    let fx = fixture();
+    let library = fx.root.join("bare-ephemeral-source");
+    project(&library, "acme", "widget", "1.2.0", &[]);
+    assert_ok(
+        &fx.run(&fx.root, &["local", "register", "bare-ephemeral-source"]),
+        "register",
+    );
+    let root = fx.root.join("bare-ephemeral-consumer");
+    fs::create_dir_all(&root).unwrap();
+    let result = fx.run(
+        &root,
+        &[
+            "install",
+            "acme/widget",
+            "--local-registry",
+            "only",
+            "--do-not-write-new-manifest",
+        ],
+    );
+    assert_ok(&result, "bare ephemeral local-only install");
+    assert!(!root.join(".zpkg.toml").exists());
+    assert!(root.join("zed_modules/acme/widget").exists());
+}
+
+#[test]
+fn bare_local_only_missing_registration_fails_without_mutating_project() {
+    let fx = fixture();
+    let root = fx.root.join("bare-missing-consumer");
+    fs::create_dir_all(&root).unwrap();
+    let result = fx.run(
+        &root,
+        &["install", "acme/widget", "--local-registry", "only"],
+    );
+    assert!(!result.status.success(), "{}", stdout(&result));
+    let error = stderr(&result);
+    assert!(error.contains("--local-registry=only"), "{error}");
+    assert!(error.contains("acme/widget"), "{error}");
+    assert!(!root.join(".zpkg.toml").exists());
+    assert!(!root.join(".zpkg.lock").exists());
+    assert!(!root.join("zed_modules").exists());
 }
 
 #[test]
@@ -333,6 +398,60 @@ fn local_registry_only_names_the_dependency_it_cannot_satisfy() {
     let rendered = stderr(&output);
     assert!(rendered.contains("--local-registry=only"), "{rendered}");
     assert!(rendered.contains("acme/widget"), "{rendered}");
+}
+
+#[test]
+fn ephemeral_install_with_local_registry_off_cannot_consume_registered_source() {
+    let fx = fixture();
+    let library = fx.root.join("library");
+    project(&library, "acme", "widget", "1.2.0", &[]);
+    assert_ok(
+        &fx.run(&fx.root, &["local", "register", "library"]),
+        "register the dependency",
+    );
+
+    let app = fx.root.join("ephemeral-off");
+    fs::create_dir_all(&app).unwrap();
+    let result = fx.run(
+        &app,
+        &[
+            "install",
+            "acme/widget@^1",
+            "--do-not-write-new-manifest",
+            "--local-registry",
+            "off",
+        ],
+    );
+    assert!(
+        !result.status.success(),
+        "off must refuse the registered source and fail against an empty registry; stdout: {}",
+        stdout(&result)
+    );
+    assert!(!app.join(".zpkg.toml").exists());
+    assert!(!app.join("zed_modules/acme/widget").exists());
+}
+
+#[test]
+fn ephemeral_install_with_local_registry_only_never_falls_back_to_remote() {
+    let fx = fixture();
+    let app = fx.root.join("ephemeral-only");
+    fs::create_dir_all(&app).unwrap();
+    let result = fx.run(
+        &app,
+        &[
+            "install",
+            "acme/widget@^1",
+            "--do-not-write-new-manifest",
+            "--local-registry",
+            "only",
+        ],
+    );
+    assert!(!result.status.success(), "{}", stdout(&result));
+    let rendered = stderr(&result);
+    assert!(rendered.contains("--local-registry=only"), "{rendered}");
+    assert!(rendered.contains("acme/widget"), "{rendered}");
+    assert!(!app.join(".zpkg.toml").exists());
+    assert!(!app.join("zed_modules/acme/widget").exists());
 }
 
 #[test]

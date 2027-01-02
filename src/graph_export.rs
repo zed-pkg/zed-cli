@@ -422,6 +422,8 @@ fn normalize_boolean_environment() -> Result<()> {
         "ZED_PKG_NO_MIRRORS",
         "ZED_PKG_TRUST_MIRROR_METADATA",
         "ZED_PKG_SOURCE_FALLBACK",
+        "ZED_PKG_ALLOW_UNVERIFIED_GITHUB",
+        "ZED_PKG_ALLOW_PROJECT_CODE",
         "ZED_PKG_GRAPH_METADATA_JSON",
         "ZED_PKG_GRAPH_PRETTY",
         "ZED_PKG_GRAPH_RUNTIME_ONLY",
@@ -443,7 +445,10 @@ fn normalize_boolean_environment() -> Result<()> {
         if raw != normalized {
             // SAFETY: modular graph dispatch runs at process startup before
             // worker threads, matching the existing fetch/develop boundary.
-            unsafe { env::set_var(key, normalized) };
+            #[allow(unsafe_code)]
+            unsafe {
+                env::set_var(key, normalized)
+            };
         }
     }
     Ok(())
@@ -471,12 +476,7 @@ mod tests {
     #[test]
     fn route_detects_graph_and_help_without_stealing_existing_commands() {
         assert_eq!(
-            route(&os_argv(&[
-                "zed",
-                "graph",
-                "package",
-                "acme/pkg@1.0.0"
-            ])),
+            route(&os_argv(&["zed", "graph", "package", "acme/pkg@1.0.0"])),
             Route::Graph
         );
         assert_eq!(
