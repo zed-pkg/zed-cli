@@ -1,10 +1,11 @@
 //! What a `package-lock.json` puts where on this computer.
+use super::overrides::Overrides;
 use super::platform::Platform;
 use super::project::{Project, folder_manifest, member_name, same_requirements};
 use super::range::parse_version;
 use super::tree::{
-    Edge, Kind, Packages, Slot, bundled, child, container, edge_start, edges, follow, is_folder,
-    lookup, satisfied,
+    Edge, Kind, Packages, Slot, bundled, child, container, edge_start, follow, is_folder, lookup,
+    satisfied,
 };
 use super::valid_name;
 use anyhow::{Context, Result, ensure};
@@ -155,8 +156,14 @@ struct Step<'a> {
     found: Option<(&'a str, &'a str)>,
 }
 
-fn steps<'a>(packages: &'a Packages, slot: &'a str, item: &Value) -> Result<Vec<Step<'a>>> {
-    edges(item, is_folder(slot))
+fn steps<'a>(
+    overrides: &Overrides,
+    packages: &'a Packages,
+    slot: &'a str,
+    item: &Value,
+) -> Result<Vec<Step<'a>>> {
+    overrides
+        .edges(item, is_folder(slot))
         .with_context(|| format!("`{slot}` in the lock"))?
         .into_iter()
         .map(|edge| {
@@ -210,16 +217,13 @@ impl Plan {
         for slot in packages.keys() {
             Slot::parse(slot)?;
         }
+        let overrides = Overrides::from_root(&project.root)?;
         let all = packages
             .iter()
             .filter(|(_, item)| item.get("link").is_none())
-            .map(|(slot, item)| Ok((slot.as_str(), steps(packages, slot, item)?)))
+            .map(|(slot, item)| Ok((slot.as_str(), steps(&overrides, packages, slot, item)?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
         let unusable = unusable(packages, &all, platform);
-        // npm trusts the lock over the requirements when the project overrides
-        // versions, and so does zed.
-        let overridden = project.root.get("overrides").is_some();
-
         let mut queue: VecDeque<&str> = project
             .folders()
             .filter_map(|(folder, _)| packages.get_key_value(folder))
@@ -255,7 +259,7 @@ impl Plan {
                     continue;
                 }
                 let item = &packages[to];
-                if !peer && !overridden {
+                if !peer || overrides.contains(name) {
                     // Requirements inside packages may be in a form that only
                     // older npm versions could read.
                     let fits = satisfied(&step.edge, item, at != to);

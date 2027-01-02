@@ -210,7 +210,7 @@ fn requirements_outside_the_registry_are_refused() {
     }
     assert!(
         solve(
-            json!({"dependencies": {"a": "1"}, "overrides": {}}),
+            json!({"dependencies": {"a": "1"}, "overrides": {"a":"file:../a"}}),
             Vec::new()
         )
         .is_err()
@@ -230,4 +230,92 @@ fn workspace_commands_survive_lock_replay() {
         json!({"run-demo":"run.js"})
     );
     assert!(folder_entry("", &json!({})).get("bin").is_none());
+}
+
+#[test]
+fn root_overrides_apply_before_placement_and_leave_declared_specs_in_the_lock() {
+    let packages = solve(
+        json!({
+            "dependencies":{"a":"1","b":"1"},
+            "overrides":{"@scope/shared":{".":"^2.0.0"}}
+        }),
+        vec![
+            ("a", "1.0.0", json!({"dependencies":{"@scope/shared":"1"}})),
+            (
+                "b",
+                "1.0.0",
+                json!({"optionalDependencies":{"@scope/shared":"3"}}),
+            ),
+            ("@scope/shared", "1.0.0", json!({})),
+            ("@scope/shared", "2.2.0", json!({})),
+            ("@scope/shared", "3.0.0", json!({})),
+        ],
+    )
+    .unwrap();
+    assert_eq!(packages["node_modules/@scope/shared"]["version"], "2.2.0");
+    assert_eq!(
+        packages["node_modules/a"]["dependencies"]["@scope/shared"],
+        "1"
+    );
+    assert_eq!(
+        packages["node_modules/b"]["optionalDependencies"]["@scope/shared"],
+        "3"
+    );
+    assert_eq!(packages.as_object().unwrap().len(), 4);
+}
+
+#[test]
+fn override_references_and_peer_checks_agree_on_frozen_replay() {
+    use super::super::{Plan, Platform};
+    let project = Project {
+        root: json!({
+            "dependencies":{"a":"1","b":"^2.0.0"},
+            "overrides":{"b":"$b"}
+        }),
+        members: BTreeMap::new(),
+    };
+    let registry = Fake(vec![
+        ("a", "1.0.0", json!({"peerDependencies":{"b":"1"}})),
+        ("b", "1.0.0", json!({})),
+        ("b", "2.1.0", json!({})),
+    ]);
+    let locked = lock(&project, None, &registry).unwrap();
+    let platform = Platform::current();
+    Plan::from_lock(&project, &locked, &platform).unwrap();
+    assert_eq!(locked["packages"]["node_modules/b"]["version"], "2.1.0");
+    let changed = Project {
+        root: json!({"dependencies":{"a":"1","b":"^2.0.0"},"overrides":{"b":"2.1.0"}}),
+        members: BTreeMap::new(),
+    };
+    assert!(
+        Plan::from_lock(&changed, &locked, &platform)
+            .unwrap_err()
+            .to_string()
+            .contains("EOVERRIDE")
+    );
+}
+
+#[test]
+fn overrides_cannot_change_sources_or_hide_an_unsupported_rule() {
+    for rules in [
+        json!({"a":"file:../a"}),
+        json!({"a":"npm:other@1"}),
+        json!({"a":"latest"}),
+        json!({"a":"$absent"}),
+        json!({"a@1":"2"}),
+        json!({"a":{"b":"1"}}),
+        json!({"a":{".":"1","b":"2"}}),
+        json!({"a":false}),
+        json!([]),
+    ] {
+        assert!(Overrides::from_root(&json!({"overrides":rules})).is_err());
+    }
+    let rules = Overrides::from_root(&json!({"overrides":{"a":"1"}})).unwrap();
+    for original in ["file:../a", "npm:other@1", "git+https://example.invalid/a"] {
+        assert!(
+            rules
+                .edges(&json!({"dependencies":{"a":original}}), false)
+                .is_err()
+        );
+    }
 }

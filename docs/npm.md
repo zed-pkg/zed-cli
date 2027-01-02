@@ -17,6 +17,23 @@ This works on macOS and Linux. In a folder that also has another manifest (`.zpk
 - **node_modules:** zed builds the new folders first and swaps them in at the end. Like `npm ci`, it replaces what zed or npm installed before, with any caches inside. It refuses to touch a `node_modules` from pnpm, Yarn or an unknown source.
 - **Workspaces:** folders from `workspaces`, with patterns such as `packages/*` and `!packages/old`, are linked into `node_modules`. So are `file:` dependencies on folders inside the project, when the lock has them. Commands of these folders are made executable.
 
+## Root overrides
+
+To force a transitive dependency to a registry version or range, put an `overrides` object in the root `package.json`.
+
+```json
+{
+  "dependencies": { "debug": "2.6.9" },
+  "overrides": { "ms": "2.1.3" }
+}
+```
+
+The lock preserves the original `ms` requirement of `debug`. Both Zed and npm select the overridden version. Zed checks every affected dependency on frozen replay, and still validates unrelated requirements. If the selected version no longer satisfies the override, update the lock before reinstalling.
+
+- Package names can be scoped. A single `.` rule such as `{"ms": {".": "2.1.3"}}` also works.
+- To reuse a direct version spec, write `"$ms"` for the value. An override of a direct dependency must resolve to exactly the declared spec.
+- Zed rejects ancestor-specific rules, version-qualified keys, dist-tags and source substitutions in overrides, including when reading existing locks. Use npm for projects requiring those rules.
+
 ## Checks
 
 - Every archive comes from `registry.npmjs.org`, from the address of the package that the lock names, and must match the lock's SHA-512 integrity.
@@ -27,7 +44,7 @@ This works on macOS and Linux. In a folder that also has another manifest (`.zpk
 
 - `yarn.lock`, `pnpm-lock.yaml` and Bun locks are not read.
 - Packages from Git, other addresses or other registries are refused. When `.npmrc` or the environment names another registry for a package, zed does not look for it on the public one.
-- Without a lock, zed cannot follow `overrides`, `before` or `min-release-age`, or dependencies on folders. Make the lock with `npm install --package-lock-only`, and `zed install` can use it.
+- Without a lock, zed cannot follow `before` or `min-release-age`, or dependencies on folders. Make the lock with `npm install --package-lock-only`, and `zed install` can use it.
 - Zed does not check `engines`, and always installs development dependencies.
 
 ## Settings
