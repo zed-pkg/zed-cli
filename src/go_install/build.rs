@@ -31,8 +31,13 @@ pub(super) fn install(
         .iter()
         .map(|(path, pin)| format!("require {path} {pin}\n"))
         .collect::<String>();
+    let exclusions = inputs
+        .excluded
+        .iter()
+        .map(|(path, pin)| format!("exclude {path} {pin}\n"))
+        .collect::<String>();
     let manifest = format!(
-        "module {}\n\ngo {}\n\n{requirements}",
+        "module {}\n\ngo {}\n\n{requirements}{exclusions}",
         inputs.name, inputs.go.text
     );
     let (manifest_path, sums_path) = (directory.join("go.mod"), directory.join("go.sum"));

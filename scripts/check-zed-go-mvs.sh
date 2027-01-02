@@ -67,6 +67,31 @@ if [[ "${1:-}" == --build ]]; then
 fi
 sha256sum -c before
 
+# The older sys version is required only by isatty. A root exclusion
+# removes that edge before it can require a go.sum row or a cached manifest.
+(
+mkdir exclusions
+cd exclusions
+cp ../go.mod .
+echo 'exclude golang.org/x/sys v0.6.0' >>go.mod
+sed '/v0.6.0/d' ../original >go.sum
+sha256sum go.mod go.sum >before
+"$tool" --offline >selection
+diff -u ../expected selection
+if [[ "${1:-}" == --build ]]; then
+    "$tool" --offline --install "$cmd" >replay
+    diff -u ../expected replay
+    test "$(echo 42 | zed-go-bin/colorable)" = 42
+    echo 'PASS excluded older transitive version and ran offline command'
+fi
+sha256sum -c before
+rm -f zed-go-bin/colorable
+echo 'exclude golang.org/x/sys v0.29.0' >>go.mod
+reject 'excluded dependency has no remaining requirement'
+echo 'exclude github.com/mattn/go-colorable v0.1.14' >>go.mod
+reject 'excluded direct requirement'
+)
+
 # Two workspace members contribute different direct sys versions.
 mkdir -p work/{app,tools}
 (

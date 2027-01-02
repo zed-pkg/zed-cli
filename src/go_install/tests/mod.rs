@@ -147,6 +147,7 @@ fn every_version_is_loaded_once_and_the_highest_wins() -> Result<()> {
     let main = MainModules {
         name: "root",
         members: &members,
+        excluded: &BTreeSet::new(),
     };
     let start = requirements(&[("a", "v1.9.0"), ("b", "v1.0.0")])?
         .into_iter()
@@ -175,6 +176,7 @@ fn a_graph_has_limits_and_does_not_lead_back() -> Result<()> {
     let main = MainModules {
         name: "root",
         members: &members,
+        excluded: &BTreeSet::new(),
     };
     let start = BTreeSet::from([("0".to_owned(), Pin::parse("v1.0.0")?)]);
     let endless = select_versions(&main, &start, |path, pin| {
@@ -190,5 +192,33 @@ fn a_graph_has_limits_and_does_not_lead_back() -> Result<()> {
         });
         assert!(message(back).contains("main module"), "{name}");
     }
+    Ok(())
+}
+
+#[test]
+fn exclusions_require_a_standalone_main_module() -> Result<()> {
+    use super::manifest::parse_main_manifest;
+    let head = "module acme.test/main\ngo 1.21\nrequire acme.test/lib v1.0.0\n";
+    let one = "exclude acme.test/lib v1.1.0\n";
+    let block = "exclude (\nacme.test/lib v1.1.0\n)\n";
+    let raw = format!("{head}{one}");
+    assert!(parse_manifest(raw.as_bytes()).is_err());
+    assert_eq!(
+        parse_main_manifest(raw.as_bytes())?.1,
+        parse_main_manifest(format!("{head}{block}").as_bytes())?.1
+    );
+    for extra in [
+        "exclude acme.test/lib v1.0.0",
+        "exclude acme.test/lib v2.0.0",
+        "exclude (",
+        "exclude acme.test/lib latest",
+        "exclude acme.test/lib v1.1.0",
+    ] {
+        assert!(
+            parse_main_manifest(format!("{raw}{extra}").as_bytes()).is_err(),
+            "{extra}"
+        );
+    }
+    assert!(parse_main_manifest(raw.replace("1.21", "1.15").as_bytes()).is_err());
     Ok(())
 }

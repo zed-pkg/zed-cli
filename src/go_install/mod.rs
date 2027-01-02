@@ -26,7 +26,7 @@ use anyhow::{Context, Result, ensure};
 
 use cache::Cache;
 use checksum::{Sums, ensure_pinned, parse_sums};
-use manifest::{GoVersion, parse_manifest};
+use manifest::{GoVersion, parse_main_manifest};
 use version::Pin;
 
 const MIB: u64 = 1 << 20;
@@ -39,6 +39,7 @@ struct Inputs {
     name: String,
     go: GoVersion,
     direct: BTreeMap<String, Pin>,
+    excluded: BTreeSet<Requirement>,
     sums: Sums,
     raw_sums: Vec<u8>,
     /// Modules of the workspace. Empty for a single project.
@@ -93,9 +94,10 @@ fn read_inputs(root: &Path) -> Result<Inputs> {
     }
     let raw_sums = files::read(&directory, "go.sum", MIB)?.context("missing go.sum")?;
     let raw = files::read(&directory, "go.mod", MIB)?.context("missing go.mod")?;
-    let manifest = parse_manifest(&raw)?;
+    let (manifest, excluded) = parse_main_manifest(&raw)?;
     Ok(Inputs {
         name: manifest.name,
+        excluded,
         go: manifest.go,
         requirements: manifest.requirements.clone().into_iter().collect(),
         direct: manifest.requirements,

@@ -1,6 +1,7 @@
-//! The part of `go.mod` that is supported: `module`, `go` and `require`.
+//! The part of `go.mod` that is supported: `module`, `go` `require`, and root `exclude`.
 
-use std::collections::BTreeMap;
+use super::Requirement;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -75,6 +76,15 @@ pub(super) fn is_segment(segment: &str) -> bool {
 }
 
 pub(super) fn parse_manifest(raw: &[u8]) -> Result<Manifest> {
+    let (manifest, excluded) = parse_main_manifest(raw)?;
+    ensure!(
+        excluded.is_empty(),
+        "exclude only supported in standalone main module"
+    );
+    Ok(manifest)
+}
+
+pub(super) fn parse_main_manifest(raw: &[u8]) -> Result<(Manifest, BTreeSet<Requirement>)> {
     let text = std::str::from_utf8(raw).context("invalid go.mod")?;
     let parsed = rows(text).try_fold(Partial::default(), |partial, row| partial.with(&row))?;
     match parsed {
@@ -82,14 +92,36 @@ pub(super) fn parse_manifest(raw: &[u8]) -> Result<Manifest> {
             name: Some(name),
             go: Some(go),
             requirements,
-            in_block: false,
-        } if !requirements.contains_key(&name) => Ok(Manifest {
-            name,
-            go,
-            requirements,
-        }),
+            excluded,
+            block: None,
+        } if !requirements.contains_key(&name) => {
+            ensure!(
+                excluded.is_empty() || go.numbers >= [1, 16, 0],
+                "exclude requires Go 1.16 or newer"
+            );
+            ensure!(
+                !excluded
+                    .iter()
+                    .any(|(path, pin)| requirements.get(path) == Some(pin)),
+                "excluded direct requirement"
+            );
+            Ok((
+                Manifest {
+                    name,
+                    go,
+                    requirements,
+                },
+                excluded,
+            ))
+        }
         Partial { .. } => bail!("invalid go.mod"),
     }
+}
+
+#[derive(Clone, Copy)]
+enum Block {
+    Require,
+    Exclude,
 }
 
 #[derive(Default)]
@@ -97,38 +129,62 @@ struct Partial {
     name: Option<String>,
     go: Option<GoVersion>,
     requirements: BTreeMap<String, Pin>,
-    in_block: bool,
+    excluded: BTreeSet<Requirement>,
+    block: Option<Block>,
 }
 
 impl Partial {
     fn with(self, row: &[&str]) -> Result<Self> {
-        match (self.in_block, row) {
-            (false, ["require", "("]) => Ok(Self {
-                in_block: true,
+        match (self.block, row) {
+            (None, ["require", "("]) => Ok(Self {
+                block: Some(Block::Require),
                 ..self
             }),
-            (true, [")"]) => Ok(Self {
-                in_block: false,
+            (None, ["exclude", "("]) => Ok(Self {
+                block: Some(Block::Exclude),
                 ..self
             }),
-            (false, ["module", rest @ ..]) => match rest {
+            (Some(_), [")"]) => Ok(Self {
+                block: None,
+                ..self
+            }),
+            (None, ["module", rest @ ..]) => match rest {
                 [name] if self.name.is_none() && is_module_path(name) => Ok(Self {
                     name: Some((*name).to_owned()),
                     ..self
                 }),
                 [..] => bail!("bad module"),
             },
-            (false, ["go", rest @ ..]) => match rest {
+            (None, ["go", rest @ ..]) => match rest {
                 [version] if self.go.is_none() => Ok(Self {
                     go: Some(GoVersion::parse(version).context("bad go directive")?),
                     ..self
                 }),
                 [..] => bail!("bad go directive"),
             },
-            (false, ["require", path, pin]) | (true, [path, pin]) => self.requiring(path, pin),
-            (false, ["require", ..]) | (true, [..]) => bail!("bad require"),
-            (false, [..]) => bail!("unsupported go.mod directive"),
+            (None, ["require", path, pin]) | (Some(Block::Require), [path, pin]) => {
+                self.requiring(path, pin)
+            }
+            (None, ["exclude", path, pin]) | (Some(Block::Exclude), [path, pin]) => {
+                self.excluding(path, pin)
+            }
+            (None, ["exclude", ..]) | (Some(Block::Exclude), [..]) => bail!("bad exclude"),
+            (None, ["require", ..]) | (Some(Block::Require), [..]) => bail!("bad require"),
+            (None, [..]) => bail!("unsupported go.mod directive"),
         }
+    }
+
+    fn excluding(mut self, path: &str, pin: &str) -> Result<Self> {
+        let pin = Pin::parse(pin)?;
+        ensure!(
+            is_module_path(path) && has_matching_major(path, pin.major()),
+            "invalid excluded module"
+        );
+        ensure!(
+            self.excluded.len() < MAX_REQUIREMENTS && self.excluded.insert((path.to_owned(), pin)),
+            "duplicate or excessive exclusions"
+        );
+        Ok(self)
     }
 
     fn requiring(mut self, path: &str, pin: &str) -> Result<Self> {
