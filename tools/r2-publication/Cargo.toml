@@ -1,0 +1,32 @@
+# A program of its own, outside the `zed` build: the release job needs it in
+# seconds, and users of `zed` never get it.
+[workspace]
+
+[package]
+name = "r2-publication"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+description = "Copies a verified release directory to private Cloudflare R2"
+license = "MIT"
+publish = false
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+hex = "0.4"
+hmac = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "macros"] }
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"
+time = { version = "0.3", features = ["parsing"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"

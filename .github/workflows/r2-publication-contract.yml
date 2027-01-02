@@ -5,16 +5,16 @@ on:
     paths:
       - .github/workflows/r2-publication-contract.yml
       - .github/workflows/r2-release-publication.yml
-      - scripts/publish_r2_release.py
-      - tests/test_publish_r2_release.py
+      - tools/r2-publication/**
+      - rust-toolchain.toml
       - docs/release-artifacts-r2.md
   push:
     branches: [main]
     paths:
       - .github/workflows/r2-publication-contract.yml
       - .github/workflows/r2-release-publication.yml
-      - scripts/publish_r2_release.py
-      - tests/test_publish_r2_release.py
+      - tools/r2-publication/**
+      - rust-toolchain.toml
       - docs/release-artifacts-r2.md
 
 permissions:
@@ -32,12 +32,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Run standard-library publication tests
+      - name: Check and test the publication program
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m py_compile scripts/publish_r2_release.py tests/test_publish_r2_release.py
-          python3 -m unittest discover -s tests -p 'test_publish_r2_release.py' -v
+          rustup toolchain install
+          cd tools/r2-publication
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
       - name: Prove dry-run reports contain no credentials
         shell: bash
         run: |
@@ -46,7 +49,7 @@ jobs:
           trap 'rm -rf "$fixture"' EXIT
           printf 'archive\n' > "$fixture/zed-test.tar.gz"
           sha256sum "$fixture/zed-test.tar.gz" > "$fixture/zed-test.tar.gz.sha256"
-          python3 scripts/publish_r2_release.py \
+          cargo run --quiet --locked --manifest-path tools/r2-publication/Cargo.toml -- \
             --dry-run \
             --directory "$fixture" \
             --bucket zed-pkg-releases \
@@ -55,16 +58,8 @@ jobs:
             --source-repository zed-pkg/zed-cli \
             --source-run-id 1 \
             --report "$fixture/report.json"
-          python3 - "$fixture/report.json" <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-
-          report = json.loads(Path(sys.argv[1]).read_text())
-          serialized = json.dumps(report).lower()
-          assert "credential" not in serialized
-          assert "access_key" not in serialized
-          assert "secret" not in serialized
-          assert len(report["objects"]) == 2
-          PY
+          jq --exit-status '
+            (.objects | length == 2)
+            and (tostring | ascii_downcase | test("credential|access_key|secret") | not)
+          ' "$fixture/report.json"
           git diff --check

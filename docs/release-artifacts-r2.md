@@ -23,6 +23,15 @@ seven target archives from the selected GitHub Actions run, verifies all seven
 per-target checksum files, creates an aggregate `SHA256SUMS`, and then enters the
 R2 environment boundary.
 
+The upload is done by a small Rust program in `tools/r2-publication`, which the
+workflow builds first. It is not part of `zed`. Only the two steps that need the
+secrets get them, so building the program and its dependencies never sees them.
+`--dry-run` works without secrets:
+
+```sh
+cargo run --locked --manifest-path tools/r2-publication/Cargo.toml -- --help
+```
+
 ## Object layout
 
 For release `v0.1.0-rc.3`, the default private layout is:

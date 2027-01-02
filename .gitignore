@@ -1,4 +1,5 @@
 /target
+/tools/r2-publication/target
 /.zed
 
 # Local scratch and agent worktrees

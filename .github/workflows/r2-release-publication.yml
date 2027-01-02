@@ -52,9 +52,6 @@ jobs:
       PREFIX_ROOT: ${{ inputs.prefix_root }}
       CREATE_BUCKET: ${{ inputs.create_bucket }}
       OVERWRITE: ${{ inputs.overwrite }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -70,6 +67,13 @@ jobs:
           [[ "$PREFIX_ROOT" =~ ^[0-9A-Za-z._/-]+$ ]]
           [[ "$PREFIX_ROOT" != /* ]]
           [[ "$PREFIX_ROOT" != *".."* ]]
+
+      - name: Build the publication program
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          cargo build --locked --release --manifest-path tools/r2-publication/Cargo.toml --target-dir "$RUNNER_TEMP/r2-publication"
 
       - name: Download exact release-run artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -98,30 +102,20 @@ jobs:
             sha256sum --check "${checksum#./}"
           done
           cat "${checksums[@]}" | sort -k2 > SHA256SUMS
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          evidence = {
-              "schema": "https://zpkg.net/schemas/release-source/v1",
-              "repository": os.environ["GITHUB_REPOSITORY"],
-              "release": os.environ["RELEASE"],
-              "source_run_id": os.environ["SOURCE_RUN_ID"],
-              "source_run_url": (
-                  f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
-                  f"{os.environ['SOURCE_RUN_ID']}"
-              ),
-              "mirror_workflow_sha": os.environ["GITHUB_SHA"],
-          }
-          Path("SOURCE.json").write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
-          PY
+          jq --null-input --sort-keys '{
+            schema: "https://zpkg.net/schemas/release-source/v1",
+            repository: env.GITHUB_REPOSITORY,
+            release: env.RELEASE,
+            source_run_id: env.SOURCE_RUN_ID,
+            source_run_url: "https://github.com/\(env.GITHUB_REPOSITORY)/actions/runs/\(env.SOURCE_RUN_ID)",
+            mirror_workflow_sha: env.GITHUB_SHA
+          }' > SOURCE.json
 
       - name: Produce credential-free publication plan
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/publish_r2_release.py \
+          "$RUNNER_TEMP/r2-publication/release/r2-publication" \
             --dry-run \
             --directory dist \
             --bucket "$R2_BUCKET" \
@@ -132,6 +126,10 @@ jobs:
             --report r2-plan.json
 
       - name: Require the R2 secret boundary
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         shell: bash
         run: |
           set -euo pipefail
@@ -143,13 +141,17 @@ jobs:
           done
 
       - name: Publish and verify private R2 objects
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         shell: bash
         run: |
           set -euo pipefail
           args=()
           [[ "$CREATE_BUCKET" == "true" ]] && args+=(--create-bucket)
           [[ "$OVERWRITE" == "true" ]] && args+=(--overwrite)
-          python3 scripts/publish_r2_release.py \
+          "$RUNNER_TEMP/r2-publication/release/r2-publication" \
             --directory dist \
             --bucket "$R2_BUCKET" \
             --prefix "$PREFIX_ROOT/$RELEASE" \
