@@ -585,6 +585,11 @@ fn resolve_target(project: &Path, manifest: &Manifest, flag: Option<&str>) -> Op
     if let Some(configured) = manifest.requested_target() {
         return Some(configured.to_string());
     }
+    // An Atto manifest owns the package graph. A companion package.json
+    // or Cargo.toml must not select a different language subtree.
+    if crate::atto_manifest::authority(project).is_some() {
+        return None;
+    }
     detect_target(project)
 }
 
@@ -2029,7 +2034,10 @@ fn install_locked(
         .adapter
         .as_deref()
         .map(named_adapter)
-        .transpose()?;
+        .transpose()?
+        // Atto projects already project their graph through .atto.lock.
+        // Do not install Atto packages into a companion tool's directories.
+        .or_else(|| crate::atto_manifest::authority(project).map(|_| Adapter::None));
     // CLI selection wins, then the consumer manifest, then project markers.
     // If all three leave us at `none`, each dependency may still request its
     // own adapter. Per-target publish manifests use that last path so a
@@ -2791,7 +2799,13 @@ fn install_locked(
         jars.sort();
         let classpath_file = project.join(".zed").join("classpath");
         fs::create_dir_all(classpath_file.parent().context("classpath parent")?)?;
-        fs::write(&classpath_file, jars.join(":") + "\n")?;
+        fs::write(
+            &classpath_file,
+            std::env::join_paths(&jars)?
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("non-UTF-8 classpath"))?
+                + "\n",
+        )?;
         println!(
             "wrote {} ({} jars); use: java -cp \"$(cat .zed/classpath)\" ...",
             classpath_file.display(),
@@ -3066,7 +3080,13 @@ pub(crate) fn uninstall(project: &Path, cfg: &Config, specs: &[String]) -> Resul
             jars.dedup();
             let classpath = project.join(".zed").join("classpath");
             fs::create_dir_all(classpath.parent().context("classpath parent")?)?;
-            fs::write(classpath, jars.join(":") + "\n")?;
+            fs::write(
+                classpath,
+                std::env::join_paths(&jars)?
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("non-UTF-8 classpath"))?
+                    + "\n",
+            )?;
         }
     }
 

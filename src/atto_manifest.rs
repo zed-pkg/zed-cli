@@ -25,7 +25,7 @@ pub(crate) const APP_FILES: [&str; 2] = [".atto.toml", ".atto.app.toml"];
 const CLI_FILE: &str = ".atto.cli.toml";
 const DAEMON_FILE: &str = ".atto.daemon.toml";
 /// The library names the folder when there are several packages in it.
-const FILES: [&str; 5] = [
+pub(crate) const FILES: [&str; 5] = [
     LIBRARY_FILE,
     APP_FILES[0],
     APP_FILES[1],

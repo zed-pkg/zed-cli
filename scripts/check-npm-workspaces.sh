@@ -22,9 +22,16 @@ app() {
 app '1.0.0'
 echo '{"name":"@org/lib","version":"1.0.0","dependencies":{"ms":"~2.1.0"}}' >packages/lib/package.json
 echo 'module.exports = require("ms")' >packages/lib/index.js
-if PATH="" "$lock" --lock 2>err; then exit 1; fi
-grep 'incompatible workspace requirements' err
-test ! -e package-lock.json
+PATH="" "$lock" --lock
+ZED_NPM_OFFLINE=1 "$zed" install --ecosystem npm
+node <<'JS'
+const {createRequire} = require('module')
+const version = member => createRequire(process.cwd()+`/packages/${member}/`)('ms/package.json').version
+require('node:assert/strict').deepEqual([version('app'), version('lib')], ['1.0.0', '2.1.3'])
+JS
+npm ci --ignore-scripts --no-audit --no-fund
+rm -rf node_modules packages/*/node_modules package-lock.json
+echo 'PASS members with different versions of a package'
 app '^2.0.0'
 PATH="" "$lock" --lock
 cp package-lock.json clean
@@ -34,19 +41,19 @@ reject() {
     test ! -e node_modules
 }
 node -e 'const l=require("./package-lock.json");l.packages["node_modules/app"].resolved="../outside";require("fs").writeFileSync("package-lock.json",JSON.stringify(l))'
-reject 'invalid workspace link'
+reject 'does not match packages/app/package.json'
 cp clean package-lock.json
 app '^2.1.0'
-reject 'workspace member drift'
+reject 'does not match packages/app/package.json'
 app '^2.0.0'
 mv packages/lib original
 ln -s ../original packages/lib
-reject 'workspace directory must be real'
+reject 'must be a real folder'
 unlink packages/lib
 mv original packages/lib
-mkdir packages/app/node_modules
-reject 'shadowing workspace node_modules'
-rmdir packages/app/node_modules
+mkdir -p packages/app/node_modules/ms
+reject 'was not made by zed or npm'
+rm -r packages/app/node_modules
 check() {
     node <<'JS'
 const assert = require('node:assert/strict')
@@ -87,12 +94,9 @@ a.equal(p['node_modules/debug'].dev, true)
 a.equal(p['node_modules/ms'].dev, undefined)
 a.equal(p['node_modules/ms'].version,'2.1.3')
 JS
-ln -s lib packages/alias
-reject 'symlink in workspace glob'
-unlink packages/alias
 mkdir packages/third
 echo '{"name":"third","version":"1.0.0"}' >packages/third/package.json
-reject 'missing workspace entry'
+reject 'does not match packages/third/package.json'
 rm -r packages/third
 sha256sum package*.json packages/*/package.json >before
 ZED_NPM_OFFLINE=1 "$zed" install --ecosystem npm

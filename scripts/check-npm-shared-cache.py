@@ -28,6 +28,8 @@ def install(cache, offline=True, error=None):
     for name, contents in files.items():
         (project / name).write_text(json.dumps(contents))
     env = {"PATH": "", "HOME": str(project)}
+    if "NODE_EXTRA_CA_CERTS" in os.environ:
+        env["NODE_EXTRA_CA_CERTS"] = os.environ["NODE_EXTRA_CA_CERTS"]
     if cache is not None:
         env["ZED_NATIVE_CACHE"] = str(cache)
     if offline:

@@ -1,17 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use zed_interfaces::manifest::is_sha256_hex;
 use zed_interfaces::paths::{ARCHIVE_ROOT, STORE_PKG_DIR, build_entry_rel, store_entry_rel};
 use zed_lock::{LockClass, LockManager, LockRequest};
 
-use crate::pack::sha256_file;
 use crate::zip_entry;
 
 /// Ceiling on the bytes an artifact may expand to, guarding against
@@ -192,13 +192,7 @@ impl Store {
     /// and atomic rename as a second line of defense.
     pub fn add_artifact(&self, archive: &Path, expected_sha256: &str) -> Result<PathBuf> {
         require_sha256(expected_sha256)?;
-        let (actual, _) = sha256_file(archive)?;
-        if actual != expected_sha256 {
-            bail!(
-                "artifact hash mismatch: expected {expected_sha256}, got {actual} ({})",
-                archive.display()
-            );
-        }
+        let verified = snapshot_verified_archive(archive, expected_sha256)?;
         let entry = self.entry_dir(expected_sha256);
         if self.has(expected_sha256) {
             self.touch_last_used(expected_sha256);
@@ -224,7 +218,7 @@ impl Store {
 
         // Detect the format by magic bytes rather than trusting a filename:
         // gzip starts with 1f 8b, zip with "PK\x03\x04". Both are supported.
-        extract_archive(archive, tmp.path())?;
+        extract_archive_from_file(verified, archive, tmp.path())?;
         // Archives root files under `pkg/`, which matches STORE_PKG_DIR.
         if !tmp.path().join(ARCHIVE_ROOT).is_dir() {
             bail!(
@@ -469,6 +463,55 @@ impl Store {
     }
 }
 
+/// Hash only bytes successfully written to the anonymous snapshot.
+struct ArchiveSnapshot {
+    file: fs::File,
+    digest: Sha256,
+}
+
+impl Write for ArchiveSnapshot {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.file.write(bytes)?;
+        self.digest.update(&bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// Keep verification and extraction on the same private file. Bound the
+/// copy by the initial size so a growing input cannot fill the staging disk.
+fn snapshot_verified_archive(archive: &Path, expected_sha256: &str) -> Result<fs::File> {
+    let source = fs::File::open(archive)?;
+    let metadata = source.metadata()?;
+    if !metadata.is_file() {
+        bail!("expected a regular archive file: {}", archive.display());
+    }
+    let mut snapshot = ArchiveSnapshot {
+        file: tempfile::tempfile()?,
+        digest: Sha256::new(),
+    };
+    let size = metadata.len();
+    let copied = std::io::copy(&mut source.take(size.saturating_add(1)), &mut snapshot)?;
+    if copied != size {
+        bail!(
+            "archive size changed during verification: {}",
+            archive.display()
+        );
+    }
+    let actual = hex::encode(snapshot.digest.finalize());
+    if actual != expected_sha256 {
+        bail!(
+            "artifact hash mismatch: expected {expected_sha256}, got {actual} ({})",
+            archive.display()
+        );
+    }
+    snapshot.file.rewind()?;
+    Ok(snapshot.file)
+}
+
 /// Self-update extracts a release archive it just downloaded over TLS from
 /// GitHub; reuse the same hardened extractor as store artifacts.
 pub fn extract_archive_for_update(archive: &Path, dest: &Path) -> Result<()> {
@@ -487,11 +530,13 @@ fn safe_entry_path(path: &Path) -> bool {
 /// total decompressed size is capped — archives come from the network, so
 /// the extractor is a security boundary, not a convenience.
 fn extract_archive(archive: &Path, dest: &Path) -> Result<()> {
+    extract_archive_from_file(fs::File::open(archive)?, archive, dest)
+}
+
+fn extract_archive_from_file(mut file: fs::File, archive: &Path, dest: &Path) -> Result<()> {
     let mut magic = [0u8; 4];
-    let read = {
-        let mut file = fs::File::open(archive)?;
-        file.read(&mut magic).unwrap_or(0)
-    };
+    let read = file.read(&mut magic)?;
+    file.rewind()?;
     let budget = max_unpacked_bytes();
     let mut written: u64 = 0;
     let mut entries: usize = 0;
@@ -512,7 +557,6 @@ fn extract_archive(archive: &Path, dest: &Path) -> Result<()> {
     };
 
     if read >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-        let file = fs::File::open(archive)?;
         let mut tar = tar::Archive::new(GzDecoder::new(file));
         for entry in tar.entries()? {
             let mut entry = entry?;
@@ -561,7 +605,6 @@ fn extract_archive(archive: &Path, dest: &Path) -> Result<()> {
         }
         Ok(())
     } else if read >= 4 && &magic == b"PK\x03\x04" {
-        let file = fs::File::open(archive)?;
         let mut zip = zip::ZipArchive::new(file)
             .with_context(|| format!("reading zip {}", archive.display()))?;
         for index in 0..zip.len() {
@@ -648,6 +691,8 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    mod snapshot;
 
     #[test]
     fn install_process_lock_blocks_without_polling_until_owner_release() {
