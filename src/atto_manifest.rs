@@ -85,6 +85,51 @@ fn editable_file() -> Result<&'static str> {
 }
 
 pub(crate) fn edit(spec: &str, add: bool) -> Result<()> {
+    let file = editable_file()?;
+    let path = Path::new(file);
+    let original = crate::native_add::read(path)?.context("missing manifest")?;
+    let next = edited(file, &original, spec, add)?;
+    let staged = crate::native_add::prepare(path, next.as_bytes())?;
+    ensure!(
+        editable_file()? == file && crate::native_add::read(path)?.as_ref() == Some(&original),
+        "manifest changed"
+    );
+    staged.persist(path)?;
+    println!("Updated {file}. Run zed install to resolve and lock.");
+    Ok(())
+}
+
+/// Scope is explicit because all members share a lock but own different edges.
+pub(crate) fn edit_member(
+    project: &Path,
+    kind: &str,
+    spec: &str,
+    add: bool,
+    transaction: &mut crate::transaction::ProjectTransaction,
+) -> Result<()> {
+    let packages = read_packages(project)?;
+    let kind = if kind == "pkg" { "library" } else { kind };
+    let package = packages
+        .iter()
+        .find(|p| kind_of(p.file) == Some(kind))
+        .context("choose an existing Atto manifest with pkg, cli, app or daemon")?;
+    let file = package.file;
+    let path = project.join(file);
+    let original = crate::native_add::read(&path)?.context("missing manifest")?;
+    let next = edited(file, &original, spec, add)?;
+    let staged = crate::native_add::prepare(&path, next.as_bytes())?;
+    ensure!(
+        crate::native_add::read(&path)?.as_ref() == Some(&original),
+        "manifest changed"
+    );
+    transaction.backup(&path)?;
+    staged.persist(&path)?;
+    // Validate the complete graph with the proposed edge, including siblings.
+    project_text(project)?.context("missing Atto manifest")?;
+    Ok(())
+}
+
+fn edit_spec(spec: &str, add: bool) -> Result<(&str, Option<&str>)> {
     let (key, pin) = if add {
         let (key, version) = spec
             .rsplit_once('@')
@@ -95,14 +140,16 @@ pub(crate) fn edit(spec: &str, add: bool) -> Result<()> {
         (spec, None)
     };
     split_full(key)?;
-    let file = editable_file()?;
-    let path = Path::new(file);
-    let original = crate::native_add::read(path)?.context("missing manifest")?;
+    Ok((key, pin))
+}
+
+fn edited(file: &'static str, original: &[u8], spec: &str, add: bool) -> Result<String> {
+    let (key, pin) = edit_spec(spec, add)?;
     ensure!(
         original.len() as u64 <= MAX_MANIFEST_BYTES,
         "manifest too large"
     );
-    let text = std::str::from_utf8(&original)?;
+    let text = std::str::from_utf8(original)?;
     let package = parse(file, text)?;
     ensure!(
         package.about.get("name").and_then(Value::as_str) != Some(key),
@@ -115,55 +162,11 @@ pub(crate) fn edit(spec: &str, add: bool) -> Result<()> {
         .or_insert_with(|| Value::Table(Table::new()))
         .as_table_mut()
         .context("expected dependency table")?;
-    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut next = text.to_owned();
     if let Some(version) = pin {
-        ensure!(
-            deps.insert(key.into(), Value::String(version.into()))
-                .is_none(),
-            "already declared"
-        );
-        let entry = format!("\"{key}\" = \"{version}\"{nl}");
-        if !has_table {
-            if !next.ends_with('\n') {
-                next.push_str(nl);
-            }
-            next.push_str(&format!("[dependencies]{nl}{entry}"));
-        } else {
-            let mut offset = 0;
-            let header = text
-                .split_inclusive('\n')
-                .find(|line| {
-                    offset += line.len();
-                    line.split('#').next().unwrap_or_default().trim() == "[dependencies]"
-                })
-                .context("expected [dependencies] on its own line")?;
-            if !header.ends_with('\n') {
-                next.push_str(nl);
-                offset = next.len();
-            }
-            next.insert_str(offset, &entry);
-        }
+        add_pin(deps, key, version, text, has_table, &mut next)?;
     } else {
-        let value = deps.remove(key).context("missing dependency")?;
-        ensure!(
-            value.as_str().is_some_and(is_exact),
-            "only remove exact string pins"
-        );
-        let mut offset = 0;
-        let line = text
-            .split_inclusive('\n')
-            .find(|line| {
-                let matches = line
-                    .split_once('=')
-                    .is_some_and(|(k, _)| k.trim() == format!("\"{key}\""));
-                if !matches {
-                    offset += line.len();
-                }
-                matches
-            })
-            .context("expected a double-quoted dependency key")?;
-        next.replace_range(offset..offset + line.len(), "");
+        remove_pin(deps, key, text, &mut next)?;
     }
     ensure!(
         next.len() as u64 <= MAX_MANIFEST_BYTES,
@@ -174,13 +177,67 @@ pub(crate) fn edit(spec: &str, add: bool) -> Result<()> {
         toml::from_str::<Table>(&next)? == expected,
         "ambiguous edit"
     );
-    let staged = crate::native_add::prepare(path, next.as_bytes())?;
+    Ok(next)
+}
+
+fn add_pin(
+    deps: &mut Table,
+    key: &str,
+    version: &str,
+    text: &str,
+    has_table: bool,
+    next: &mut String,
+) -> Result<()> {
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     ensure!(
-        editable_file()? == file && crate::native_add::read(path)?.as_ref() == Some(&original),
-        "manifest changed"
+        deps.insert(key.into(), Value::String(version.into()))
+            .is_none(),
+        "already declared"
     );
-    staged.persist(path)?;
-    println!("Updated {file}. Run zed install to resolve and lock.");
+    let entry = format!("\"{key}\" = \"{version}\"{nl}");
+    if !has_table {
+        if !next.ends_with('\n') {
+            next.push_str(nl);
+        }
+        next.push_str(&format!("[dependencies]{nl}{entry}"));
+    } else {
+        let mut offset = 0;
+        let header = text
+            .split_inclusive('\n')
+            .find(|line| {
+                offset += line.len();
+                line.split('#').next().unwrap_or_default().trim() == "[dependencies]"
+            })
+            .context("expected [dependencies] on its own line")?;
+        if !header.ends_with('\n') {
+            next.push_str(nl);
+            offset = next.len();
+        }
+        next.insert_str(offset, &entry);
+    }
+    Ok(())
+}
+
+fn remove_pin(deps: &mut Table, key: &str, text: &str, next: &mut String) -> Result<()> {
+    let value = deps.remove(key).context("missing dependency")?;
+    ensure!(
+        value.as_str().is_some_and(is_exact),
+        "only remove exact string pins"
+    );
+    let mut offset = 0;
+    let line = text
+        .split_inclusive('\n')
+        .find(|line| {
+            let matches = line
+                .split_once('=')
+                .is_some_and(|(k, _)| k.trim() == format!("\"{key}\""));
+            if !matches {
+                offset += line.len();
+            }
+            matches
+        })
+        .context("expected a double-quoted dependency key")?;
+    next.replace_range(offset..offset + line.len(), "");
     Ok(())
 }
 

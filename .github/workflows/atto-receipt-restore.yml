@@ -5,6 +5,13 @@ on:
       - '.github/workflows/atto-receipt-restore.yml'
       - 'src/atto_receipt.rs'
       - 'src/ops.rs'
+      - 'src/ops_entry.rs'
+      - 'src/ops_lifecycle_entry.rs'
+      - 'src/atto_manifest.rs'
+      - 'src/atto_lock.rs'
+concurrency:
+  group: atto-receipt-restore-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

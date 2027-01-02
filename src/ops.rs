@@ -1730,7 +1730,72 @@ fn install_with_frozen_policy(
         target,
         validate_manifest_requirements,
         allow_ecosystem_mismatch,
+        None,
     )
+}
+
+pub(crate) fn edit_atto(
+    project: &Path,
+    cfg: &Config,
+    kind: &str,
+    spec: &str,
+    add: bool,
+) -> Result<()> {
+    if RECEIPT_REQUIRED {
+        bail!("Atto receipt profile requires --frozen");
+    }
+    for name in [MANIFEST_FILE, ".gitmodules"] {
+        let path = project.join(name);
+        if path.try_exists()? || path.is_symlink() {
+            bail!("Atto edits require an Atto-only project without {name}");
+        }
+    }
+    if find_workspace(project).is_some() || !crate::local_overrides::read(project)?.is_empty() {
+        bail!("Atto edits require a registry graph without workspace or local path overrides");
+    }
+    crate::atto_lock::check_edit(project)?;
+    apply_atto_edit(
+        project,
+        cfg,
+        kind,
+        spec,
+        add,
+        ProjectTransaction::begin(project)?,
+    )
+}
+
+fn apply_atto_edit(
+    project: &Path,
+    cfg: &Config,
+    kind: &str,
+    spec: &str,
+    add: bool,
+    mut transaction: ProjectTransaction,
+) -> Result<()> {
+    crate::atto_manifest::edit_member(project, kind, spec, add, &mut transaction)?;
+    let permissions = InstallPermissions {
+        local_registry: LocalRegistryMode::Off,
+        ..InstallPermissions::default()
+    };
+    let prepared = crate::install_graph::prepare(project, cfg, permissions.local_registry)?;
+    let store = Store::new(&cfg.home);
+    let _guard = store.install_lock()?;
+    crate::config::with_resolved_requirements(project, prepared.exact_requirements(), || {
+        install_locked(
+            project,
+            cfg,
+            &store,
+            false,
+            InstallMode::Copy,
+            Adapter::None,
+            &permissions,
+            None,
+            true,
+            false,
+            Some(transaction),
+        )
+        .map(|_| ())
+    })
 }
 
 /// A frozen install checks that every manifest requirement is pinned by the
@@ -1932,6 +1997,7 @@ fn install_locked(
     target: Option<&str>,
     validate_manifest_requirements: bool,
     allow_ecosystem_mismatch: bool,
+    edit: Option<ProjectTransaction>,
 ) -> Result<InstallOutcome> {
     if atto_receipt::POLICY.is_some()
         && (!frozen
@@ -2377,7 +2443,16 @@ fn install_locked(
             modules.display()
         ),
     )?;
-    let mut transaction = ProjectTransaction::begin(project)?;
+    let editing = edit.is_some();
+    let mut transaction = match edit {
+        Some(transaction) => transaction,
+        None => ProjectTransaction::begin(project)?,
+    };
+    transaction.backup(&project.join(".zed/paths.json"))?;
+    if editing {
+        transaction.backup(&project.join(crate::atto_lock::FILE))?;
+        transaction.backup(&project.join(".zed/atto"))?;
+    }
     eprintln!(
         "transaction {}: staging install rollback data",
         transaction.id()
@@ -2746,6 +2821,9 @@ fn install_locked(
     };
     interactive::confirm(cfg.interactive, &transaction_summary)?;
     write_resolved_lockfile(&lock_path, frozen, &resolved, &cfg.registry, &signing_keys)?;
+    if editing {
+        crate::atto_lock::finish_edit(project)?;
+    }
     store.record_project(project, shas)?;
     transaction.commit()?;
 
@@ -3187,6 +3265,7 @@ fn install_build_dependencies(
         None,
         true,
         true,
+        None,
     )?;
     Ok(Some(deps_dir.join(MODULES_DIR)))
 }
