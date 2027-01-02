@@ -185,6 +185,9 @@ the legacy version route by default or the additive target-qualified route with
 | Command | What it does |
 | --- | --- |
 | `zed attolang layers <inventory> --profile <profile>` | Plan [core, alloc, std or actor sources](docs/atto-layers.md) from a common-source inventory |
+| `zed attolang deps` | Point the compiler lock at [verified version links](docs/atto-edits.md) in the user dependency folder on Unix |
+| `zed attolang vendor` | Project the same installed graph into portable copies in `.zed/atto` |
+| `zed attolang foreign [--json]` | Print the environment in which Python, Node.js, Java and Go find the [foreign packages](docs/atto-foreign.md) of an Atto project |
 | `zed attolang paths [--json]` | Export installed [Atto import roots](docs/attolang.md) from the local package index without invoking a compiler |
 | `zed validate [--manifest PATH] [--lock PATH] [--require-lock] [--json]` | Validate canonical package metadata offline and without mutation; direct lock coverage is checked, while v1 transitive completeness is explicitly not claimed |
 | `zed init [PROJECT]` | Create the optional project directory and write its `.zpkg.toml` template; `zed init project` infers the package name `project` |
@@ -352,6 +355,7 @@ A project with `.atto.pkg.toml`, `.atto.toml` (or `.atto.app.toml`), `.atto.cli.
 - `zed pack` and `zed publish` need a full name such as `@org.project.package`, a `[package.repository]` and, for a library, at least one entry in `[namespaces]`.
 - An app (`.atto.toml` or `.atto.app.toml`) cannot be published. A library, command or daemon can, and each of its dependencies needs an exact version: no range, and no path without a version. This also holds for an Atto manifest that goes into the package next to a `.zpkg.toml`. The registry checks it again.
 - `.atto.ignore` (or `.atto.ignore.txt`) lists files to leave out, in the syntax of `.gitignore`. Files that often hold secrets, such as `.env`, are always left out.
+- `.atto.foreign.toml` lists packages of npm, PyPI, crates.io, Go and Maven, and files from GitHub, CDNs or Artifactory, for [actors in other languages](docs/atto-foreign.md).
 - With one unlocked Atto manifest, use [`zed add atto:@acme.net.http@1.4.2` or `zed remove atto:@acme.net.http`](docs/atto-edits.md) to edit exact registry pins. Then run `zed install`. For a locked or shared folder, select the owner with `zed add atto:cli:@acme.net.http@1.4.2`. This resolves and installs the graph and updates both locks under one project transaction. Generic commands do not edit Atto manifests.
 
 ### First install without `.zpkg.toml`
@@ -921,11 +925,13 @@ MIT
 
 ### Locked native projects
 
-Use `zed install --ecosystem auto` in the directory containing one supported manifest and lock pair. For mixed projects select `npm`, `rust` or `go` explicitly. Bare `zed install` keeps the existing Zed behavior. These modes always use locked inputs and do not create or update lockfiles.
+In an npm project without a Zed or Atto manifest, plain `zed install` installs the packages of `package.json` into `node_modules`, and writes `package-lock.json` when there is none. See [npm projects](docs/npm.md).
+
+For the other languages, use `zed install --ecosystem auto` in the directory containing one supported manifest and lock pair. For mixed projects select `npm`, `rust` or `go` explicitly. The `--ecosystem` modes always use locked inputs and do not create or update lockfiles.
 
 | Mode | Inputs | Result |
 |---|---|---|
-| npm | package.json and package-lock.json v3 | Fresh node_modules without scripts, same as --npm |
+| npm | package.json and package-lock.json v2/v3 | New node_modules without scripts, same as --npm |
 | rust | Cargo.toml and Cargo.lock v3/v4 | Fresh zed-vendor with verified crates.io sources |
 | go | go.mod and go.sum | Verified public leaf archives in .zed-go-cache |
 

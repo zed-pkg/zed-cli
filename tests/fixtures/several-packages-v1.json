@@ -1,0 +1,274 @@
+{
+  "schemaVersion": 1,
+  "feature": "several-packages-v1",
+  "status": "target-not-backend-proof",
+  "cases": [
+    {
+      "id": "one-library",
+      "manifests": {
+        ".atto.pkg.toml": {
+          "name": "@acme.net.http"
+        }
+      },
+      "owners": {
+        "src/a.atto": ".atto.pkg.toml",
+        "cmd/main.atto": ".atto.pkg.toml"
+      }
+    },
+    {
+      "id": "one-cli-needs-no-roots",
+      "manifests": {
+        ".atto.cli.toml": {
+          "name": "@acme.net.http-cli"
+        }
+      },
+      "owners": {
+        "main.atto": ".atto.cli.toml"
+      }
+    },
+    {
+      "id": "library-and-cli",
+      "manifests": {
+        ".atto.pkg.toml": {
+          "name": "@acme.net.http"
+        },
+        ".atto.cli.toml": {
+          "name": "@acme.net.http-cli",
+          "roots": [
+            "cmd"
+          ]
+        }
+      },
+      "owners": {
+        "src/a.atto": ".atto.pkg.toml",
+        "cmd/main.atto": ".atto.cli.toml",
+        "cmd/x/b.atto": ".atto.cli.toml",
+        "cmdline.atto": ".atto.pkg.toml"
+      }
+    },
+    {
+      "id": "all-four",
+      "manifests": {
+        ".atto.pkg.toml": {
+          "name": "@acme.net.http"
+        },
+        ".atto.cli.toml": {
+          "name": "@acme.net.http-cli",
+          "roots": [
+            "cmd"
+          ]
+        },
+        ".atto.app.toml": {
+          "name": "@acme.net.site",
+          "roots": [
+            "web"
+          ]
+        },
+        ".atto.daemon.toml": {
+          "name": "@acme.net.httpd",
+          "roots": [
+            "daemon"
+          ]
+        }
+      },
+      "owners": {
+        "a.atto": ".atto.pkg.toml",
+        "cmd/m.atto": ".atto.cli.toml",
+        "web/m.atto": ".atto.app.toml",
+        "daemon/m.atto": ".atto.daemon.toml"
+      }
+    },
+    {
+      "id": "cli-and-daemon-without-library",
+      "manifests": {
+        ".atto.cli.toml": {
+          "name": "@acme.net.http-cli",
+          "roots": [
+            "cmd"
+          ]
+        },
+        ".atto.daemon.toml": {
+          "name": "@acme.net.httpd",
+          "roots": [
+            "daemon"
+          ]
+        }
+      },
+      "owners": {
+        "cmd/m.atto": ".atto.cli.toml",
+        "daemon/m.atto": ".atto.daemon.toml",
+        "src/a.atto": null
+      }
+    },
+    {
+      "id": "library-with-roots",
+      "manifests": {
+        ".atto.pkg.toml": {
+          "name": "@acme.net.http",
+          "roots": [
+            "src"
+          ]
+        },
+        ".atto.cli.toml": {
+          "name": "@acme.net.http-cli",
+          "roots": [
+            "cmd"
+          ]
+        }
+      },
+      "owners": {
+        "src/a.atto": ".atto.pkg.toml",
+        "cmd/m.atto": ".atto.cli.toml",
+        "tools/t.atto": null
+      }
+    },
+    {
+      "id": "several-roots",
+      "manifests": {
+        ".atto.pkg.toml": {
+          "name": "@acme.net.http"
+        },
+        ".atto.cli.toml": {
+          "name": "@acme.net.http-cli",
+          "roots": [
+            "cmd",
+            "src/term"
+          ]
+        }
+      },
+      "owners": {
+        "src/term/t.atto": ".atto.cli.toml",
+        "src/a.atto": ".atto.pkg.toml"
+      }
+    },
+    {
+      "id": "app-and-its-alias",
+      "manifests": {
+        ".atto.toml": {
+          "name": "@acme.net.a",
+          "roots": [
+            "a"
+          ]
+        },
+        ".atto.app.toml": {
+          "name": "@acme.net.b",
+          "roots": [
+            "b"
+          ]
+        }
+      },
+      "error": "E_FOLDER_KIND"
+    },
+    {
+      "id": "same-name",
+      "manifests": {
+        ".atto.pkg.toml": {
+          "name": "@acme.net.http"
+        },
+        ".atto.cli.toml": {
+          "name": "@acme.net.http",
+          "roots": [
+            "cmd"
+          ]
+        }
+      },
+      "error": "E_FOLDER_NAMES"
+    },
+    {
+      "id": "other-project",
+      "manifests": {
+        ".atto.pkg.toml": {
+          "name": "@acme.net.http"
+        },
+        ".atto.cli.toml": {
+          "name": "@acme.web.http-cli",
+          "roots": [
+            "cmd"
+          ]
+        }
+      },
+      "error": "E_FOLDER_NAMES"
+    },
+    {
+      "id": "other-organization",
+      "manifests": {
+        ".atto.pkg.toml": {
+          "name": "@acme.net.http"
+        },
+        ".atto.cli.toml": {
+          "name": "@other.net.http-cli",
+          "roots": [
+            "cmd"
+          ]
+        }
+      },
+      "error": "E_FOLDER_NAMES"
+    },
+    {
+      "id": "cli-without-roots",
+      "manifests": {
+        ".atto.pkg.toml": {
+          "name": "@acme.net.http"
+        },
+        ".atto.cli.toml": {
+          "name": "@acme.net.http-cli"
+        }
+      },
+      "error": "E_FOLDER_ROOTS"
+    },
+    {
+      "id": "same-root",
+      "manifests": {
+        ".atto.cli.toml": {
+          "name": "@acme.net.http-cli",
+          "roots": [
+            "cmd"
+          ]
+        },
+        ".atto.daemon.toml": {
+          "name": "@acme.net.httpd",
+          "roots": [
+            "cmd"
+          ]
+        }
+      },
+      "error": "E_FOLDER_ROOTS"
+    },
+    {
+      "id": "nested-root",
+      "manifests": {
+        ".atto.cli.toml": {
+          "name": "@acme.net.http-cli",
+          "roots": [
+            "cmd"
+          ]
+        },
+        ".atto.daemon.toml": {
+          "name": "@acme.net.httpd",
+          "roots": [
+            "cmd/daemon"
+          ]
+        }
+      },
+      "error": "E_FOLDER_ROOTS"
+    },
+    {
+      "id": "root-inside-library-root",
+      "manifests": {
+        ".atto.pkg.toml": {
+          "name": "@acme.net.http",
+          "roots": [
+            "src"
+          ]
+        },
+        ".atto.cli.toml": {
+          "name": "@acme.net.http-cli",
+          "roots": [
+            "src/cli"
+          ]
+        }
+      },
+      "error": "E_FOLDER_ROOTS"
+    }
+  ]
+}

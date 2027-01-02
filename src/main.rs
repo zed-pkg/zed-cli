@@ -313,10 +313,51 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         native_options(&cli)?;
         return zed_cli::native_install::run(&cwd, mode, install_bin.as_deref(), *go_offline);
     }
+    if let Cmd::Install {
+        specs,
+        cli: tools,
+        adapter: zed_cli::cli::Adapter::Auto,
+        allow_build: false,
+        allow_native_deps: false,
+        allow_install_hooks: false,
+        native_manager: None,
+        target: None,
+        frozen,
+        ..
+    } = &cli.cmd
+        && specs.is_empty()
+        && tools.is_empty()
+        && !cli.globals.interactive
+        && !cli.globals.git_submodules
+        && zed_cli::native_install::is_plain_npm(&cwd)
+    {
+        native_options(&cli)?;
+        return zed_cli::npm_ci::install_project(*frozen);
+    }
     if let Cmd::Attolang { cmd } = &cli.cmd {
         match cmd {
+            AttolangCmd::Deps | AttolangCmd::Vendor => {
+                let cfg = Config::from_globals(&cli.globals)?;
+                zed_cli::transaction::configure(&cfg.home)?;
+                return zed_cli::project_atto_dependencies(
+                    &cwd,
+                    &cfg.home,
+                    matches!(cmd, AttolangCmd::Vendor),
+                );
+            }
             AttolangCmd::Layers { inventory, profile } => {
                 return zed_cli::attolang::layers::print_plan(inventory, profile);
+            }
+            AttolangCmd::Foreign { json } => {
+                let environment = zed_cli::foreign::environment(&cwd)?;
+                if *json {
+                    println!("{}", serde_json::to_string(&environment)?);
+                } else {
+                    for (name, value) in environment {
+                        println!("export {name}='{}'", value.replace('\'', "'\\''"));
+                    }
+                }
+                return Ok(());
             }
             AttolangCmd::Paths { json } => {
                 let paths =

@@ -3,6 +3,7 @@
 
 pub mod asdf_environment;
 mod atto_lock;
+pub use atto_lock::project_dependencies as project_atto_dependencies;
 mod atto_manifest;
 mod atto_pack;
 mod atto_publish;
@@ -25,6 +26,7 @@ pub mod environment_export_cli;
 pub mod external_subcommands;
 pub mod fetch;
 pub mod flags;
+pub mod foreign;
 pub mod forge_publish;
 pub mod git_submodules;
 pub mod global;
@@ -135,6 +137,7 @@ pub mod native_artifact_store;
 pub mod native_exec;
 pub mod native_host_client;
 pub mod native_install;
+mod new_owner;
 pub mod nix_bundle_write;
 pub mod nix_environment_export;
 pub mod nix_export_bundle;

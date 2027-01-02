@@ -39,10 +39,11 @@ jobs:
               echo "RESULT | $script | $case | exit $old/$new | $(grep -c PASS "$dir/$case.new") PASS lines, stdout $same | $(tail -1 "$dir/$case.old.err" | cut -c1-110) | $(grep -m1 Error "$dir/$case.new.err" | cut -c1-130)"
             done > "$out/$script.txt"
           }
-          compare check-npm-graph zed-npm-ci 'overlapping root requirements' &
-          compare check-npm-ci zed-npm-ci 'nothing' &
+          compare check-npm-graph zed-npm-ci 'not a regular file' &
+          compare check-npm-ci zed-npm-ci 'not made by zed or npm' &
           compare check-npm-shared-cache zed 'unsafe cache directory' &
           compare check-cargo-vendor zed-cargo-vendor 'invalid archive path' &
           wait
           cat "$out"/*.txt
-          test "$(cat "$out"/*.txt | grep -c "stdout identical")" = 16
+          test "$(cat "$out"/*.txt | grep -c '| working | exit 0/0 | .* stdout identical')" = 4 || exit 1
+          test "$(cat "$out"/*.txt | grep -cE '[|] (always-zero|silent|reworded) [|] exit 1/1 [|] .* stdout identical')" = 12

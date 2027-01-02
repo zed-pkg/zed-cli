@@ -6,6 +6,7 @@ on:
       - src/cli.rs
       - src/npm_ci/**
       - scripts/check-npm-graph.ts
+      - scripts/check-npm-overrides.sh
       - src/bin/zed-npm-ci.rs
       - scripts/check-npm-ci.ts
       - scripts/lib/**
@@ -33,6 +34,7 @@ jobs:
       - run: cargo build --locked --bin zed-npm-ci --bin zed
       - run: node scripts/check-npm-graph.ts target/debug/zed-npm-ci
       - run: node scripts/check-npm-ci.ts target/debug/zed-npm-ci
+      - run: bash scripts/check-npm-overrides.sh target/debug/zed
       - name: Download a pinned public tarball and run Node without npm
         run: |
           set -euo pipefail

@@ -59,6 +59,7 @@ const installIn = async (root: string, { cache, offline = true, error }: Expecta
     env: {
       PATH: "",
       HOME: project,
+      ...(env["NODE_EXTRA_CA_CERTS"] !== undefined && { NODE_EXTRA_CA_CERTS: env["NODE_EXTRA_CA_CERTS"] }),
       ...(cache !== null && { ZED_NATIVE_CACHE: cache }),
       ...(offline && { ZED_NPM_OFFLINE: "1" }),
     },

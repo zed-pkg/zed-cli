@@ -31,6 +31,69 @@ sha256sum package*.json > before
 ZED_NPM_OFFLINE=1 PATH="" "$zed" install --ecosystem auto --frozen
 node -e 'require("node:assert/strict").equal(require("ms")("42s"),42000)'
 sha256sum -c before
+mkdir -p "$tmp/plain/packages/tool"
+cd "$tmp/plain"
+echo '{"name":"plain","private":true,"scripts":{"postinstall":"touch unexpected-script"},"workspaces":["packages/*"],"dependencies":{"express":"^4.19.0","react-dom":"^18.0.0","yocto-queue":"1.1.1"},"devDependencies":{"typescript":"~5.6.0"}}' > package.json
+echo '{"name":"tool","version":"1.0.0","bin":"cli.js","dependencies":{"semver":"^6.0.0"}}' > packages/tool/package.json
+printf '#!/usr/bin/env node\nconsole.log(require("semver").major("42.0.0"))\n' > packages/tool/cli.js
+node_bin=$(command -v node)
+check_node_consumers() {
+  PATH="" "$node_bin" --input-type=commonjs -e 'require("node:assert/strict").equal(typeof require("express")(), "function")'
+  PATH="" "$node_bin" --input-type=module <<'JS'
+import Queue from "yocto-queue";
+import assert from "node:assert/strict";
+const queue = new Queue();
+queue.enqueue(42);
+assert.equal(queue.dequeue(),42);
+JS
+  test ! -e unexpected-script
+}
+ZED_PKG_REGISTRY=https://example.invalid ZED_NPM_OFFLINE=1 reject 'native commands require public sources' --frozen
+test ! -e package-lock.json && test ! -e node_modules
+reject 'needs a package-lock.json' --frozen
+PATH="" "$zed" install
+test ! -e .zpkg.toml
+check_node_consumers
+sha256sum package*.json > before
+node -e 'require("react-dom/server"); require("node:assert/strict").equal(typeof require("express")(), "function")'
+test "$(node_modules/.bin/tsc --version | cut -d. -f1)" = 'Version 5'
+test "$(node_modules/.bin/tool)" = 42
+rm -r node_modules
+ZED_NPM_OFFLINE=1 PATH="" "$zed" install --frozen
+check_node_consumers
+test "$(node_modules/.bin/tool)" = 42
+sha256sum -c before
+npm ls --all --json > zed-tree.json
+npm ci --ignore-scripts --no-audit --no-fund
+check_node_consumers
+npm ls --all --json > npm-tree.json
+sha256sum package.json package-lock.json
+node <<'JS'
+const assert = require("node:assert/strict");
+// Compare every name, version and edge. The installers may record different
+// local paths and download metadata for the same graph.
+function graph(item) {
+  assert.equal(item.invalid, undefined);
+  assert.equal(item.extraneous, undefined);
+  return [item.version, Object.fromEntries(Object.entries(item.dependencies || {})
+    .map(([name, child]) => [name, graph(child)]))];
+}
+const tree = require("./zed-tree.json");
+assert.ok(tree.dependencies.express && tree.dependencies["yocto-queue"]);
+assert.deepEqual(graph(tree), graph(require("./npm-tree.json")));
+JS
+test "$(node_modules/.bin/tool)" = 42
+sha256sum -c before
+rm -rf node_modules
+mkdir -p node_modules/.pnpm/other
+touch node_modules/.modules.yaml
+reject 'was not made by zed or npm'
+test -d node_modules/.pnpm/other
+rm -r node_modules package-lock.json
+touch yarn.lock
+reject 'zed cannot read yarn.lock yet'
+test ! -e package-lock.json
+echo 'PASS plain install of an npm project, CJS and ESM without npm, and npm ci graph parity'
 cd "$tmp/rust"
 cat > Cargo.lock <<'LOCK'
 version = 4

@@ -31,37 +31,60 @@ type Project = {
   dependencies: Requirements;
   devDependencies: Requirements;
   peerDependencies?: Requirements;
+  overrides?: Requirements;
 };
 
-const ACCEPTED: readonly string[] = ["nested", "peer-exact", "peer-tilde"];
+const TESTS = [
+  "empty-overrides",
+  "unrelated-override",
+  "override-match",
+  "override-drift",
+  "peer-override-drift",
+  "nested",
+  "shadow",
+  "orphan",
+  "drift",
+  "peer",
+  "parent-link",
+  "cache-link",
+  "range",
+  "invalid-path",
+  "fifo",
+  "overlap",
+  "url",
+  "peer-exact",
+  "peer-tilde",
+  "peer-shadow",
+  "peer-version",
+  "peer-unsupported",
+  "peer-meta",
+  "peer-transitive",
+  "peer-overlap",
+  "peer-drift",
+  "peer-omitted",
+  "peer-root",
+] as const;
 
-/** What the refusal must say, for every case that has to be refused. */
-const REFUSALS: Readonly<Record<string, string>> = {
-  shadow: "incompatible locked version",
-  orphan: "unreachable lock entries",
-  drift: "artifact dependency drift",
-  peer: "explicit root dependency",
+type Test = (typeof TESTS)[number];
+
+/** What the refusal must say. Every other case has to install. */
+const REFUSALS: Readonly<Partial<Record<Test, string>>> = {
+  "empty-overrides": "the lock has b 1.0.1",
+  "unrelated-override": "the lock has b 1.0.1",
+  "override-drift": "the lock has shared 0.1.4",
+  "peer-override-drift": "the lock has shared 0.1.4",
+  shadow: "the lock has b 2.1.3",
+  range: "the lock has b 2.1.3",
+  "invalid-path": "invalid package name",
+  url: "only from registry.npmjs.org",
+  fifo: "not a regular file",
   "parent-link": "cache directory",
   "cache-link": "cache file",
-  range: "incompatible locked version",
-  "invalid-path": "invalid package name",
-  fifo: "nonregular manifest",
-  overlap: "overlapping root requirements",
-  url: "unsupported source",
-  "peer-shadow": "shadowed peer",
-  "peer-version": "incompatible peer",
-  "peer-unsupported": "unsupported peer requirement",
-  "peer-meta": "unsupported peerDependenciesMeta",
-  "peer-transitive": "explicit root dependency",
-  "peer-overlap": "overlapping peer dependency",
-  "peer-drift": "artifact peer dependency drift",
-  "peer-omitted": "artifact peer dependency drift",
-  "peer-root": "unsupported root peerDependencies",
 };
 
-const TOOL_PEER: Readonly<Record<string, string>> = { "peer-exact": "2.1.3", "peer-tilde": "~2.1.0" };
+const TOOL_PEER: Readonly<Partial<Record<Test, string>>> = { "peer-exact": "2.1.3", "peer-tilde": "~2.1.0" };
 
-const exercise = (binary: string, environment: Environment, test: string): Promise<void> =>
+const exercise = (binary: string, environment: Environment, test: Test): Promise<void> =>
   withTemporaryDirectory(async (root) => {
     const cache = join(root, ".zed/npm");
     const outside = join(root, "outside");
@@ -118,7 +141,11 @@ const exercise = (binary: string, environment: Environment, test: string): Promi
     tool.dev = true;
     if (test !== "shadow") add("@org/a/node_modules/b", "1.0.1", "module.exports=1");
 
-    const arrange: Readonly<Record<string, () => void>> = {
+    const override = (overrides: Requirements, dependencies: Requirements): void => {
+      project.overrides = overrides;
+      a.dependencies = { ...a.dependencies, ...dependencies };
+    };
+    const arrange: Readonly<Partial<Record<Test, () => void>>> = {
       "peer-shadow": () => add("tool/node_modules/b", "2.1.3", "module.exports=99"),
       "peer-version": () => (tool.peerDependencies = { b: "^1.0.0" }),
       "peer-unsupported": () => (tool.peerDependencies = { b: ">=2" }),
@@ -138,6 +165,15 @@ const exercise = (binary: string, environment: Environment, test: string): Promi
       "parent-link": () => {
         renameSync(cache, outside);
         symlinkSync(outside, cache);
+      },
+      "empty-overrides": () => override({}, { b: "^2.0.0" }),
+      "unrelated-override": () => override({ shared: "0.1.4" }, { b: "^2.0.0" }),
+      "override-match": () => override({ shared: "0.1.4" }, { shared: "^1.0.0" }),
+      "override-drift": () => override({ shared: "0.2.0" }, { shared: "^1.0.0" }),
+      "peer-override-drift": () => {
+        override({ shared: "0.2.0" }, { shared: undefined });
+        tool.dependencies = {};
+        tool.peerDependencies = { ...toolPeers, shared: "0.1.4" };
       },
       range: () => (project.dependencies["b"] = "~2.0.0"),
       "invalid-path": () => (project.dependencies["../outside"] = "1.0.0"),
@@ -162,15 +198,17 @@ const exercise = (binary: string, environment: Environment, test: string): Promi
       env: { ...environment, PATH: "", ZED_NPM_OFFLINE: "1" },
       timeoutMs: 15_000,
     });
-    if (ACCEPTED.includes(test)) {
+    const refusal = REFUSALS[test];
+    if (refusal === undefined) {
       assert.equal(result.status, 0, `${test}: ${result.stderr}`);
       await runNode("if(require('@org/a')!==42 || require('b')!==2 || require('tool')!==3) process.exit(1)", {
         cwd: root,
         env: environment,
         timeoutMs: 15_000,
       });
+      const unneeded = ["unused", "tool/node_modules"].filter((name) => existsSync(join(modules, name)));
+      assert.deepEqual(unneeded, [], `${test}: installed a package that nothing needs`);
     } else {
-      const refusal = REFUSALS[test] ?? assert.fail(`${test}: no expected refusal`);
       assert.ok(result.status === 1 && !existsSync(modules), `${test}: ${result.stderr}`);
       assert.ok(result.stderr.includes(refusal), `${test}: ${result.stderr}`);
     }
@@ -179,9 +217,4 @@ const exercise = (binary: string, environment: Environment, test: string): Promi
   });
 
 const binary = binaryArgument(argv, "node scripts/check-npm-graph.ts target/debug/zed-npm-ci");
-const [nested = "nested", ...acceptedPeers] = ACCEPTED;
-const refused = Object.keys(REFUSALS);
-const firstPeer = refused.indexOf("peer-shadow");
-for (const test of [nested, ...refused.slice(0, firstPeer), ...acceptedPeers, ...refused.slice(firstPeer)]) {
-  await exercise(binary, env, test);
-}
+for (const test of TESTS) await exercise(binary, env, test);

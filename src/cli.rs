@@ -408,8 +408,8 @@ pub enum Cmd {
     /// Resolve and install dependencies into the selected project
     #[command(alias = "i")]
     Install {
-        /// Restore package-lock.json v3 in a clean project. Always frozen.
-        /// Accepts stable exact, caret and tilde triples. Never runs scripts.
+        /// Install the npm packages of package-lock.json into node_modules.
+        /// Always frozen. Never runs scripts.
         #[arg(long, env = "ZED_PKG_NPM", conflicts_with_all = ["specs", "cli", "cli_target", "cli_install_mode", "install_mode", "adapter", "allow_build", "allow_native_deps", "allow_install_hooks", "native_manager", "target", "allow_no_manifest", "allow_ecosystem_mismatch", "local_registry"])]
         npm: bool,
         /// Locked manifest to consume. Auto requires one unambiguous ecosystem.
@@ -443,7 +443,8 @@ pub enum Cmd {
             default_value = "copy"
         )]
         cli_install_mode: InstallMode,
-        /// Install exactly what .zpkg.lock pins; fail on any drift
+        /// Install exactly what .zpkg.lock pins (package-lock.json in an npm
+        /// project); fail on any drift
         #[arg(long, env = "ZED_PKG_FROZEN")]
         frozen: bool,
         #[arg(
@@ -779,6 +780,10 @@ pub enum Cmd {
 
 #[derive(Debug, Subcommand)]
 pub enum AttolangCmd {
+    /// Use the exact installed Zed store entries through ATTO_HOME/deps
+    Deps,
+    /// Copy installed Atto libraries into .zed/atto for a portable build
+    Vendor,
     /// Plan built-in library sources from a common-source v1 inventory
     Layers {
         inventory: PathBuf,
@@ -788,6 +793,13 @@ pub enum AttolangCmd {
     /// Export installed AttoLang package paths as ATTO_PATH (or JSON)
     Paths {
         /// Emit a machine-readable object containing env, paths, and value
+        #[arg(long, env = "ZED_PKG_ATTOLANG_JSON")]
+        json: bool,
+    },
+    /// Print the environment in which Python, Node.js, Java and Go find the
+    /// packages of .atto.foreign.toml
+    Foreign {
+        /// Emit a JSON object instead of shell commands
         #[arg(long, env = "ZED_PKG_ATTOLANG_JSON")]
         json: bool,
     },
