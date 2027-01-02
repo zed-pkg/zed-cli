@@ -10,6 +10,9 @@ on:
       - '.github/workflows/native-consumers.yml'
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   consumers:
     runs-on: ubuntu-24.04
@@ -28,11 +31,15 @@ jobs:
         with:
           node-version: '24.19.0'
           package-manager-cache: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124
+        with:
+          otp-version: '27.3.4.1'
+          elixir-version: '1.18.4'
       - name: Prepare toolchains and verify release downloads
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y mercurial elixir erlang-dev python3-venv
+          sudo apt-get install -y mercurial python3-venv
           cd "$RUNNER_TEMP"
           python3 -m venv consumer-env
           consumer-env/bin/python -m pip install setuptools wheel
