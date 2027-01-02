@@ -23,7 +23,7 @@ jobs:
       - run: cargo build --locked --bin zed --bin zed-cargo-vendor --bin zed-npm-ci
       - name: Run old and new on a working binary and on three broken ones
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           out="$RUNNER_TEMP/compare"; mkdir -p "$out"
           wrap() { printf '#!/bin/sh\n%s\n' "$2" > "$1"; chmod 755 "$1"; }
           compare() {
@@ -45,4 +45,4 @@ jobs:
           compare check-cargo-vendor zed-cargo-vendor 'invalid archive path' &
           wait
           cat "$out"/*.txt
-          ! grep -q DIFFERENT "$out"/*.txt
+          test "$(cat "$out"/*.txt | grep -c "stdout identical")" = 16
