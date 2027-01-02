@@ -1,6 +1,6 @@
 //! Reachability for the dev, optional and peer flags in the npm lock.
 use super::tree::{Kind, Packages, edge_start, edges, follow, is_folder, lookup};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::json;
 use std::collections::BTreeSet;
 
@@ -13,7 +13,10 @@ fn reached(packages: &Packages, without: &[Kind]) -> Result<BTreeSet<String>> {
         .collect();
     let mut seen: BTreeSet<String> = queue.iter().map(|slot| (*slot).to_owned()).collect();
     while let Some(slot) = queue.pop() {
-        for edge in edges(&packages[slot], is_folder(slot))? {
+        let requirements = edges(&packages[slot], is_folder(slot)).with_context(|| {
+            format!("reading requirements of `{slot}` while computing npm lock flags")
+        })?;
+        for edge in requirements {
             if without.contains(&edge.kind) {
                 continue;
             }
