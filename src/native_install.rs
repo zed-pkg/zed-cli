@@ -52,10 +52,16 @@ fn detect(root: &Path) -> Result<&'static str> {
     selected.context("no native manifest in the current directory")
 }
 
+/// Classify before consulting native registry settings. Atto and Zed
+/// consumers can have a different registry alongside package.json.
+pub fn is_plain_npm(root: &Path) -> bool {
+    present(root, "package.json").unwrap_or(false) && matches!(detect(root), Ok("npm"))
+}
+
 /// `zed install` without anything else, in a project that only npm knows.
 /// False leaves the folder to the rest of zed.
 pub fn plain(root: &Path, frozen: bool) -> Result<bool> {
-    if !present(root, "package.json").unwrap_or(false) || !matches!(detect(root), Ok("npm")) {
+    if !is_plain_npm(root) {
         return Ok(false);
     }
     crate::npm_ci::install_project(frozen)?;

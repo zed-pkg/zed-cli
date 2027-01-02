@@ -48,6 +48,8 @@ assert.equal(queue.dequeue(),42);
 JS
   test ! -e unexpected-script
 }
+ZED_PKG_REGISTRY=https://example.invalid ZED_NPM_OFFLINE=1 reject 'native commands require public sources' --frozen
+test ! -e package-lock.json && test ! -e node_modules
 reject 'needs a package-lock.json' --frozen
 PATH="" "$zed" install
 test ! -e .zpkg.toml
@@ -66,7 +68,20 @@ npm ci --ignore-scripts --no-audit --no-fund
 check_node_consumers
 npm ls --all --json > npm-tree.json
 sha256sum package.json package-lock.json
-node -e 'require("node:assert/strict").deepEqual(require("./zed-tree.json"),require("./npm-tree.json"))'
+node <<'JS'
+const assert = require("node:assert/strict");
+// Compare every name, version and edge. The installers may record different
+// local paths and download metadata for the same graph.
+function graph(item) {
+  assert.equal(item.invalid, undefined);
+  assert.equal(item.extraneous, undefined);
+  return [item.version, Object.fromEntries(Object.entries(item.dependencies || {})
+    .map(([name, child]) => [name, graph(child)]))];
+}
+const tree = require("./zed-tree.json");
+assert.ok(tree.dependencies.express && tree.dependencies["yocto-queue"]);
+assert.deepEqual(graph(tree), graph(require("./npm-tree.json")));
+JS
 test "$(node_modules/.bin/tool)" = 42
 sha256sum -c before
 rm -rf node_modules

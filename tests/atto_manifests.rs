@@ -1455,6 +1455,19 @@ fn shared_ownership_is_checked_before_any_lock_or_edit() {
 fn plain_install_keeps_atto_authority_beside_package_json() {
     let world = World::new();
     library(&world, "http", "1.4.2", "");
+    // The Atto fixture uses a file registry. Native commands require default
+    // registry settings and this test never needs the network.
+    let native = |dir: &str, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_zed"))
+            .current_dir(world.0.path().join(dir))
+            .env_clear()
+            .env("HOME", world.0.path().join("home"))
+            .env("ZED_NPM_OFFLINE", "1")
+            .env("ZED_PKG_INTERACTIVE", "false")
+            .args(args)
+            .output()
+            .unwrap()
+    };
     for (index, marker) in [
         ".atto.pkg.toml",
         ".atto.toml",
@@ -1475,7 +1488,7 @@ fn plain_install_keeps_atto_authority_beside_package_json() {
         );
         world.write(&format!("{dir}/web/package.json"), r#"{"name":"web"}"#);
         let child = format!("{dir}/web");
-        let ambiguous = world.zed(&child, &["install", "--ecosystem", "auto"]);
+        let ambiguous = native(&child, &["install", "--ecosystem", "auto"]);
         assert!(!ambiguous.status.success());
         assert!(said(&ambiguous).contains(marker), "{}", said(&ambiguous));
         assert!(!root.join("web/node_modules").exists());
@@ -1495,7 +1508,8 @@ fn plain_install_keeps_atto_authority_beside_package_json() {
             r#"{"lockfileVersion":3,"packages":{"":{"name":"frontend","version":"1.0.0"}}}"#,
         );
         if cfg!(unix) {
-            world.ok(&dir, &["install", "--ecosystem", "npm", "--frozen"]);
+            let npm = native(&dir, &["install", "--ecosystem", "npm", "--frozen"]);
+            assert!(npm.status.success(), "{}", said(&npm));
             assert!(root.join("node_modules").is_dir());
         }
         assert_eq!(fs::read(root.join(".atto.lock")).unwrap(), lock);
