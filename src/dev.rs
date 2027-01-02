@@ -1882,7 +1882,7 @@ path = "zed_modules/acme/private-lib"
     }
 
     #[test]
-    fn dependency_search_paths_are_rooted_ordered_and_deduplicated() -> anyhow::Result<()> {
+    fn dependency_search_paths_are_rooted_ordered_and_deduplicated() -> super::Result<()> {
         let project = tempfile::tempdir()?;
         let root = project.path();
         let inherited = std::env::join_paths([root.join("vendor dir"), root.join("other")])?;

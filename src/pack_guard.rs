@@ -274,7 +274,7 @@ url = "https://example.invalid/acme/pack-guard.git"
     }
 
     #[test]
-    fn hardened_manifest_strips_nested_vcs_control_files() -> anyhow::Result<()> {
+    fn hardened_manifest_strips_nested_vcs_control_files() -> super::Result<()> {
         let project = tempfile::tempdir()?;
         let manifest_text = manifest_text("");
         fs::write(project.path().join(MANIFEST_FILE), &manifest_text)?;

@@ -154,7 +154,13 @@ its own typed contract rather than rejected as an unknown canonical field.
 zed validate
 zed validate --require-lock
 zed validate --manifest path/to/.zpkg.toml --lock path/to/.zpkg.lock --json
+zed validate --manifest .atto.pkg.toml
 ```
+
+In a folder without a `.zpkg.toml`, `zed validate` checks its
+[Atto manifests](#attolang-projects) instead: names, versions and dependencies,
+and the lock if there is one. Naming one of them checks all of them, because
+they share one lock.
 
 Lockfile v1 does not encode dependency edges. Validation therefore proves that
 every direct runtime/build requirement is present and satisfied when a lock is
@@ -178,7 +184,10 @@ the legacy version route by default or the additive target-qualified route with
 
 | Command | What it does |
 | --- | --- |
-| `zed attolang layers <inventory> --profile <profile>` | Plan [core, alloc or std sources](docs/atto-layers.md) from a common-source inventory |
+| `zed attolang layers <inventory> --profile <profile>` | Plan [core, alloc, std or actor sources](docs/atto-layers.md) from a common-source inventory |
+| `zed attolang deps` | Point the compiler lock at [verified version links](docs/atto-edits.md) in the user dependency folder on Unix |
+| `zed attolang vendor` | Project the same installed graph into portable copies in `.zed/atto` |
+| `zed attolang foreign [--json]` | Print the environment in which Python, Node.js, Java and Go find the [foreign packages](docs/atto-foreign.md) of an Atto project |
 | `zed attolang paths [--json]` | Export installed [Atto import roots](docs/attolang.md) from the local package index without invoking a compiler |
 | `zed validate [--manifest PATH] [--lock PATH] [--require-lock] [--json]` | Validate canonical package metadata offline and without mutation; direct lock coverage is checked, while v1 transitive completeness is explicitly not claimed |
 | `zed init [PROJECT]` | Create the optional project directory and write its `.zpkg.toml` template; `zed init project` infers the package name `project` |
@@ -344,8 +353,10 @@ A project with `.atto.pkg.toml`, `.atto.toml` (or `.atto.app.toml`), `.atto.cli.
 
 - `zed install` takes the `[dependencies]` of all these manifests. `"1.4.2"` means exactly that version, and only an app may write a range.
 - `zed pack` and `zed publish` need a full name such as `@org.project.package`, a `[package.repository]` and, for a library, at least one entry in `[namespaces]`.
+- An app (`.atto.toml` or `.atto.app.toml`) cannot be published. A library, command or daemon can, and each of its dependencies needs an exact version: no range, and no path without a version. This also holds for an Atto manifest that goes into the package next to a `.zpkg.toml`. The registry checks it again.
 - `.atto.ignore` (or `.atto.ignore.txt`) lists files to leave out, in the syntax of `.gitignore`. Files that often hold secrets, such as `.env`, are always left out.
-- With one unlocked Atto manifest, use [`zed add atto:@acme.net.http@1.4.2` or `zed remove atto:@acme.net.http`](docs/atto-edits.md) to edit exact registry pins. Then run `zed install`. Generic commands do not edit Atto manifests.
+- `.atto.foreign.toml` lists packages of npm, PyPI, crates.io, Go and Maven, and files from GitHub, CDNs or Artifactory, for [actors in other languages](docs/atto-foreign.md).
+- With one unlocked Atto manifest, use [`zed add atto:@acme.net.http@1.4.2` or `zed remove atto:@acme.net.http`](docs/atto-edits.md) to edit exact registry pins. Then run `zed install`. For a locked or shared folder, select the owner with `zed add atto:cli:@acme.net.http@1.4.2`. This resolves and installs the graph and updates both locks under one project transaction. Generic commands do not edit Atto manifests.
 
 ### First install without `.zpkg.toml`
 
@@ -468,11 +479,12 @@ A declined answer, EOF, or redirected stdin fails closed.
 
 Install and uninstall protect project-tree changes with durable UUID-v4
 transactions under `.zpkg-staging/<uuid>/`. Replaced paths are renamed into
-the staging area before mutation. Normal errors restore them immediately; a
-hard exit leaves the transaction metadata in place, and the next Zed
-lifecycle invocation recovers it before starting new work. Successful
-transactions remove their staging directory, and packing always excludes
-`.zpkg-staging/**`.
+the staging area before mutation. Normal errors restore them immediately. After
+a hard exit, the next Zed lifecycle invocation recovers them before starting new
+work, using a record in the zed home (`transactions/`). Staged files without
+such a record, for example in a copied or cloned project, are not touched: zed
+stops and says which folder to look at. Successful transactions remove their
+staging directory, and packing always excludes `.zpkg-staging/**`.
 
 ### Monorepo workspaces
 

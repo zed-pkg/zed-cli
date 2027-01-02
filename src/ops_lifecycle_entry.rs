@@ -148,6 +148,27 @@ pub fn publish(
     )
 }
 
+/// An explicit Atto member edit updates the entire graph in one journal.
+pub fn edit_atto(project: &Path, cfg: &Config, kind: &str, spec: &str, add: bool) -> Result<()> {
+    crate::project_lock::with_lock(project, "edit Atto dependency graph", || {
+        crate::transaction::recover_pending(project)?;
+        let phases = [
+            LifecyclePhase::PreInstall,
+            LifecyclePhase::PostInstall,
+            LifecyclePhase::PreUninstall,
+            LifecyclePhase::PostUninstall,
+        ];
+        anyhow::ensure!(
+            !project_boundary::check(project, BoundaryMode::Structural)?.enabled
+                && !lifecycle::has_hooks(project, &phases)?,
+            "Atto edits require a project without lifecycle hooks or conformance commands"
+        );
+        crate::git_submodules::preflight_gitmodules_metadata(project)?;
+        crate::git_submodules::preflight_mutation(project)?;
+        core::edit_atto(project, cfg, kind, spec, add)
+    })
+}
+
 pub fn add(project: &Path, cfg: &Config, spec: &str) -> Result<()> {
     around_with_boundaries(
         project,
