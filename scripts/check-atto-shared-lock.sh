@@ -15,7 +15,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work"/{registry,home,lib/src,consumer/{src,cmd}}
 export HOME="$work/home" ZED_PKG_HOME="$work/store"
 export ZED_PKG_REGISTRY="file://$work/registry" ZED_PKG_SOURCE_FALLBACK=false
-export ZED_PKG_INTERACTIVE=false
+export ZED_PKG_INTERACTIVE=false ATTO_HOME="$work/atto"
 unset ZED_PKG_TOKEN GITHUB_TOKEN GH_TOKEN ATTO_PATHS ORES_PATHS ORESLANG_PATH
 
 cd "$work/lib"
@@ -100,7 +100,7 @@ class Run {
     public static void main(String[] args) throws Exception {
         var stdout = new ByteArrayOutputStream();
         LinkedProgramRunner.run(Path.of("cmd/main.atto").toRealPath(), IsolatePolicy.developer(),
-            ExecutionProfile.serverJit(), Set.of(), Map.of(), stdout, System.err);
+            ExecutionProfile.serverJit(), Set.of(), Map.of("ATTO_HOME", System.getenv("ATTO_HOME")), stdout, System.err);
         var result = stdout.toString(StandardCharsets.UTF_8);
         if (!"42".equals(result)) throw new AssertionError(result);
         System.out.println("guest output " + result);
@@ -115,6 +115,24 @@ for target in java graal; do
     echo "running $target against the frozen Zed graph"
     run_guest "${!cp_var}"
 done
+"$zed" attolang deps
+grep -Fx 'source = "deps:acme/net/numbers/1.4.2"' .atto.lock
+link="$ATTO_HOME/deps/acme/net/numbers/1.4.2"
+test -L "$link"
+test ! -e .zed/atto
+cp .atto.lock "$work/dependency.lock"
+rm "$link"
+"$zed" install --frozen --install-mode copy
+test -L "$link"
+cmp .atto.lock "$work/dependency.lock"
+for target in java graal; do
+    cp_var="${target}_cp"
+    echo "running $target against the dependency link"
+    run_guest "${!cp_var}"
+done
+"$zed" attolang vendor
+cmp .atto.lock "$work/compiler.lock"
+cmp .zpkg.lock "$work/manager.lock"
 echo '// changed' >> .zed/atto/acme/net/numbers/src/lib.atto
 for target in java graal; do
     cp_var="${target}_cp"

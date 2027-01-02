@@ -26,6 +26,7 @@ impl World {
             .args(args)
             .current_dir(root.join(project))
             .env("HOME", root.join("home"))
+            .env("ATTO_HOME", root.join("atto"))
             .env("ZED_PKG_HOME", root.join("store"))
             .env(
                 "ZED_PKG_REGISTRY",
@@ -1185,4 +1186,122 @@ fn scoped_edits_reject_stale_lock_pairs_and_changed_vendor_content() {
     w.write("app/.zed/atto/acme/net/http/extra.atto", "stale");
     unchanged();
     assert!(folder.join(".zed/atto/acme/net/http/extra.atto").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn dependency_links_are_recoverable_exact_and_never_replace_real_files() {
+    use std::os::unix::fs::symlink;
+    let w = World::new();
+    w.publish("http", "1.4.2");
+    w.write(
+        "app/.atto.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@acme.net.http\"=\"1.4.2\"\n",
+        ),
+    );
+    w.ok("app", &["install"]);
+    let root = w.0.path();
+    let app = root.join("app");
+    let read = |name: &str| fs::read_to_string(app.join(name)).unwrap();
+    let vendor = read(".atto.lock");
+    let manager = read(".zpkg.lock");
+    let link = root.join("atto/deps/acme/net/http/1.4.2");
+    let dep = vendor.replace("vendor:.zed/atto/acme/net/http", "deps:acme/net/http/1.4.2");
+    assert_ne!(vendor, dep);
+    w.ok("app", &["attolang", "deps"]);
+    assert_eq!(read(".atto.lock"), dep);
+    assert_eq!(read(".zpkg.lock"), manager);
+    assert!(!app.join(".zed/atto").exists());
+    assert!(link.is_symlink());
+    let real = fs::canonicalize(&link).unwrap();
+    assert!(real.starts_with(fs::canonicalize(root.join("store")).unwrap()));
+    assert!(real.join(".atto.pkg.toml").is_file());
+    fs::remove_file(&link).unwrap();
+    w.ok("app", &["install", "--frozen"]);
+    assert_eq!(read(".atto.lock"), dep);
+    assert_eq!(fs::canonicalize(&link).unwrap(), real);
+    fs::remove_file(&link).unwrap();
+    symlink(root.join("gone"), &link).unwrap();
+    w.ok("app", &["attolang", "deps"]);
+    assert_eq!(fs::canonicalize(&link).unwrap(), real);
+    fs::remove_file(&link).unwrap();
+    fs::write(&link, "owned").unwrap();
+    assert!(!w.zed("app", &["attolang", "deps"]).status.success());
+    assert_eq!(fs::read_to_string(&link).unwrap(), "owned");
+    assert_eq!(read(".atto.lock"), dep);
+    w.ok("app", &["attolang", "vendor"]);
+    assert_eq!(read(".atto.lock"), vendor);
+    assert_eq!(read(".zpkg.lock"), manager);
+    assert!(app.join(".zed/atto/acme/net/http/.atto.pkg.toml").is_file());
+    assert_eq!(fs::read_to_string(&link).unwrap(), "owned");
+}
+
+#[cfg(unix)]
+#[test]
+fn dependency_folder_fails_closed_on_redirected_parents_or_a_changed_store() {
+    use std::os::unix::fs::symlink;
+    let w = World::new();
+    w.publish("http", "1.4.2");
+    w.write(
+        "app/.atto.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@acme.net.http\"=\"1.4.2\"\n",
+        ),
+    );
+    w.ok("app", &["install", "--install-mode", "copy"]);
+    let root = w.0.path();
+    let lock = root.join("app/.atto.lock");
+    let before = fs::read(&lock).unwrap();
+    let outside = root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir_all(root.join("atto/deps")).unwrap();
+    let parent = root.join("atto/deps/acme");
+    symlink(&outside, &parent).unwrap();
+    assert!(!w.zed("app", &["attolang", "deps"]).status.success());
+    assert_eq!(fs::read(&lock).unwrap(), before);
+    assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+    fs::remove_file(&parent).unwrap();
+    w.ok("app", &["attolang", "deps"]);
+    let target = fs::canonicalize(parent.join("net/http/1.4.2")).unwrap();
+    w.ok("app", &["attolang", "vendor"]);
+    fs::write(target.join("unexpected.atto"), "changed").unwrap();
+    let out = w.zed("app", &["attolang", "deps"]);
+    assert!(!out.status.success());
+    assert!(
+        said(&out).contains("store digest mismatch"),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(fs::read(&lock).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn dependency_edits_preserve_link_mode_and_validate_the_entire_lock() {
+    let w = World::new();
+    w.publish("http", "1.4.2");
+    w.publish("extra", "1.0.0");
+    w.write(
+        "app/.atto.toml",
+        &atto(
+            "@acme.bar.app",
+            "[dependencies]\n\"@acme.net.http\"=\"1.4.2\"\n",
+        ),
+    );
+    w.ok("app", &["install"]);
+    w.ok("app", &["attolang", "deps"]);
+    w.ok("app", &["add", "atto:app:@acme.net.extra@1.0.0"]);
+    let lock = w.0.path().join("app/.atto.lock");
+    let text = fs::read_to_string(&lock).unwrap();
+    assert_eq!(text.matches("source = \"deps:").count(), 2);
+    w.ok("app", &["remove", "atto:app:@acme.net.extra"]);
+    let text = fs::read_to_string(&lock).unwrap();
+    assert_eq!(text.matches("source = \"deps:").count(), 1);
+    let altered = text.replace("deps:acme/net/http/", "deps:acme/net/other/");
+    fs::write(&lock, &altered).unwrap();
+    assert!(!w.zed("app", &["install", "--frozen"]).status.success());
+    assert_eq!(fs::read_to_string(&lock).unwrap(), altered);
 }

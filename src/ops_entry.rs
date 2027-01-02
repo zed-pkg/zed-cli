@@ -388,7 +388,7 @@ pub(crate) fn install_with_permissions(
         crate::dart_wiring::rewrite_if_present(project)
             .context("finalizing Dart package-manager wiring")?;
         git_lock.finish(project).context(GitLockFinalizeError)?;
-        crate::atto_lock::refresh(project, frozen).context("writing .atto.lock")?;
+        crate::atto_lock::refresh(project, frozen, &cfg.home).context("writing .atto.lock")?;
         Ok(outcome)
     })
 }

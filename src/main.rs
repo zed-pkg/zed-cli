@@ -315,6 +315,15 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
     if let Cmd::Attolang { cmd } = &cli.cmd {
         match cmd {
+            AttolangCmd::Deps | AttolangCmd::Vendor => {
+                let cfg = Config::from_globals(&cli.globals)?;
+                zed_cli::transaction::configure(&cfg.home)?;
+                return zed_cli::project_atto_dependencies(
+                    &cwd,
+                    &cfg.home,
+                    matches!(cmd, AttolangCmd::Vendor),
+                );
+            }
             AttolangCmd::Layers { inventory, profile } => {
                 return zed_cli::attolang::layers::print_plan(inventory, profile);
             }
