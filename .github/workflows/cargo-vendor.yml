@@ -3,7 +3,8 @@ on:
   pull_request:
     paths:
       - src/bin/zed-cargo-vendor.rs
-      - scripts/check-cargo-vendor.py
+      - scripts/check-cargo-vendor.ts
+      - scripts/lib/**
       - .github/workflows/cargo-vendor.yml
       - Cargo.toml
       - Cargo.lock
@@ -21,5 +22,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
       - run: cargo build --locked --bin zed-cargo-vendor
-      - run: python3 scripts/check-cargo-vendor.py target/debug/zed-cargo-vendor
+      - run: node scripts/check-cargo-vendor.ts target/debug/zed-cargo-vendor
