@@ -1,4 +1,5 @@
 use super::artifact::validate_version_identity;
+use super::cycles::Graph;
 use super::solver::{PreparedInstall, solve_install};
 use super::*;
 use crate::names::Named;
@@ -18,7 +19,7 @@ pub(crate) fn prepare(
     // Solving is where the network would be contacted, so the local registry
     // has to be visible here and not only to the materializer downstream.
     let local = local_index_for_solving(cfg, local_mode)?;
-    let prepared = if manifest.dependencies.is_empty() {
+    let mut prepared = if manifest.dependencies.is_empty() {
         PreparedInstall::default()
     } else {
         run_with_pool(cfg, &context, concurrency, |pool| {
@@ -33,7 +34,19 @@ pub(crate) fn prepare(
         })?
     };
     report_prefetch(prepared.report, concurrency);
+    warn_about_cycles(&mut prepared.graph, Some(&manifest));
     Ok(prepared)
+}
+
+fn warn_about_cycles(graph: &mut Graph, project: Option<&Manifest>) {
+    if let Some(manifest) = project {
+        graph.add(
+            &manifest.full_name(),
+            &manifest.package.version,
+            manifest.dependencies.keys(),
+        );
+    }
+    super::cycles::report(graph);
 }
 
 /// Warm the content-addressed store for an install. Non-frozen installs use the
@@ -59,8 +72,10 @@ pub(crate) fn prefetch_with_mode(
     // Frozen replay is lock-authoritative: the lockfile never pins a live
     // source link, so there is nothing here for the local registry to answer.
     let concurrency = install_concurrency();
-    let report = prefetch_locked(project, cfg, concurrency)?;
+    let (report, mut graph) = prefetch_locked(project, cfg, concurrency)?;
     report_prefetch(report, concurrency);
+    // A lockfile alone is enough here, so the manifest may be missing.
+    warn_about_cycles(&mut graph, read_manifest(project).ok().as_ref());
     Ok(report)
 }
 
@@ -93,7 +108,7 @@ pub(super) fn normalize_concurrency(raw: Option<&str>) -> usize {
         .min(MAX_INSTALL_CONCURRENCY)
 }
 
-fn run_with_pool<T>(
+pub(super) fn run_with_pool<T>(
     cfg: &Config,
     context: &MirrorContext,
     concurrency: usize,
@@ -148,7 +163,11 @@ pub(crate) fn project_trust_anchors(project: &Path) -> TrustAnchors {
         .unwrap_or_default()
 }
 
-fn prefetch_locked(project: &Path, cfg: &Config, concurrency: usize) -> Result<PrefetchReport> {
+fn prefetch_locked(
+    project: &Path,
+    cfg: &Config,
+    concurrency: usize,
+) -> Result<(PrefetchReport, Graph)> {
     let lock_path = project.join(LOCKFILE_FILE);
     let text = fs::read_to_string(&lock_path)
         .with_context(|| format!("--frozen requires {}", lock_path.display()))?;
@@ -240,7 +259,7 @@ fn prefetch_locked(project: &Path, cfg: &Config, concurrency: usize) -> Result<P
     }
 
     if tasks.is_empty() {
-        return Ok(PrefetchReport::default());
+        return Ok(Default::default());
     }
 
     run_with_pool(cfg, &context, concurrency, |pool| {
@@ -249,15 +268,22 @@ fn prefetch_locked(project: &Path, cfg: &Config, concurrency: usize) -> Result<P
             pool.submit(task)?;
         }
         let mut downloaded = 0usize;
+        let mut graph = Graph::default();
         let mut buffered_results: BTreeMap<usize, Result<FetchResult>> = BTreeMap::new();
-        for expected in 0..total {
+        for (expected, locked) in lock.packages.iter().enumerate() {
             let result = receive_in_order(pool, &mut buffered_results, expected)?;
             downloaded += usize::from(result.downloaded);
+            graph.add(
+                &locked.full_name(),
+                &locked.version,
+                result.dependencies.keys(),
+            );
         }
-        Ok(PrefetchReport {
+        let report = PrefetchReport {
             resolved: total,
             downloaded,
-        })
+        };
+        Ok((report, graph))
     })
 }
 

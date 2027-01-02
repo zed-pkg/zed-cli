@@ -37,13 +37,16 @@ pub(crate) const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 /// What `[package].kind` says in this manifest, if it is there.
 pub(crate) fn kind_of(file: &str) -> Option<&'static str> {
-    match file {
-        LIBRARY_FILE => Some("library"),
-        CLI_FILE => Some("cli"),
-        DAEMON_FILE => Some("daemon"),
-        file if APP_FILES.contains(&file) => Some("app"),
-        _ => None,
+    if APP_FILES.contains(&file) {
+        return Some("app");
     }
+    [
+        (LIBRARY_FILE, "library"),
+        (CLI_FILE, "cli"),
+        (DAEMON_FILE, "daemon"),
+    ]
+    .into_iter()
+    .find_map(|(path, kind)| (file == path).then_some(kind))
 }
 
 /// Whether this folder has a manifest that Zed reads, `.zpkg.toml` or Atto's.
@@ -886,7 +889,10 @@ fn local_paths(root: &Path, packages: &[Package]) -> Result<BTreeMap<String, Str
     while let Some((base, file, name, path, version)) = queue.pop() {
         let Some(path) = path else { continue };
         let folder = fold(&base.join(&path));
-        let shown = folder.to_string_lossy().replace('\\', "/");
+        let shown = match folder.to_string_lossy().replace('\\', "/") {
+            shown if shown.is_empty() => ".".to_owned(),
+            shown => shown,
+        };
         if let Some(other) = found.get(&name) {
             ensure!(
                 *other == shown,

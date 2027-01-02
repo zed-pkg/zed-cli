@@ -1,0 +1,318 @@
+{
+  "about": "What may not be published because packages depend on each other. The registry (zed-infra workers/shared/circular.js) and `zed publish` (zed-cli src/install_graph/publish_check.rs) both run these cases. Keep the two copies identical.",
+  "cases": [
+    {
+      "id": "no-dependencies",
+      "why": "Nothing to follow.",
+      "publish": {
+        "name": "@a.b.top",
+        "version": "1.0.0",
+        "dependencies": {}
+      },
+      "registry": {},
+      "circles": []
+    },
+    {
+      "id": "itself",
+      "why": "Any version of the package itself closes a circle.",
+      "publish": {
+        "name": "a/old",
+        "version": "1.0.0",
+        "dependencies": {
+          "a/old": "^1"
+        }
+      },
+      "registry": {},
+      "circles": [
+        [
+          "a/old@1.0.0",
+          "a/old@1.0.0"
+        ]
+      ]
+    },
+    {
+      "id": "two",
+      "why": "The package that closes a circle of two.",
+      "publish": {
+        "name": "@a.b.pong",
+        "version": "1.0.0",
+        "dependencies": {
+          "@a.b.ping": "=1.0.0"
+        }
+      },
+      "registry": {
+        "@a.b.ping@1.0.0": {
+          "@a.b.pong": "=1.0.0"
+        }
+      },
+      "circles": [
+        [
+          "@a.b.ping@1.0.0",
+          "@a.b.pong@1.0.0",
+          "@a.b.ping@1.0.0"
+        ]
+      ]
+    },
+    {
+      "id": "three-with-ranges",
+      "why": "Ranges take the newest version that fits.",
+      "publish": {
+        "name": "@a.b.z",
+        "version": "1.0.0",
+        "dependencies": {
+          "@a.b.leaf": "^1",
+          "@a.b.x": "^1.0.0"
+        }
+      },
+      "registry": {
+        "@a.b.x@1.0.0": {
+          "@a.b.leaf": "^1",
+          "@a.b.y": "^1.0.0"
+        },
+        "@a.b.y@1.0.0": {},
+        "@a.b.y@1.2.0": {
+          "@a.b.z": "=1.0.0"
+        },
+        "@a.b.leaf@1.0.0": {}
+      },
+      "circles": [
+        [
+          "@a.b.x@1.0.0",
+          "@a.b.y@1.2.0",
+          "@a.b.z@1.0.0",
+          "@a.b.x@1.0.0"
+        ]
+      ]
+    },
+    {
+      "id": "deep",
+      "why": "A circle far down, which the package only leads to.",
+      "publish": {
+        "name": "@a.b.top",
+        "version": "1.0.0",
+        "dependencies": {
+          "@a.b.one": "^1"
+        }
+      },
+      "registry": {
+        "@a.b.one@1.0.0": {
+          "@a.b.two": "^1"
+        },
+        "@a.b.two@1.0.0": {
+          "@a.b.ping": "=1.0.0"
+        },
+        "@a.b.ping@1.0.0": {
+          "@a.b.pong": "=1.0.0"
+        },
+        "@a.b.pong@1.0.0": {
+          "@a.b.ping": "=1.0.0"
+        }
+      },
+      "circles": [
+        [
+          "@a.b.ping@1.0.0",
+          "@a.b.pong@1.0.0",
+          "@a.b.ping@1.0.0"
+        ]
+      ]
+    },
+    {
+      "id": "several",
+      "why": "Every circle is named, not only the first.",
+      "publish": {
+        "name": "@a.b.top",
+        "version": "1.0.0",
+        "dependencies": {
+          "@a.b.ping": "^1",
+          "@a.b.left": "^1"
+        }
+      },
+      "registry": {
+        "@a.b.ping@1.0.0": {
+          "@a.b.pong": "^1"
+        },
+        "@a.b.pong@1.0.0": {
+          "@a.b.ping": "^1",
+          "@a.b.top": "^1"
+        },
+        "@a.b.left@1.0.0": {
+          "@a.b.right": "^1"
+        },
+        "@a.b.right@1.0.0": {
+          "@a.b.left": "^1"
+        }
+      },
+      "circles": [
+        [
+          "@a.b.left@1.0.0",
+          "@a.b.right@1.0.0",
+          "@a.b.left@1.0.0"
+        ],
+        [
+          "@a.b.ping@1.0.0",
+          "@a.b.pong@1.0.0",
+          "@a.b.ping@1.0.0"
+        ],
+        [
+          "@a.b.ping@1.0.0",
+          "@a.b.pong@1.0.0",
+          "@a.b.top@1.0.0",
+          "@a.b.ping@1.0.0"
+        ]
+      ]
+    },
+    {
+      "id": "diamond",
+      "why": "Two ways to one package are no circle.",
+      "publish": {
+        "name": "@a.b.top",
+        "version": "1.0.0",
+        "dependencies": {
+          "@a.b.l": "=1.0.0",
+          "@a.b.r": "=1.0.0"
+        }
+      },
+      "registry": {
+        "@a.b.l@1.0.0": {
+          "@a.b.base": "=1.0.0"
+        },
+        "@a.b.r@1.0.0": {
+          "@a.b.base": "=1.0.0"
+        },
+        "@a.b.base@1.0.0": {}
+      },
+      "circles": []
+    },
+    {
+      "id": "partner-missing",
+      "why": "The first package of a circle names one that is not there yet.",
+      "publish": {
+        "name": "@a.b.ping",
+        "version": "1.0.0",
+        "dependencies": {
+          "@a.b.pong": "=1.0.0"
+        }
+      },
+      "registry": {},
+      "circles": []
+    },
+    {
+      "id": "turned-round",
+      "why": "The newest `one` no longer needs `two`.",
+      "publish": {
+        "name": "@a.b.two",
+        "version": "2.0.0",
+        "dependencies": {
+          "@a.b.one": "^1"
+        }
+      },
+      "registry": {
+        "@a.b.one@1.0.0": {
+          "@a.b.two": "^1"
+        },
+        "@a.b.two@1.0.0": {},
+        "@a.b.one@1.1.0": {}
+      },
+      "circles": []
+    },
+    {
+      "id": "turned-round-but-pinned",
+      "why": "An exact version still takes the old `one`.",
+      "publish": {
+        "name": "@a.b.two",
+        "version": "2.0.0",
+        "dependencies": {
+          "@a.b.one": "=1.0.0"
+        }
+      },
+      "registry": {
+        "@a.b.one@1.0.0": {
+          "@a.b.two": "^1"
+        },
+        "@a.b.two@1.0.0": {},
+        "@a.b.one@1.1.0": {}
+      },
+      "circles": [
+        [
+          "@a.b.one@1.0.0",
+          "@a.b.two@2.0.0",
+          "@a.b.one@1.0.0"
+        ]
+      ]
+    },
+    {
+      "id": "older-version-of-itself",
+      "why": "A new version that leads back to an older one of itself.",
+      "publish": {
+        "name": "@a.b.text",
+        "version": "0.3.0",
+        "dependencies": {
+          "@a.b.greet": "=0.2.0"
+        }
+      },
+      "registry": {
+        "@a.b.text@0.2.0": {},
+        "@a.b.greet@0.2.0": {
+          "@a.b.text": "=0.2.0"
+        }
+      },
+      "circles": [
+        [
+          "@a.b.greet@0.2.0",
+          "@a.b.text@0.3.0",
+          "@a.b.greet@0.2.0"
+        ]
+      ]
+    },
+    {
+      "id": "owned-by-a-domain",
+      "why": "Names of domain owners count like others.",
+      "publish": {
+        "name": "com.a.b.pong",
+        "version": "1.0.0",
+        "dependencies": {
+          "@a.b.ping": "^1"
+        }
+      },
+      "registry": {
+        "@a.b.ping@1.0.0": {
+          "com.a.b.pong": "^1"
+        }
+      },
+      "circles": [
+        [
+          "@a.b.ping@1.0.0",
+          "com.a.b.pong@1.0.0",
+          "@a.b.ping@1.0.0"
+        ]
+      ]
+    },
+    {
+      "id": "another-version-far-down",
+      "why": "A dependency that leads back to an older version of itself counts too. No installer could take both.",
+      "publish": {
+        "name": "@a.b.top",
+        "version": "1.0.0",
+        "dependencies": {
+          "@a.b.one": "=2.0.0"
+        }
+      },
+      "registry": {
+        "@a.b.one@2.0.0": {
+          "@a.b.two": "=1.0.0"
+        },
+        "@a.b.two@1.0.0": {
+          "@a.b.one": "=1.0.0"
+        },
+        "@a.b.one@1.0.0": {}
+      },
+      "circles": [
+        [
+          "@a.b.one@2.0.0",
+          "@a.b.two@1.0.0",
+          "@a.b.one@2.0.0"
+        ]
+      ]
+    }
+  ]
+}

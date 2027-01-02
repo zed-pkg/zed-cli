@@ -113,6 +113,20 @@ impl KeyStore {
     /// Refuses to overwrite: silently replacing a signing key would make every
     /// previously published signature unverifiable, with no way back.
     pub fn generate(&self, org: &str, key_id: &str) -> Result<(StoredPrivateKey, PathBuf)> {
+        // The registry takes the same names, and no other one is a safe file name.
+        ensure!(
+            key_id.len() <= 64
+                && key_id.starts_with(|first: char| first.is_ascii_alphanumeric())
+                && key_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)),
+            "a key id has up to 64 letters, digits, dots, hyphens and underscores, and starts \
+             with a letter or digit"
+        );
+        ensure!(
+            crate::names::is_pair(org, "x") || crate::names::is_pair(org, "x.x"),
+            "`{org}` is not the name of an organization"
+        );
         let path = self.path_for(org, key_id);
         ensure!(
             !path.exists(),
@@ -159,6 +173,19 @@ impl KeyStore {
             path.display()
         );
         Ok(stored)
+    }
+
+    /// Every key that could sign for an org here: the one in the environment
+    /// first, then those on disk.
+    pub fn held(&self, org: &str) -> Result<Vec<StoredPrivateKey>> {
+        let mut held = Vec::new();
+        if let Ok(raw) = std::env::var(SIGNING_KEY_ENV)
+            && !raw.trim().is_empty()
+        {
+            held.push(parse_env_key(&raw, org, SIGNING_KEY_ENV)?);
+        }
+        held.extend(self.list(org)?);
+        Ok(held)
     }
 
     /// Every key this machine holds for an org.

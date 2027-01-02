@@ -9,7 +9,6 @@
 //! has the cases that both are tested with.
 
 use std::fs;
-use std::io::Read;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -42,31 +41,38 @@ pub(crate) fn check_packages(packages: &[PackagedTarget]) -> Result<()> {
 
 fn check_archive(path: &Path, name: &str, version: &str) -> Result<()> {
     let file = fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
-    let mut found: Option<String> = None;
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let Some(file) = at_root(&entry.path()?) else {
-            continue;
-        };
-        refuse_app(&file)?;
-        if kind_of(&file).is_none() {
-            continue;
-        }
-        if let Some(other) = &found {
-            bail!("the package has both {other} and {file}; publish each from its own folder");
-        }
-        ensure!(
-            entry.size() <= MAX_MANIFEST_BYTES,
-            "{file} is larger than 1 MiB"
-        );
-        let mut text = String::new();
-        entry
-            .read_to_string(&mut text)
-            .with_context(|| format!("reading {file}"))?;
-        check(&file, &text, name, version)?;
-        found = Some(file);
-    }
+    tar::Archive::new(flate2::read::GzDecoder::new(file))
+        .entries()?
+        .try_fold(
+            None,
+            |found: Option<String>, entry| -> Result<Option<String>> {
+                let entry = entry?;
+                let Some(file) = at_root(&entry.path()?) else {
+                    return Ok(found);
+                };
+                refuse_app(&file)?;
+                if kind_of(&file).is_none() {
+                    return Ok(found);
+                }
+                if let Some(other) = found {
+                    bail!(
+                        "the package has both {other} and {file}; publish each from its own folder"
+                    );
+                }
+                ensure!(
+                    entry.header().entry_type().is_file(),
+                    "{file} must be a regular file"
+                );
+                ensure!(
+                    entry.size() <= MAX_MANIFEST_BYTES,
+                    "{file} is larger than 1 MiB"
+                );
+                let text =
+                    std::io::read_to_string(entry).with_context(|| format!("reading {file}"))?;
+                check(&file, &text, name, version)?;
+                Ok(Some(file))
+            },
+        )?;
     Ok(())
 }
 
@@ -74,10 +80,10 @@ fn check_archive(path: &Path, name: &str, version: &str) -> Result<()> {
 /// read `.Atto.toml` as the same file.
 fn at_root(path: &Path) -> Option<String> {
     let parts: Vec<_> = path.iter().collect();
-    match parts[..] {
-        [_, file] => Some(file.to_str()?.to_ascii_lowercase()),
-        _ => None,
-    }
+    let [_, file] = parts.as_slice() else {
+        return None;
+    };
+    Some(file.to_str()?.to_ascii_lowercase())
 }
 
 pub(crate) fn refuse_app(file: &str) -> Result<()> {
@@ -203,7 +209,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_registry_and_this_program_agree() {
+    fn the_registry_and_this_program_agree() -> Result<()> {
         #[derive(serde::Deserialize)]
         struct Case {
             id: String,
@@ -217,11 +223,11 @@ mod tests {
         }
         let Cases { cases } = serde_json::from_str(include_str!(
             "../tests/fixtures/atto-published-manifests-v1.json"
-        ))
-        .unwrap();
+        ))?;
         assert!(cases.len() > 30);
         for case in cases {
-            let file = at_root(&Path::new("pkg").join(&case.file)).unwrap();
+            let file = at_root(&Path::new("pkg").join(&case.file))
+                .context("test fixture must describe a root entry")?;
             let result = refuse_app(&file)
                 .and_then(|()| check(&file, &case.text, "@acme.net.http", "1.4.2"));
             match (result, case.says) {
@@ -230,22 +236,24 @@ mod tests {
                     let error = format!("{error:#}");
                     assert!(error.contains(&says), "{}: {error}", case.id);
                 }
-                (result, says) => panic!("{}: {result:?}, expected {says:?}", case.id),
+                (result, says) => bail!("{}: {result:?}, expected {says:?}", case.id),
             }
         }
+        Ok(())
     }
 
     #[test]
-    fn a_domain_publishes_under_its_own_name_only() {
+    fn a_domain_publishes_under_its_own_name_only() -> Result<()> {
         let publish = |own: &str| {
             let text = format!("[package]\nname = \"{own}\"\n");
             check(".atto.pkg.toml", &text, "com.acme.net.http", "1.4.2")
         };
-        publish("com.acme.net.http").unwrap();
+        publish("com.acme.net.http")?;
         for other in ["@acme.net.http", "http"] {
             let error = format!("{:#}", publish(other).unwrap_err());
             assert!(error.contains("the name of another package"), "{error}");
         }
+        Ok(())
     }
 
     #[test]
