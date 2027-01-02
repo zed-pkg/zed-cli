@@ -1,6 +1,6 @@
 //! Explicit native install dispatch before the mutable Zed lifecycle.
 use anyhow::{Context, Result, bail, ensure};
-use std::{io::ErrorKind, path::Path, process::Command};
+use std::{io::ErrorKind, path::Path};
 
 const INPUTS: [(&str, [&str; 2]); 3] = [
     ("npm", ["package.json", "package-lock.json"]),
@@ -98,17 +98,9 @@ pub fn run(root: &Path, mode: &str, bin: Option<&str>, offline: bool) -> Result<
         "rust" => crate::cargo_vendor::install(bin),
         "go" => {
             ensure!(cfg!(target_os = "linux"), "Go install requires Linux");
-            let mut cmd = Command::new("python3");
-            crate::child_env::without_zed_secrets(&mut cmd);
-            cmd.args(["-I", "-c", include_str!("../scripts/zed-go.py")]);
-            if offline {
-                cmd.arg("--offline");
-            }
-            if let Some(name) = bin {
-                cmd.arg("--install").arg(name);
-            }
-            let status = cmd.status().context("Go install requires Python 3")?;
-            ensure!(status.success(), "Go installer failed with {status}");
+            #[cfg(unix)]
+            crate::go_install::install(root, offline, bin, &mut std::io::stdout())
+                .context("Go install failed")?;
             Ok(())
         }
         _ => bail!("unsupported ecosystem"),

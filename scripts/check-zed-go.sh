@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-tool="$(realpath "$(dirname "$0")/zed-go.py")"
+# Build it first: cargo build --locked --bin zed-go
+tool="$(realpath "${ZED_GO:-target/debug/zed-go}")"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
@@ -23,7 +24,7 @@ cmd=github.com/joho/godotenv/cmd/godotenv
 expect_error() {
   local reason="$1"
   shift
-  if python3 "$tool" "$@" >out 2>err; then exit 1; fi
+  if "$tool" "$@" >out 2>err; then exit 1; fi
   grep -F "$reason" err
   test ! -e zed-go-bin/godotenv
 }
@@ -34,11 +35,10 @@ echo 'replace github.com/joho/godotenv => ./local' >>go.mod
 expect_error 'unsupported go.mod directive'
 mv mod.bak go.mod
 # Acquisition must not invoke Go.
-python="$(command -v python3)"
-PATH="" "$python" "$tool"
+PATH="" "$tool"
 # Offline build with ambient proxy and Go settings poisoned.
 export HTTPS_PROXY=http://127.0.0.1:1 GOPROXY=off GOFLAGS=-bogus
-python3 "$tool" --offline --install "$cmd"
+"$tool" --offline --install "$cmd"
 echo 'ZED_GO_VALUE=42' >fixture.env
 test "$(zed-go-bin/godotenv -f fixture.env printenv ZED_GO_VALUE)" = 42
 echo 'PASS pinned executable returned 42'

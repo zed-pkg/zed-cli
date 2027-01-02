@@ -12,7 +12,8 @@ on:
       - src/native_exec.rs
       - src/cargo_vendor.rs
       - src/npm_ci/**
-      - scripts/zed-go.py
+      - src/go_install/**
+      - src/bin/zed-go.rs
       - scripts/check-zed-go-mvs.sh
       - scripts/check-npm-graph.py
       - scripts/check-npm-workspaces.sh
@@ -33,7 +34,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - run: cargo build --locked --bin zed --bin zed-cargo-vendor --bin zed-npm-ci
+      - run: cargo build --locked --bin zed --bin zed-cargo-vendor --bin zed-go --bin zed-npm-ci
       - run: bash scripts/check-npm-workspaces.sh
       - run: bash scripts/check-native-add.sh
       - run: bash scripts/check-native-install.sh
