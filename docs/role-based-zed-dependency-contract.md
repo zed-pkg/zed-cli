@@ -59,11 +59,11 @@ Manifest and lock changes form one cohort transaction:
 5. re-audit the complete cohort;
 6. restore every manifest and lock snapshot if any command or validation fails.
 
-An interruption with Ctrl-C also restores the files. Nothing can restore them if the program is killed or the computer stops: check the folders with your version control then, because the next `fix` cannot see that a lock is old. Run only one `fix` at a time on the same folders, and don't edit their manifests meanwhile.
+Ctrl-C and `kill` stop the lock command and then restore the files; a second Ctrl-C kills a lock command that does not stop. Nothing can restore them if the program is killed or the computer stops: check the folders with your version control then, because the next `fix` cannot see that a lock is old. Run only one `fix` at a time on the same folders, and don't edit their manifests meanwhile.
 
 If a file cannot be restored, the others still are. The status is then `rollback-failed`, and `not_restored` names the file.
 
-Links below the given folders are not followed, so installed packages in `zed_modules` and the shared store are never read or changed.
+Links below the given folders are not followed, so `fix` does not reach linked packages in `zed_modules` or the shared store. Packages installed with `--install-mode copy` are ordinary folders and are scanned like the others: give `fix` folders without them.
 
 A successful second `fix` run is a no-op and does not run the lock command again. This makes the command suitable for pre-build checks, controlled fleet migrations, and CI idempotency tests.
 

@@ -6,10 +6,12 @@
  * back if anything fails.
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { chmodSync, closeSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { argv } from "node:process";
+import { setImmediate } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { printErrorLine, printLine } from "../../scripts/lib/harness.ts";
 import { isTable, parseToml } from "../../scripts/lib/toml.ts";
@@ -232,13 +234,12 @@ const planChanges = ({ packages, findings }: Cohort): readonly Change[] =>
     })
     .toSorted((left, right) => order(left.manifest, right.manifest) || order(left.dependency, right.dependency));
 
-/** Replace a file in one step. It keeps its permissions, or gets those of a file that is gone. */
-const replaceFile = (path: string, content: string | Uint8Array, missing?: number): void => {
-  const mode = statSync(path, { throwIfNoEntry: false })?.mode ?? missing;
+/** Replace a file in one step. */
+const replaceFile = (path: string, content: string | Uint8Array, mode: number): void => {
   const temporary = `${path}.${process.pid}.tmp`;
   try {
     writeFileSync(temporary, content, { flag: "wx", flush: true });
-    if (mode !== undefined) chmodSync(temporary, mode & 0o777);
+    chmodSync(temporary, mode & 0o777);
     renameSync(temporary, path);
   } finally {
     rmSync(temporary, { force: true });
@@ -269,13 +270,39 @@ const splitCommand = (text: string): readonly string[] => {
   );
 };
 
-/** The output goes to stderr, because stdout is for the report. */
-const runLockCommand = (command: string, folder: string): void => {
+type Ending = Readonly<{ code: number | null; signal: string | null; error?: string }>;
+
+/**
+ * Runs lock commands until one of them fails or this program is asked to stop. It then passes the
+ * signal on, and a second signal kills the command.
+ */
+const lockRunner = (command: string): Readonly<{ run: (folder: string) => Promise<void>; close: () => void }> => {
   const [program = "", ...rest] = splitCommand(command);
-  const result = spawnSync(program, rest, { cwd: folder, stdio: ["ignore", process.stderr.fd, "inherit"] });
-  assert.ok(!result.error, `the lock command did not start: ${result.error?.message}`);
-  assert.ok(result.status === 0, `lock command failed with ${result.signal ?? `exit code ${result.status}`} in ${folder}`);
-  assert.ok(isFile(join(folder, LOCK)), `lock command succeeded but did not create ${join(folder, LOCK)}`);
+  const state: { child: ChildProcess | null; stopped: string | null } = { child: null, stopped: null };
+  const stop = (signal: NodeJS.Signals): void => {
+    state.child?.kill(state.stopped === null ? signal : "SIGKILL");
+    state.stopped = signal;
+  };
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  signals.forEach((signal) => process.on(signal, stop));
+  const run = async (folder: string): Promise<void> => {
+    // Signals that came while files were read or written arrive now.
+    await setImmediate();
+    assert.ok(state.stopped === null, `stopped by ${state.stopped}`);
+    // The output goes to stderr, because stdout is for the report.
+    const child = spawn(program, rest, { cwd: folder, stdio: ["ignore", process.stderr.fd, "inherit"] });
+    state.child = child;
+    const { code, signal, error } = await new Promise<Ending>((resolve) => {
+      child.once("error", ({ message }) => child.pid === undefined && resolve({ code: null, signal: null, error: message }));
+      child.once("close", (code, signal) => resolve({ code, signal }));
+    });
+    state.child = null;
+    assert.ok(state.stopped === null, `stopped by ${state.stopped}`);
+    assert.ok(error === undefined, `the lock command did not start: ${error}`);
+    assert.ok(code === 0, `lock command failed with ${signal ?? `exit code ${code}`} in ${folder}`);
+    assert.ok(isFile(join(folder, LOCK)), `lock command succeeded but did not create ${join(folder, LOCK)}`);
+  };
+  return { run, close: () => signals.forEach((signal) => process.off(signal, stop)) };
 };
 
 const isFile = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
@@ -301,35 +328,44 @@ const save = (path: string): Saved => {
   return { path, content: readFileSync(path), mode: found.mode };
 };
 
-const restore = (saved: Saved): void => {
-  // The lock command may have made a folder or a link where there was a file or nothing.
-  if (saved.content === null || !isFile(saved.path)) rmSync(saved.path, { recursive: true, force: true });
-  if (saved.content !== null) replaceFile(saved.path, saved.content, saved.mode);
+const restore = ({ path, ...saved }: Saved): void => {
+  const now = lstatSync(path, { throwIfNoEntry: false });
+  if (saved.content === null) return rmSync(path, { recursive: true, force: true });
+  if (now?.isFile() && now.mode === saved.mode && readFileSync(path).equals(saved.content)) return;
+  // The lock command may have made a folder or a link where there was a file.
+  if (!now?.isFile()) rmSync(path, { recursive: true, force: true });
+  replaceFile(path, saved.content, saved.mode);
 };
 
 type Applied = Readonly<{ error: string | null; notRestored: readonly string[] }>;
 
+const requireClean = (roots: readonly string[], changed: readonly string[]): void => {
+  const { packages, findings } = loadCohort(roots);
+  const found = new Set(packages.map(({ manifest }) => manifest));
+  const missing = changed.filter((manifest) => !found.has(manifest));
+  assert.ok(missing.length === 0, `the lock command removed or broke ${missing.join(", ")}`);
+  const messages = findings.map(({ code, message }) => `${code}: ${message}`).join("; ");
+  assert.ok(messages === "", `post-fix role graph is not clean: ${messages}`);
+};
+
 /** Write the new manifests and refresh the locks. On any failure put every file back that can be. */
-const apply = (options: Options, patched: ReadonlyMap<string, string>): Applied => {
-  const saved = [...patched.keys()].flatMap((manifest) => [manifest, join(dirname(manifest), LOCK)]).map(save);
-  // Ctrl-C also ends the lock command. Without a handler this program would end before it restores.
-  const ignore = (): void => {};
-  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-  signals.forEach((signal) => process.on(signal, ignore));
-  const result = attempt(() => {
-    patched.forEach((text, manifest) => replaceFile(manifest, text));
-    patched.forEach((_text, manifest) => runLockCommand(options.lockCommand, dirname(manifest)));
-    const messages = loadCohort(options.roots).findings.map(({ code, message }) => `${code}: ${message}`).join("; ");
-    assert.ok(messages === "", `post-fix role graph is not clean: ${messages}`);
-  });
-  const notRestored = result.ok
-    ? []
-    : saved.flatMap((item) => {
-        const restored = attempt(() => restore(item));
-        return restored.ok ? [] : [`${item.path}: ${restored.error}`];
-      });
-  signals.forEach((signal) => process.off(signal, ignore));
-  return { error: result.ok ? null : result.error, notRestored };
+const apply = async (options: Options, patched: ReadonlyMap<string, string>, saved: readonly Saved[]): Promise<Applied> => {
+  const lock = lockRunner(options.lockCommand);
+  const manifests = [...patched.keys()];
+  try {
+    patched.forEach((text, manifest) => replaceFile(manifest, text, statSync(manifest).mode));
+    await manifests.reduce((done, manifest) => done.then(() => lock.run(dirname(manifest))), Promise.resolve());
+    requireClean(options.roots, manifests);
+    return { error: null, notRestored: [] };
+  } catch (error) {
+    const notRestored = saved.flatMap((item) => {
+      const restored = attempt(() => restore(item));
+      return restored.ok ? [] : [`${item.path}: ${restored.error}`];
+    });
+    return { error: error instanceof Error ? error.message : String(error), notRestored };
+  } finally {
+    lock.close();
+  }
 };
 
 /** The text of a manifest with the new versions. An error names the file. */
@@ -339,10 +375,12 @@ const patch = (manifest: string, changes: readonly Change[]): string => {
   return result.ok ? result.value : assert.fail(`${manifest}: ${result.error}`);
 };
 
-const fix = (options: Options): number => {
+const fix = async (options: Options): Promise<number> => {
   const { output, dryRun, lockCommand } = options;
   splitCommand(lockCommand);
   // A report that cannot be written has to fail before anything changes.
+  const reserved = output !== undefined && [MANIFEST, LOCK].includes(basename(output));
+  assert.ok(!reserved, "--output must not be a manifest or a lock");
   if (output !== undefined) closeSync(openSync(output, "a"));
   const cohort = loadCohort(options.roots);
   const unchanged = { dry_run: dryRun, changed_manifests: [], lock_commands: [] };
@@ -364,22 +402,24 @@ const fix = (options: Options): number => {
     changed_manifests: [...patched.keys()],
     lock_commands: [...patched.keys()].map((manifest) => ({ cwd: dirname(manifest), command: lockCommand })),
   };
+  const saved = [...patched.keys()].flatMap((manifest) => [manifest, join(dirname(manifest), LOCK)]).map(save);
   if (dryRun) {
     report(output, cohort, { status: "planned", ...details });
     return 0;
   }
-  const { error, notRestored } = apply(options, patched);
+  const { error, notRestored } = await apply(options, patched, saved);
   if (error === null) {
     report(output, loadCohort(options.roots), { status: "applied", ...details });
     return 0;
   }
   notRestored.forEach((message) => printErrorLine(`not put back: ${message}`));
   const status = notRestored.length === 0 ? "rolled-back" : "rollback-failed";
-  report(output, loadCohort(options.roots), { status, ...details, error, not_restored: notRestored });
+  const after = attempt(() => loadCohort(options.roots));
+  report(output, after.ok ? after.value : cohort, { status, ...details, error, not_restored: notRestored });
   return 2;
 };
 
-const main = (): number => {
+const main = async (): Promise<number> => {
   const { values, positionals } = parseArgs({
     args: argv.slice(2),
     allowPositionals: true,
@@ -400,6 +440,7 @@ const main = (): number => {
   return mode === "audit" || cohort.findings.length === 0 ? 0 : 2;
 };
 
-const result = attempt(main);
-if (!result.ok) printErrorLine(result.error);
-process.exitCode = result.ok ? result.value : 2;
+process.exitCode = await main().catch((error: unknown) => {
+  printErrorLine(error instanceof Error ? error.message : String(error));
+  return 2;
+});

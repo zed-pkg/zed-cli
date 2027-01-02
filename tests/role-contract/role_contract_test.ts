@@ -182,6 +182,11 @@ inFolder("nothing changes when a failure could not be undone or reported", (root
   const before = readFileSync(client, "utf8");
   const [command, counter] = lockCommand(root);
   assert.match(run("fix", root, "--lock-command", command, "--output", join(root, "no", "x.json")).stderr, /ENOENT/);
+  assert.match(run("fix", root, "--lock-command", command, "--output", client).stderr, /must not be a manifest/);
+  chmodSync(join(root, "demo-clients"), 0o555);
+  const closed = run("fix", root, "--lock-command", command);
+  chmodSync(join(root, "demo-clients"), 0o755);
+  assert.deepEqual([closed.report?.fix?.status, closed.report?.fix?.not_restored], ["rolled-back", []]);
   writeFileSync(join(root, "shared.lock"), "shared");
   symlinkSync("../shared.lock", join(root, "demo-clients", ".zpkg.lock"));
   assert.match(run("fix", root, "--lock-command", command).stderr, /\.zpkg\.lock is not an ordinary file/);
@@ -208,24 +213,48 @@ inFolder("one file that cannot be put back does not stop the others", (root) => 
   assert.equal(readFileSync(library, "utf8"), before);
 });
 
-test("an interrupted fix puts every file back", async () => {
+/** Ends a fix by a signal to the whole group, as with Ctrl-C, or only to the program itself. */
+const interrupt = async (group: boolean, signals: readonly NodeJS.Signals[], source: string): Promise<void> => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "zed-roles-")));
   try {
     write(root, "demo-interfaces");
     const client = write(root, "demo-clients", { dependencies: {} });
+    write(root, "demo-lib", { dependencies: {} });
     const before = readFileSync(client, "utf8");
-    const command = lockCommand(root, 'console.log("started"); setTimeout(() => {}, 60_000)')[0];
+    const [command, counter] = lockCommand(root, `${source}; console.log("started"); setTimeout(() => {}, 60_000)`);
     const child = spawn(process.execPath, [TOOL, "fix", root, "--lock-command", command], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    // The whole group gets the signal, as with Ctrl-C.
-    child.stderr.once("data", () => process.kill(-(child.pid ?? assert.fail()), "SIGINT"));
+    const pid = child.pid ?? assert.fail("the tool did not start");
+    child.stderr.once("data", () => signals.forEach((signal, index) => setTimeout(() => process.kill(group ? -pid : pid, signal), index * 300)));
     const output = child.stdout.toArray();
     const status = await new Promise((resolve) => child.once("close", resolve));
     const report: Report = JSON.parse(Buffer.concat(await output).toString());
-    assert.deepEqual([status, report.fix?.status], [2, "rolled-back"]);
+    assert.deepEqual([status, report.fix?.status, report.fix?.error], [2, "rolled-back", `stopped by ${signals.at(-1)}`]);
     assert.equal(readFileSync(client, "utf8"), before);
+    assert.equal(readFileSync(counter, "utf8"), "1", "no other lock command may start");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+};
+
+test("an interrupted fix puts every file back", async () => {
+  const succeeds = 'process.on("SIGINT", () => { fs.writeFileSync(".zpkg.lock", ""); process.exit(0); })';
+  await interrupt(true, ["SIGINT"], "");
+  await interrupt(true, ["SIGINT"], succeeds);
+  await interrupt(false, ["SIGTERM"], "");
+  await interrupt(false, ["SIGTERM", "SIGINT"], 'process.on("SIGTERM", () => {})');
+});
+
+inFolder("a lock command that removes a manifest fails", (root) => {
+  write(root, "demo-interfaces");
+  const client = write(root, "demo-clients", { dependencies: {} });
+  const before = readFileSync(client, "utf8");
+  const lock = 'fs.writeFileSync(".zpkg.lock", ""); fs.rmSync(".zpkg.toml")';
+  [lock, `${lock}; fs.mkdirSync(".zpkg.toml")`, `${lock}; fs.symlinkSync("../demo-interfaces/.zpkg.toml", ".zpkg.toml")`].forEach((source) => {
+    const result = run("fix", root, "--lock-command", lockCommand(root, source)[0]);
+    assert.deepEqual([result.status, result.report?.fix?.status], [2, "rolled-back"], source);
+    assert.match(result.report?.fix?.error ?? "", /removed or broke/);
+    assert.equal(readFileSync(client, "utf8"), before);
+  });
 });
 
 inFolder("unclear commands are refused", (root) => {
